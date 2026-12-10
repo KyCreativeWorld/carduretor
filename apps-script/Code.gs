@@ -1,0 +1,258 @@
+/**
+ * Carduretor sync endpoint (Google Apps Script web app, bound to the sheet).
+ *
+ * Sheet tab "Cards" columns:
+ *   id | class | set | front | back | status | updated_at | status_updated_at | deleted
+ *   status: 0 = wrong, 1 = right, 2 = not tested / reset
+ *
+ * The app sends *operations* (add / edit / status / delete), never whole copies,
+ * and each carries the time it happened on the device. An operation only
+ * applies if it is newer than what the sheet already has for that card.
+ *
+ * SETUP: change TOKEN below to a long random string, then deploy as a web app
+ * (Execute as: Me, Who has access: Anyone). Do NOT commit your real token.
+ */
+
+const TOKEN = 'CHANGE-ME';
+const SHEET_NAME = 'Cards';
+const HEADERS = ['id', 'class', 'set', 'front', 'back', 'status', 'updated_at', 'status_updated_at', 'deleted'];
+const TEXT_COLUMNS = [1, 7, 8]; // kept as plain text so Sheets never turns timestamps into dates
+const MAX_FUTURE_MS = 5 * 60 * 1000; // ignore device clocks more than 5 min ahead
+
+// ====================================================================
+// Pure logic (no Apps Script services) -- unit tested in test.js
+// ====================================================================
+
+function toIso_(v) {
+  if (v instanceof Date) return v.toISOString();
+  return v == null ? '' : String(v);
+}
+
+function toBool_(v) {
+  return v === true || String(v).toLowerCase() === 'true';
+}
+
+function toStatus_(v) {
+  if (v === '' || v == null) return 2;
+  const n = Number(v);
+  return n === 0 || n === 1 || n === 2 ? n : 2;
+}
+
+function str_(v) {
+  return v == null ? '' : String(v);
+}
+
+// A usable ISO timestamp from a device, else "now". Far-future values are clamped to now.
+function cleanTs_(ts, nowIso) {
+  ts = str_(ts);
+  if (!/^\d{4}-\d\d-\d\dT/.test(ts) || isNaN(Date.parse(ts))) return nowIso;
+  const maxIso = new Date(Date.parse(nowIso) + MAX_FUTURE_MS).toISOString();
+  return ts > maxIso ? nowIso : ts;
+}
+
+function isBlankRow_(r) {
+  return [0, 1, 2, 3, 4].every(i => str_(r[i]).trim() === '');
+}
+
+function rowToCard_(r) {
+  return {
+    id: str_(r[0]),
+    class: str_(r[1]),
+    set: str_(r[2]),
+    front: str_(r[3]),
+    back: str_(r[4]),
+    status: toStatus_(r[5]),
+    updated_at: toIso_(r[6]),
+    status_updated_at: toIso_(r[7]),
+    deleted: toBool_(r[8]),
+  };
+}
+
+function cardToRow_(c) {
+  return [c.id, c.class, c.set, c.front, c.back, c.status, c.updated_at, c.status_updated_at, c.deleted];
+}
+
+function rowsDiffer_(a, b) {
+  for (let i = 0; i < b.length; i++) if (String(a[i]) !== String(b[i])) return true;
+  return false;
+}
+
+// Rows typed or pasted straight into the sheet get an id and default fields.
+function fillDefaults_(c, nowIso, newId) {
+  if (!c.id) c.id = newId();
+  if (!c.updated_at) c.updated_at = nowIso;
+  if (!c.status_updated_at) c.status_updated_at = nowIso;
+}
+
+// Sheet values -> cards. Each card remembers its sheet row and whether it needs writing back.
+function cardsFromRows_(values, firstRow, nowIso, newId) {
+  const cards = [];
+  values.forEach((r, i) => {
+    if (isBlankRow_(r)) return;
+    const c = rowToCard_(r);
+    fillDefaults_(c, nowIso, newId);
+    c._row = firstRow + i;
+    c._dirty = rowsDiffer_(r, cardToRow_(c));
+    cards.push(c);
+  });
+  return cards;
+}
+
+// Apply a batch of device operations. Safe to replay: an op that already took effect is a no-op.
+function applyOps_(cards, ops, nowIso, newId) {
+  const byId = {};
+  cards.forEach(c => { byId[c.id] = c; });
+
+  (ops || []).forEach(op => {
+    if (!op || typeof op !== 'object') return;
+    const ts = cleanTs_(op.ts, nowIso);
+    const c = byId[op.id];
+
+    if (op.type === 'add') {
+      const n = op.card;
+      if (!n || !n.id || byId[n.id]) return;
+      const card = {
+        id: str_(n.id),
+        class: str_(n.class),
+        set: str_(n.set),
+        front: str_(n.front),
+        back: str_(n.back),
+        status: toStatus_(n.status),
+        updated_at: cleanTs_(n.updated_at, nowIso),
+        status_updated_at: cleanTs_(n.status_updated_at, nowIso),
+        deleted: toBool_(n.deleted),
+        _row: null,
+        _dirty: true,
+      };
+      cards.push(card);
+      byId[card.id] = card;
+    } else if (op.type === 'edit') {
+      if (!c || c.deleted || !(ts > c.updated_at)) return;
+      ['class', 'set', 'front', 'back'].forEach(k => {
+        if (op.fields && k in op.fields) c[k] = str_(op.fields[k]);
+      });
+      c.updated_at = ts;
+      c._dirty = true;
+    } else if (op.type === 'status') {
+      if (!c || c.deleted || !(ts > c.status_updated_at)) return;
+      c.status = toStatus_(op.status);
+      c.status_updated_at = ts;
+      c._dirty = true;
+    } else if (op.type === 'delete') {
+      if (!c || c.deleted || !(ts > c.updated_at)) return;
+      c.deleted = true;
+      c.updated_at = ts;
+      c._dirty = true;
+    }
+  });
+  return cards;
+}
+
+// A row edited by hand in the sheet: stamp the time so stale devices can't overwrite it.
+function touchRow_(row, textEdited, statusEdited, nowIso, newId) {
+  if (isBlankRow_(row)) return row;
+  const c = rowToCard_(row);
+  if (textEdited) c.updated_at = nowIso;
+  if (statusEdited) c.status_updated_at = nowIso;
+  fillDefaults_(c, nowIso, newId);
+  return cardToRow_(c);
+}
+
+function publicCard_(c) {
+  return {
+    id: c.id, class: c.class, set: c.set, front: c.front, back: c.back,
+    status: c.status, updated_at: c.updated_at, status_updated_at: c.status_updated_at,
+    deleted: c.deleted,
+  };
+}
+
+// ====================================================================
+// Apps Script glue
+// ====================================================================
+
+function getSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(SHEET_NAME);
+  if (!sh) sh = ss.insertSheet(SHEET_NAME);
+  if (sh.getRange(1, 1).getValue() === '') {
+    sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+    sh.setFrozenRows(1);
+    TEXT_COLUMNS.forEach(col => sh.getRange(1, col, sh.getMaxRows(), 1).setNumberFormat('@'));
+  }
+  return sh;
+}
+
+function sync_(ops) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const sh = getSheet_();
+    const now = new Date().toISOString();
+    const last = sh.getLastRow();
+    const values = last >= 2 ? sh.getRange(2, 1, last - 1, HEADERS.length).getValues() : [];
+    const cards = cardsFromRows_(values, 2, now, Utilities.getUuid);
+    applyOps_(cards, ops, now, Utilities.getUuid);
+
+    // Write changed rows back one by one so unrelated manual edits are left alone.
+    cards.filter(c => c._dirty && c._row).forEach(c => {
+      sh.getRange(c._row, 1, 1, HEADERS.length).setValues([cardToRow_(c)]);
+    });
+    const added = cards.filter(c => c._dirty && !c._row);
+    if (added.length) {
+      const start = Math.max(sh.getLastRow(), 1) + 1;
+      TEXT_COLUMNS.forEach(col => sh.getRange(start, col, added.length, 1).setNumberFormat('@'));
+      sh.getRange(start, 1, added.length, HEADERS.length).setValues(added.map(cardToRow_));
+    }
+    return { ok: true, server_time: now, cards: cards.map(publicCard_) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function handle_(token, ops) {
+  if (TOKEN === 'CHANGE-ME') return json_({ ok: false, error: 'Set TOKEN in the script first.' });
+  if (token !== TOKEN) return json_({ ok: false, error: 'Bad token.' });
+  try {
+    return json_(sync_(ops));
+  } catch (err) {
+    return json_({ ok: false, error: String(err) });
+  }
+}
+
+// Read-only check: open <web app URL>?token=YOUR_TOKEN in a browser.
+function doGet(e) {
+  return handle_(e && e.parameter && e.parameter.token, []);
+}
+
+// The app posts text/plain JSON ({token, ops}) so the browser sends no CORS preflight.
+function doPost(e) {
+  let body;
+  try {
+    body = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return json_({ ok: false, error: 'Bad request.' });
+  }
+  return handle_(body.token, Array.isArray(body.ops) ? body.ops : []);
+}
+
+// Simple trigger: runs automatically on manual edits in the sheet.
+function onEdit(e) {
+  if (!e || !e.range) return;
+  const sh = e.range.getSheet();
+  if (sh.getName() !== SHEET_NAME) return;
+  const r0 = Math.max(e.range.getRow(), 2);
+  const r1 = e.range.getLastRow();
+  if (r1 < r0) return;
+  const c0 = e.range.getColumn();
+  const c1 = e.range.getLastColumn();
+  const textEdited = (c0 <= 5 && c1 >= 2) || (c0 <= 9 && c1 >= 9);
+  const statusEdited = c0 <= 6 && c1 >= 6;
+  const rng = sh.getRange(r0, 1, r1 - r0 + 1, HEADERS.length);
+  const now = new Date().toISOString();
+  const out = rng.getValues().map(r => touchRow_(r, textEdited, statusEdited, now, Utilities.getUuid));
+  rng.setValues(out);
+}

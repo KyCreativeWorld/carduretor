@@ -16,11 +16,13 @@
 <body>
   <header>
     <h1>Carduretor</h1>
+    <div id="sync"></div>
     <nav id="crumbs"></nav>
   </header>
   <main id="app"></main>
   <script src="db.js"></script>
   <script src="app.js"></script>
+  <script src="sync.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js');

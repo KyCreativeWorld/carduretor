@@ -3,13 +3,14 @@
 // in the background. A change you deploy shows up on the *second* open.
 // Bump CACHE when the file list changes.
 
-const CACHE = 'carduretor-v1';
+const CACHE = 'carduretor-v2';
 const FILES = [
   './',
   'index.html',
   'styles.css',
   'db.js',
   'app.js',
+  'sync.js',
   'manifest.json',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',
@@ -17,7 +18,8 @@ const FILES = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));
+  // cache: 'reload' skips the browser's HTTP cache so a fresh deploy is never stored stale.
+  event.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))));
   self.skipWaiting();
 });
 

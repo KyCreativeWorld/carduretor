@@ -1,18 +1,36 @@
-// Local data layer: IndexedDB store of cards.
-// Card shape: {id, class, set, front, back, status, updated_at, status_updated_at, deleted}
-// status: 0 = wrong, 1 = right, 2 = not tested / reset
+// Local data layer: IndexedDB.
+//   cards  : {id, class, set, front, back, status, updated_at, status_updated_at, deleted}
+//            status: 0 = wrong, 1 = right, 2 = not tested / reset
+//   outbox : operations waiting to be sent to the Google Sheet, in order.
+//            {seq, type: 'add'|'edit'|'status'|'delete', ...}
+// Every change writes the card and its outbox operation in ONE transaction,
+// so a change can never be saved without being queued for sync.
 
 const DB = (() => {
   const DB_NAME = 'carduretor';
-  const STORE = 'cards';
+  const CARDS = 'cards';
+  const OUTBOX = 'outbox';
   let dbPromise = null;
 
   function open() {
     if (!dbPromise) {
       dbPromise = new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = () => {
-          req.result.createObjectStore(STORE, { keyPath: 'id' });
+        const req = indexedDB.open(DB_NAME, 2);
+        req.onupgradeneeded = (event) => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(CARDS)) {
+            db.createObjectStore(CARDS, { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains(OUTBOX)) {
+            db.createObjectStore(OUTBOX, { keyPath: 'seq', autoIncrement: true });
+          }
+          // Cards made before sync existed: queue them so they get uploaded once.
+          if (event.oldVersion >= 1 && event.oldVersion < 2) {
+            const outbox = req.transaction.objectStore(OUTBOX);
+            req.transaction.objectStore(CARDS).getAll().onsuccess = (e) => {
+              for (const card of e.target.result) outbox.add({ type: 'add', card });
+            };
+          }
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -21,14 +39,16 @@ const DB = (() => {
     return dbPromise;
   }
 
-  async function run(mode, fn) {
+  // Run fn(cardsStore, outboxStore) in one transaction. If fn returns a request,
+  // resolve with its result once the whole transaction has committed.
+  async function withTx(mode, fn) {
     const db = await open();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, mode);
-      const store = tx.objectStore(STORE);
-      const result = fn(store);
-      tx.oncomplete = () => resolve(result && 'result' in result ? result.result : undefined);
+      const tx = db.transaction([CARDS, OUTBOX], mode);
+      const ret = fn(tx.objectStore(CARDS), tx.objectStore(OUTBOX));
+      tx.oncomplete = () => resolve(ret && 'result' in ret ? ret.result : undefined);
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
   }
 
@@ -41,23 +61,42 @@ const DB = (() => {
     return new Date().toISOString();
   }
 
+  function changed() {
+    if (api.onChange) api.onChange();
+  }
+
+  // Read one card, change it, queue the matching operation: all in one transaction.
+  async function mutate(id, apply, makeOp) {
+    const card = await withTx('readwrite', (cards, outbox) => {
+      const req = cards.get(id);
+      req.onsuccess = () => {
+        const c = req.result;
+        if (!c) return;
+        const ts = now();
+        apply(c, ts);
+        cards.put(c);
+        outbox.add(makeOp(c, ts));
+      };
+      return req;
+    });
+    if (card) changed();
+    return card || null;
+  }
+
+  // ---- cards ----
+
   async function all() {
-    const cards = await run('readonly', s => s.getAll());
+    const cards = await withTx('readonly', (cards) => cards.getAll());
     return cards.filter(c => !c.deleted);
   }
 
   async function get(id) {
-    return run('readonly', s => s.get(id));
-  }
-
-  async function put(card) {
-    await run('readwrite', s => s.put(card));
-    return card;
+    return withTx('readonly', (cards) => cards.get(id));
   }
 
   async function add({ cls, set, front, back }) {
     const t = now();
-    return put({
+    const card = {
       id: newId(),
       class: cls,
       set,
@@ -67,27 +106,94 @@ const DB = (() => {
       updated_at: t,
       status_updated_at: t,
       deleted: false,
+    };
+    await withTx('readwrite', (cards, outbox) => {
+      cards.put(card);
+      outbox.add({ type: 'add', card: { ...card } });
+    });
+    changed();
+    return card;
+  }
+
+  // fields: any of class, set, front, back
+  function update(id, fields) {
+    return mutate(
+      id,
+      (c, ts) => Object.assign(c, fields, { updated_at: ts }),
+      (c, ts) => ({ type: 'edit', id, fields, ts }),
+    );
+  }
+
+  function setStatus(id, status) {
+    return mutate(
+      id,
+      (c, ts) => { c.status = status; c.status_updated_at = ts; },
+      (c, ts) => ({ type: 'status', id, status, ts }),
+    );
+  }
+
+  function remove(id) {
+    return mutate(
+      id,
+      (c, ts) => { c.deleted = true; c.updated_at = ts; },
+      (c, ts) => ({ type: 'delete', id, ts }),
+    );
+  }
+
+  // ---- sync support ----
+
+  function pendingOps() {
+    return withTx('readonly', (cards, outbox) => outbox.getAll());
+  }
+
+  function pendingCount() {
+    return withTx('readonly', (cards, outbox) => outbox.count());
+  }
+
+  function cleanCard(s) {
+    return {
+      id: String(s.id),
+      class: String(s.class ?? ''),
+      set: String(s.set ?? ''),
+      front: String(s.front ?? ''),
+      back: String(s.back ?? ''),
+      status: [0, 1, 2].includes(Number(s.status)) ? Number(s.status) : 2,
+      updated_at: String(s.updated_at ?? ''),
+      status_updated_at: String(s.status_updated_at ?? ''),
+      deleted: s.deleted === true,
+    };
+  }
+
+  // After a successful round trip, in one transaction:
+  //   1. drop the operations the server has now applied,
+  //   2. take the sheet's version of every card, EXCEPT cards that still have
+  //      unsent operations (those keep the local version until they are sent),
+  //   3. drop local cards the sheet no longer has (rows removed by hand).
+  function applySync(sentSeqs, serverCards) {
+    return withTx('readwrite', (cards, outbox) => {
+      for (const seq of sentSeqs) outbox.delete(seq);
+      const opsReq = outbox.getAll();
+      const localReq = cards.getAll();
+      let remaining = null;
+      let local = null;
+
+      const merge = () => {
+        if (!remaining || !local) return;
+        const pending = new Set(remaining.map(op => op.id ?? op.card?.id));
+        const serverIds = new Set();
+        for (const s of serverCards) {
+          serverIds.add(String(s.id));
+          if (!pending.has(String(s.id))) cards.put(cleanCard(s));
+        }
+        for (const c of local) {
+          if (!serverIds.has(c.id) && !pending.has(c.id)) cards.delete(c.id);
+        }
+      };
+      opsReq.onsuccess = () => { remaining = opsReq.result; merge(); };
+      localReq.onsuccess = () => { local = localReq.result; merge(); };
     });
   }
 
-  async function update(id, fields) {
-    const card = await get(id);
-    if (!card) return null;
-    Object.assign(card, fields, { updated_at: now() });
-    return put(card);
-  }
-
-  async function setStatus(id, status) {
-    const card = await get(id);
-    if (!card) return null;
-    card.status = status;
-    card.status_updated_at = now();
-    return put(card);
-  }
-
-  async function remove(id) {
-    return update(id, { deleted: true });
-  }
-
-  return { all, get, add, update, setStatus, remove };
+  const api = { all, get, add, update, setStatus, remove, pendingOps, pendingCount, applySync, onChange: null };
+  return api;
 })();

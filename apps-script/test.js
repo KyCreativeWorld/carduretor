@@ -1,0 +1,176 @@
+// Unit tests for the conflict rules in Code.gs. Run: node apps-script/test.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const code = fs.readFileSync(path.join(__dirname, 'Code.gs'), 'utf8');
+const ctx = vm.createContext({});
+vm.runInContext(code, ctx);
+const api = vm.runInContext(
+  '({cardsFromRows_, applyOps_, touchRow_, cleanTs_, toStatus_, rowToCard_, cardToRow_})', ctx);
+
+let n = 0;
+const newId = () => 'gen-' + (++n);
+const NOW = '2026-12-10T12:00:00.000Z';
+
+const row = (id, front, status, upd, supd, del) =>
+  [id, 'Bio', 'Ch1', front, front + '-back', status, upd, supd, del || false];
+const T = m => `2026-12-10T0${m}:00:00.000Z`; // T(1)..T(9): increasing times
+const load = rows => api.cardsFromRows_(rows, 2, NOW, newId);
+const by = (cards, id) => cards.find(c => c.id === id);
+
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+
+test('stale offline answer does not beat a newer answer from another device', () => {
+  const cards = load([row('a', 'cell', 1, T(1), T(5))]); // laptop answered "right" at 5
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 0, ts: T(3) }], NOW, newId); // phone: wrong at 3
+  assert.strictEqual(by(cards, 'a').status, 1);
+});
+
+test('newer offline answer beats an older one', () => {
+  const cards = load([row('a', 'cell', 1, T(1), T(3))]);
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 0, ts: T(5) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').status, 0);
+  assert.strictEqual(by(cards, 'a').status_updated_at, T(5));
+});
+
+test('only touched cards change; cards added on the laptop are kept', () => {
+  const cards = load([row('a', 'one', 2, T(1), T(1)), row('b', 'two', 2, T(1), T(1))]);
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 0, ts: T(4) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').status, 0);
+  assert.strictEqual(by(cards, 'b').status, 2);
+  assert.strictEqual(cards.length, 2);
+});
+
+test('answer for a card deleted elsewhere is ignored', () => {
+  const cards = load([row('a', 'gone', 2, T(4), T(1), true)]);
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 1, ts: T(6) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').status, 2);
+  assert.strictEqual(by(cards, 'a').deleted, true);
+});
+
+test('stale edit loses to a newer sheet edit; newer edit wins', () => {
+  const cards = load([row('a', 'new text', 2, T(5), T(1))]);
+  api.applyOps_(cards, [{ type: 'edit', id: 'a', fields: { front: 'old phone text' }, ts: T(3) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').front, 'new text');
+  api.applyOps_(cards, [{ type: 'edit', id: 'a', fields: { front: 'newest' }, ts: T(7) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').front, 'newest');
+  assert.strictEqual(by(cards, 'a').back, 'new text-back'); // untouched field kept
+});
+
+test('a status change does not count as a text edit', () => {
+  const cards = load([row('a', 'x', 2, T(2), T(2))]);
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 0, ts: T(8) }], NOW, newId);
+  api.applyOps_(cards, [{ type: 'edit', id: 'a', fields: { front: 'y' }, ts: T(5) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').front, 'y'); // edit at 5 still applies although status is at 8
+});
+
+test('reset (status 2) wins over older offline answers, loses to newer ones', () => {
+  const cards = load([row('a', 'x', 2, T(1), T(6))]); // reset at 6
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 0, ts: T(4) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').status, 2);
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 1, ts: T(8) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').status, 1);
+});
+
+test('replaying the same operations is harmless', () => {
+  const cards = load([row('a', 'x', 2, T(1), T(1))]);
+  const ops = [
+    { type: 'status', id: 'a', status: 0, ts: T(4) },
+    { type: 'edit', id: 'a', fields: { front: 'z' }, ts: T(4) },
+    { type: 'add', card: { id: 'n', class: 'Bio', set: 'Ch1', front: 'f', back: 'b', status: 2, updated_at: T(4), status_updated_at: T(4), deleted: false } },
+    { type: 'delete', id: 'a', ts: T(6) },
+  ];
+  api.applyOps_(cards, ops, NOW, newId);
+  const snapshot = JSON.stringify(cards);
+  api.applyOps_(cards, ops, NOW, newId);
+  assert.strictEqual(JSON.stringify(cards), snapshot);
+  assert.strictEqual(cards.length, 2);
+});
+
+test('delete is a soft flag, and an older delete does not beat a newer edit', () => {
+  const cards = load([row('a', 'x', 2, T(5), T(1)), row('b', 'y', 2, T(1), T(1))]);
+  api.applyOps_(cards, [{ type: 'delete', id: 'a', ts: T(3) }, { type: 'delete', id: 'b', ts: T(3) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').deleted, false);
+  assert.strictEqual(by(cards, 'b').deleted, true);
+  assert.strictEqual(cards.length, 2); // row kept
+});
+
+test('add with an existing id is ignored; new add is appended', () => {
+  const cards = load([row('a', 'x', 2, T(1), T(1))]);
+  const card = id => ({ id, class: 'Bio', set: 'Ch1', front: 'f', back: 'b', status: 2, updated_at: T(2), status_updated_at: T(2), deleted: false });
+  api.applyOps_(cards, [{ type: 'add', card: card('a') }, { type: 'add', card: card('b') }], NOW, newId);
+  assert.strictEqual(cards.length, 2);
+  assert.strictEqual(by(cards, 'a').front, 'x');
+  assert.strictEqual(by(cards, 'b')._row, null);
+});
+
+test('timestamps from a far-future clock are clamped to server time', () => {
+  const cards = load([row('a', 'x', 2, T(1), T(1))]);
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 0, ts: '2099-01-01T00:00:00.000Z' }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').status_updated_at, NOW);
+  // and it can't lock out a real answer made after the server's now
+  api.applyOps_(cards, [{ type: 'status', id: 'a', status: 1, ts: '2026-12-10T12:03:00.000Z' }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').status, 1);
+});
+
+test('junk operations do not crash', () => {
+  const cards = load([row('a', 'x', 2, T(1), T(1))]);
+  api.applyOps_(cards, [null, 5, 'x', {}, { type: 'nope' }, { type: 'status', id: 'zzz', status: 0, ts: T(5) }, { type: 'add' }], NOW, newId);
+  assert.strictEqual(cards.length, 1);
+});
+
+test('rows typed into the sheet get an id and defaults, and are marked for writing', () => {
+  const cards = load([['', 'Bio', 'Ch1', 'new front', 'new back', '', '', '', ''], ['', '', '', '', '', '', '', '', '']]);
+  assert.strictEqual(cards.length, 1); // blank row skipped
+  const c = cards[0];
+  assert.ok(c.id.startsWith('gen-'));
+  assert.strictEqual(c.status, 2);
+  assert.strictEqual(c.updated_at, NOW);
+  assert.strictEqual(c.deleted, false);
+  assert.strictEqual(c._dirty, true);
+});
+
+test('untouched, well-formed rows are not rewritten', () => {
+  const cards = load([row('a', 'x', 1, T(1), T(2))]);
+  assert.strictEqual(cards[0]._dirty, false);
+});
+
+test('Sheets Date objects are converted back to ISO text', () => {
+  const D = vm.runInContext('Date', ctx); // same realm as Code.gs, as in Apps Script
+  const cards = load([['a', 'Bio', 'Ch1', 'x', 'y', 1, new D(T(1)), new D(T(2)), false]]);
+  assert.strictEqual(cards[0].updated_at, T(1));
+  assert.strictEqual(cards[0]._dirty, true);
+});
+
+test('manual sheet edits stamp updated_at / status_updated_at', () => {
+  const r = row('a', 'x', 2, T(1), T(1));
+  const text = api.touchRow_(r, true, false, NOW, newId);
+  assert.strictEqual(text[6], NOW);
+  assert.strictEqual(text[7], T(1));
+  const stat = api.touchRow_(r, false, true, NOW, newId);
+  assert.strictEqual(stat[6], T(1));
+  assert.strictEqual(stat[7], NOW);
+  // so a stale phone edit made before the manual edit loses
+  const cards = load([text]);
+  api.applyOps_(cards, [{ type: 'edit', id: 'a', fields: { front: 'stale' }, ts: T(3) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').front, 'x');
+});
+
+test('blank status cell counts as not tested; invalid values too', () => {
+  assert.strictEqual(api.toStatus_(''), 2);
+  assert.strictEqual(api.toStatus_(undefined), 2);
+  assert.strictEqual(api.toStatus_('0'), 0);
+  assert.strictEqual(api.toStatus_(0), 0);
+  assert.strictEqual(api.toStatus_(7), 2);
+});
+
+let failed = 0;
+for (const [name, fn] of tests) {
+  try { n = 0; fn(); console.log('ok   -', name); }
+  catch (e) { failed++; console.log('FAIL -', name, '\n      ', e.message); }
+}
+console.log(`\n${tests.length - failed}/${tests.length} passed`);
+process.exit(failed ? 1 : 0);
