@@ -13,23 +13,47 @@ const Sync = (() => {
   let oldScript = false;
 
   // ---- tiny UI ----
+  // Two icon buttons in the top bar. The sync icon spins while syncing and shows a dot
+  // when changes are waiting to be sent (a red dot when the last sync failed). Tapping it
+  // shows the status with a "Sync now" button. The gear opens the settings.
   const bar = document.getElementById('sync');
-  const statusEl = document.getElementById('sync-status');
-  const syncBtn = h('button', { type: 'button', onclick: () => sync() }, 'Sync now');
-  const setupBtn = h('button', { type: 'button', onclick: () => configure() }, 'Sync settings');
+  const statusEl = document.getElementById('sync-status'); // hidden; read out by screen readers
+  const syncBtn = h('button', { type: 'button', className: 'icon-btn sync-btn', onclick: () => showDetails() },
+    icon('sync'), h('span', { className: 'dot', 'aria-hidden': 'true' }));
+  const setupBtn = h('button', { type: 'button', className: 'icon-btn', title: 'Sync settings', 'aria-label': 'Sync settings', onclick: () => configure() },
+    icon('gear'));
   bar.append(syncBtn, setupBtn);
 
-  // The status is one fixed line (see styles.css); a long message is cut off with "…".
-  // Tapping it shows the whole message.
-  statusEl.addEventListener('click', () => {
-    if (statusEl.scrollWidth > statusEl.clientWidth) notify(statusEl.textContent, 'Sync status');
-  });
+  let problem = false; // the last attempt failed / isn't possible
 
-  async function showStatus(msg) {
+  async function showStatus(msg, isProblem = false) {
+    problem = isProblem;
     const n = await DB.pendingCount();
     const text = msg + (n ? ` (${n} change${n === 1 ? '' : 's'} waiting)` : '');
     statusEl.textContent = text;
-    statusEl.title = text;
+    syncBtn.title = text;
+    syncBtn.setAttribute('aria-label', `Sync: ${text}`);
+    syncBtn.classList.toggle('spinning', running);
+    syncBtn.classList.toggle('pending', n > 0 && !problem);
+    syncBtn.classList.toggle('problem', problem);
+  }
+
+  // Tapping the sync icon: the full status, and a button to sync right away.
+  async function showDetails() {
+    const { url, token } = config();
+    const ready = url && token;
+    const choice = await openModal({
+      title: 'Sync',
+      message: statusEl.textContent || 'Not synced yet',
+      buttons: [
+        { label: 'Close', value: null, secondary: true },
+        ready
+          ? { label: 'Sync now', primary: true, value: 'sync' }
+          : { label: 'Set up sync', primary: true, value: 'setup' },
+      ],
+    });
+    if (choice === 'sync') sync();
+    if (choice === 'setup') configure();
   }
 
   // ---- settings ----
@@ -94,8 +118,8 @@ const Sync = (() => {
   // ---- sync ----
   async function sync() {
     const { url, token } = config();
-    if (!url || !token) { await showStatus('Sync not set up'); return; }
-    if (!navigator.onLine) { await showStatus('Offline'); return; }
+    if (!url || !token) { await showStatus('Sync not set up. Tap the gear to add your Google Sheet.', true); return; }
+    if (!navigator.onLine) { await showStatus('Offline', true); return; }
     if (running) { again = true; return; }
     running = true;
     try {
@@ -107,11 +131,13 @@ const Sync = (() => {
         await DB.applySync(ops.map(o => o.seq), data.cards);
         oldScript = !(data.version >= 3);
       } while (again);
+      running = false;
       await showStatus('Synced ' + new Date().toLocaleTimeString() +
         (oldScript ? ' (update the Apps Script to sync folders and colors)' : ''));
       refreshView();
     } catch (e) {
-      await showStatus(describe(e));
+      running = false;
+      await showStatus(describe(e), true);
     } finally {
       running = false;
     }

@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -30,6 +30,23 @@ function h(tag, attrs = {}, ...children) {
     el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
   return el;
+}
+
+// Simple line icons (inline SVG, so they work offline and take the text color).
+const ICONS = {
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  chevron: '<path d="M9 5l7 7-7 7"/>',
+  sync: '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 21v-5h-5"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+};
+
+function icon(name) {
+  const span = h('span', { className: `icon icon-${name}`, 'aria-hidden': 'true' });
+  span.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+  return span;
 }
 
 // Add elements to the page, skipping empty placeholders (null/false). Passing null
@@ -77,7 +94,9 @@ window.addEventListener('popstate', e => {
 });
 
 history.replaceState({ index: 0 }, '');
-document.getElementById('back').addEventListener('click', () => history.back());
+const backBtn = document.getElementById('back');
+backBtn.replaceChildren(icon('back'));
+backBtn.addEventListener('click', () => history.back());
 
 function uniqueSorted(values) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b));
@@ -99,11 +118,11 @@ function renderCrumbs() {
   const parts = [link('Classes', { view: 'classes', folder: null, cls: null, setFolder: null, set: null, pendingColor: '' })];
   const folderSegs = state.folder ? state.folder.split(SEP) : [];
   folderSegs.forEach((seg, i) => parts.push(sep(),
-    link(`📁 ${seg}`, { view: 'classes', folder: folderSegs.slice(0, i + 1).join(SEP), cls: null, setFolder: null, set: null })));
+    link(seg, { view: 'classes', folder: folderSegs.slice(0, i + 1).join(SEP), cls: null, setFolder: null, set: null })));
   if (state.cls) parts.push(sep(), link(state.cls, { view: 'sets', setFolder: null, set: null }));
   const setFolderSegs = state.setFolder ? state.setFolder.split(SEP) : [];
   setFolderSegs.forEach((seg, i) => parts.push(sep(),
-    link(`📁 ${seg}`, { view: 'sets', setFolder: setFolderSegs.slice(0, i + 1).join(SEP), set: null })));
+    link(seg, { view: 'sets', setFolder: setFolderSegs.slice(0, i + 1).join(SEP), set: null })));
   if (state.set) parts.push(sep(), link(state.set, { view: 'set' }));
   if (parts.length > 1) crumbs.append(...parts); // on the home screen it would just repeat the title
 }
@@ -186,7 +205,7 @@ function itemRow({ name, meta, lead = null, color = '', colorControl = null, onO
   return h('li', { className: 'row' },
     h('button', { className: 'open', style: tint, onclick: onOpen },
       h('span', { className: 'name' }, lead, name),
-      h('span', { className: 'meta' }, meta),
+      h('span', { className: 'meta' }, meta, icon('chevron')),
     ),
     actions.length || colorControl ? h('button', {
       className: 'more',
@@ -194,12 +213,18 @@ function itemRow({ name, meta, lead = null, color = '', colorControl = null, onO
       title: 'Options',
       'aria-label': `Options for ${name}`,
       onclick: () => openRowMenu({ title: name, color: colorControl, actions }),
-    }, '⋯') : '',
+    }, icon('more')) : '',
   );
 }
 
-function title(text) {
-  return h('h2', { className: 'title' }, text);
+// Page heading; folder pages get a folder icon in front.
+function title(text, isFolder = false) {
+  return h('h2', { className: 'title' }, isFolder ? icon('folder') : null, text);
+}
+
+// A toolbar button with a + icon.
+function addButton(label, onclick) {
+  return h('button', { className: 'add', onclick }, icon('plus'), label);
 }
 
 function section(text) {
@@ -331,7 +356,7 @@ function childFolders(groups, open, extraPaths = []) {
 function folderRow(name, countText, onOpen, actions) {
   return itemRow({
     name,
-    lead: h('span', { className: 'icon' }, '📁'),
+    lead: icon('folder'),
     meta: countText,
     onOpen,
     actions,
@@ -473,15 +498,13 @@ function renderClasses(cards) {
   }));
 
   show(
-    title(open ? `📁 ${lastSegment(open)}` : 'Classes'),
+    title(open ? lastSegment(open) : 'Classes', !!open),
     h('div', { className: 'toolbar' },
-      h('button', {
-        onclick: async () => {
-          const made = await askNewClass();
-          if (made) go({ view: 'sets', cls: made.name, setFolder: null, set: null, pendingColor: made.color });
-        },
-      }, open ? `+ New class in "${lastSegment(open)}"` : '+ New class'),
-      h('button', { onclick: () => createFolder(ctx, open, folders) }, '+ New folder'),
+      addButton('New class', async () => {
+        const made = await askNewClass();
+        if (made) go({ view: 'sets', cls: made.name, setFolder: null, set: null, pendingColor: made.color });
+      }),
+      addButton('New folder', () => createFolder(ctx, open, folders)),
     ),
     groups.length === 0 && folderRows.length === 0 ? empty('No classes yet. Make one to get started.') : null,
     open && shown.length === 0 && folderRows.length === 0 ? empty('This folder is empty.') : null,
@@ -561,15 +584,13 @@ function renderSets(cards) {
   }));
 
   show(
-    title(open ? `📁 ${lastSegment(open)}` : state.cls),
+    title(open ? lastSegment(open) : state.cls, !!open),
     h('div', { className: 'toolbar' },
-      h('button', {
-        onclick: async () => {
-          const name = await askText({ title: 'New set', placeholder: 'Set name', confirmText: 'Create' });
-          if (name) go({ view: 'set', set: name });
-        },
-      }, open ? `+ New set in "${lastSegment(open)}"` : '+ New set'),
-      h('button', { onclick: () => createFolder(ctx, open, folders) }, '+ New folder'),
+      addButton('New set', async () => {
+        const name = await askText({ title: 'New set', placeholder: 'Set name', confirmText: 'Create' });
+        if (name) go({ view: 'set', set: name });
+      }),
+      addButton('New folder', () => createFolder(ctx, open, folders)),
     ),
     groups.length === 0 && folderRows.length === 0 ? empty('No sets yet. A class is saved once it has at least one card.') : null,
     open && shown.length === 0 && folderRows.length === 0 ? empty('This folder is empty.') : null,
@@ -631,9 +652,18 @@ function renderSet(cards) {
 
   show(
     title(state.set),
-    h('div', { className: 'toolbar' },
+    h('div', { className: 'toolbar study-actions' },
       h('button', { onclick: () => startStudy(setCards, false), disabled: setCards.length === 0 }, `Study all (${setCards.length})`),
       h('button', { onclick: () => startStudy(missed, false), disabled: missed.length === 0 }, `Test missed (${missed.length})`),
+    ),
+    section('Add card'),
+    h('div', { className: 'add-form' }, front, back, h('button', { className: 'primary', onclick: addCard }, 'Add')),
+    h('details', { className: 'panel' },
+      h('summary', {}, 'Bulk add'),
+      h('div', { className: 'bulk' }, bulk, h('button', { onclick: addBulk }, 'Add all')),
+    ),
+    h('div', { className: 'section-row' },
+      section(`Cards · ${setCards.length}`),
       h('button', {
         className: 'small',
         disabled: setCards.length === 0,
@@ -645,13 +675,6 @@ function renderSet(cards) {
         },
       }, 'Reset set'),
     ),
-    section('Add card'),
-    h('div', { className: 'add-form' }, front, back, h('button', { onclick: addCard }, 'Add')),
-    h('details', { className: 'panel' },
-      h('summary', {}, 'Bulk add'),
-      h('div', { className: 'bulk' }, bulk, h('button', { onclick: addBulk }, 'Add all')),
-    ),
-    section(`Cards · ${setCards.length}`),
     setCards.length === 0 ? empty('No cards yet.') : h('ol', { className: 'list cards' }, setCards.map(cardRow)),
   );
 }
@@ -668,27 +691,45 @@ function parseBulkLine(line) {
 
 const STATUS_LABEL = { 0: 'Missed', 1: 'Right', 2: 'New' };
 
+// A card in the list: front and back as plain text with its status. Tap to edit.
 function cardRow(card) {
-  const save = field => async e => {
-    await DB.update(card.id, { [field]: e.target.value.trim() });
-  };
   const status = card.status in STATUS_LABEL ? card.status : 2;
-  return h('li', { className: 'card-row' },
-    h('textarea', { rows: 2, value: card.front, 'aria-label': 'Front', onchange: save('front') }),
-    h('textarea', { rows: 2, value: card.back, 'aria-label': 'Back', onchange: save('back') }),
-    h('div', { className: 'card-side' },
+  return h('li', {},
+    h('button', { className: 'card-tile', onclick: () => editCard(card), 'aria-label': `Edit card: ${card.front}` },
+      h('span', { className: 'card-text' },
+        h('span', { className: 'card-front' }, card.front || '—'),
+        h('span', { className: 'card-back' }, card.back || '—'),
+      ),
       h('span', { className: `pill status-${status}` }, STATUS_LABEL[status]),
-      h('button', {
-        className: 'small',
-        onclick: async () => {
-          const ok = await confirmDialog({ title: 'Delete card?', message: 'This removes the card from the set.', confirmText: 'Delete' });
-          if (!ok) return;
-          await DB.remove(card.id);
-          render();
-        },
-      }, 'Delete'),
     ),
   );
+}
+
+// Edit pop-up for one card: change the front and back, or delete it.
+async function editCard(card) {
+  const front = h('textarea', { className: 'dialog-input', rows: 3, value: card.front, 'aria-label': 'Front' });
+  const back = h('textarea', { className: 'dialog-input', rows: 3, value: card.back, 'aria-label': 'Back' });
+  const result = await openModal({
+    title: 'Edit card',
+    className: 'edit-card',
+    content: [h('label', { className: 'field-label' }, 'Front'), front, h('label', { className: 'field-label' }, 'Back'), back],
+    focus: front,
+    buttons: [
+      { label: 'Delete', value: 'delete', secondary: true, danger: true },
+      { label: 'Cancel', value: null, secondary: true },
+      { label: 'Save', primary: true, value: () => ({ front: front.value.trim(), back: back.value.trim() }) },
+    ],
+  });
+  if (result === 'delete') {
+    const ok = await confirmDialog({ title: 'Delete card?', message: 'This removes the card from the set.', confirmText: 'Delete' });
+    if (!ok) return;
+    await DB.remove(card.id);
+  } else if (result && (result.front !== card.front || result.back !== card.back)) {
+    await DB.update(card.id, result);
+  } else {
+    return;
+  }
+  render();
 }
 
 // ---------- Study mode ----------

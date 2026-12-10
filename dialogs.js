@@ -5,7 +5,7 @@ const NEW_FOLDER = '__new__';
 
 // Show a dialog. Resolves with the value of the button that was pressed, or null if the
 // dialog is dismissed (Escape, clicking outside, or a button whose value is null).
-//   buttons: [{label, value, primary, secondary}]  value may be a function, run on click;
+//   buttons: [{label, value, primary, secondary, danger}]  value may be a function, run on click;
 //            if it returns undefined the dialog stays open (used for validation).
 //   focus:   element to focus first (defaults to the primary button)
 function openModal({ title, message, content = [], buttons, className = '', focus = null }) {
@@ -32,7 +32,7 @@ function openModal({ title, message, content = [], buttons, className = '', focu
 
     const buttonEls = buttons.map(b => {
       const el = h('button', {
-        className: b.secondary ? 'secondary' : b.primary ? 'primary' : '',
+        className: [b.secondary ? 'secondary' : b.primary ? 'primary' : '', b.danger ? 'danger' : ''].join(' ').trim(),
         onclick: () => {
           const value = typeof b.value === 'function' ? b.value() : b.value;
           if (value !== undefined) close(value);

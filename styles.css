@@ -15,9 +15,11 @@
   --bg: #332F31;
   --text: #FFFAFA;
   --primary: #4d464a;
-  --muted: rgba(255, 250, 250, 0.62);
+  --muted: rgba(255, 250, 250, 0.6);
+  --line: rgba(255, 250, 250, 0.07);
   --accent: #FFFAFA;
   --on-accent: #332F31;
+  --danger: #ff8f85;
 
   --bar: var(--primary);
   --bar-text: var(--text);
@@ -25,8 +27,8 @@
   --btn-text: var(--text);
   --focus: rgba(255, 250, 250, 0.55);
 
-  --radius: 12px;
-  --gap: 0.6rem;
+  --radius: 14px;
+  --gap: 0.5rem;
 }
 
 .accented {
@@ -49,8 +51,8 @@ body {
   flex-direction: column;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  font-size: 18px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 17px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
@@ -60,7 +62,7 @@ body {
 .appbar-inner,
 footer {
   width: 100%;
-  max-width: 760px;
+  max-width: 720px;
   margin-left: auto;
   margin-right: auto;
   padding-left: 1rem;
@@ -70,7 +72,7 @@ footer {
 /* The page grows so the footer sits at the bottom of the screen on short pages. */
 .page {
   flex: 1;
-  padding-top: 0.75rem;
+  padding-top: 1rem;
 }
 
 footer {
@@ -83,9 +85,34 @@ footer {
   color: var(--muted);
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- Icons ---------- */
+
+.icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 1.15em;
+  height: 1.15em;
+}
+
+.icon svg {
+  width: 100%;
+  height: 100%;
+}
+
 /* ---------- Top bar ---------- */
-/* Stays at the top while scrolling. Takes the open class's accent color. A good home
-   for page links later. */
+/* Stays at the top while scrolling. Takes the open class's accent color. */
 
 .appbar {
   position: sticky;
@@ -94,104 +121,160 @@ footer {
   padding-top: env(safe-area-inset-top);
   background: var(--bar);
   color: var(--bar-text);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2), 0 6px 18px rgba(0, 0, 0, 0.12);
+  transition: background-color 0.2s ease;
 }
 
 .appbar-inner {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  min-height: 52px;
+  gap: 0.35rem;
+  min-height: 54px;
 }
 
 .appbar h1 {
-  margin: 0 auto 0 0;
+  margin: 0 auto 0 0.25rem;
   font-size: 1.05rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.01em;
 }
 
-/* Buttons in the bar: translucent, so they read on any accent color. */
-.appbar button {
-  background: color-mix(in srgb, var(--bar-text) 16%, transparent);
+/* Round icon buttons in the bar (Back, sync, settings). Translucent, so they read on
+   any accent color. */
+.icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  min-height: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 12px;
+  background: transparent;
   color: var(--bar-text);
-  min-height: 34px;
-  padding: 0.3em 0.75em;
-  font-size: 0.8rem;
-  font-weight: 600;
-  white-space: nowrap;
 }
 
-.appbar button:disabled {
-  display: none; /* e.g. Back, when there is nowhere to go back to */
+.icon-btn:hover {
+  filter: none;
+  background: color-mix(in srgb, var(--bar-text) 14%, transparent);
+}
+
+.icon-btn .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.appbar .icon-btn:disabled {
+  display: none; /* Back, when there is nowhere to go back to */
 }
 
 #back {
-  min-width: 34px;
-  padding: 0.3em 0.7em;
-  font-size: 0.9rem;
+  margin-left: -0.5rem;
+}
+
+#back .icon {
+  width: 26px;
+  height: 26px;
 }
 
 #sync {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.15rem;
+  margin-right: -0.4rem;
 }
 
-/* One line, always the same height, so a long message can't push the page down.
-   Tap it to read the whole message. */
-.status {
-  min-height: 1.3em;
-  margin-bottom: 0.4rem;
-  font-size: 0.78rem;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* Dot on the sync icon: changes waiting (text color) or a problem (red). */
+.sync-btn .dot {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--bar);
+  background: var(--bar-text);
+  transform: scale(0);
+  transition: transform 0.15s ease;
 }
+
+.sync-btn.pending .dot,
+.sync-btn.problem .dot {
+  transform: scale(1);
+}
+
+.sync-btn.problem .dot {
+  background: var(--danger);
+}
+
+.sync-btn.spinning .icon svg {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- Breadcrumbs ---------- */
 
 #crumbs {
-  min-height: 1.5em;
-  margin-bottom: 0.75rem;
-  font-size: 0.9rem;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.3rem;
+  margin-bottom: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+#crumbs:empty {
+  display: none;
 }
 
 #crumbs a {
   color: inherit;
-  opacity: 0.75;
   text-decoration: none;
 }
 
 #crumbs a:hover {
-  opacity: 1;
+  color: var(--text);
   text-decoration: underline;
 }
 
 #crumbs a:last-child {
-  opacity: 1;
+  color: var(--text);
   font-weight: 600;
 }
 
 #crumbs .sep {
-  opacity: 0.5;
+  opacity: 0.6;
 }
 
 /* ---------- Headings and text ---------- */
 
 .title {
-  margin: 0 0 1rem;
-  font-size: 1.9rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.9rem;
+  font-size: 1.6rem;
+  font-weight: 700;
   line-height: 1.2;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
+.title .icon {
+  width: 0.95em;
+  height: 0.95em;
+  opacity: 0.8;
+}
+
 .section {
-  margin: 1.75rem 0 0.6rem;
-  font-size: 0.75rem;
+  margin: 1.5rem 0 0.5rem;
+  font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -204,7 +287,12 @@ footer {
 }
 
 .empty {
-  margin: 1rem 0;
+  margin: 0.5rem 0 1rem;
+  padding: 1.5rem 1rem;
+  text-align: center;
+  border: 1px dashed rgba(255, 250, 250, 0.16);
+  border-radius: var(--radius);
+  font-size: 0.95rem;
 }
 
 /* ---------- Buttons ---------- */
@@ -216,14 +304,14 @@ button {
   color: var(--btn-text);
   border: 0;
   border-radius: var(--radius);
-  padding: 0.6em 1.1em;
+  padding: 0.55em 1em;
   min-height: 44px;
   cursor: pointer;
-  transition: filter 0.15s ease, transform 0.05s ease;
+  transition: filter 0.15s ease, transform 0.08s ease, background-color 0.15s ease;
 }
 
 button:hover {
-  filter: brightness(1.12);
+  filter: brightness(1.1);
 }
 
 button:active {
@@ -245,10 +333,24 @@ a:focus-visible {
 }
 
 button.small {
-  min-height: 36px;
-  padding: 0.35em 0.8em;
+  min-height: 38px;
+  padding: 0.35em 0.85em;
   font-size: 0.85rem;
   font-weight: 500;
+}
+
+/* "+ New …" buttons */
+button.add {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-left: 0.85em;
+  font-size: 0.95rem;
+}
+
+button.add .icon {
+  width: 1.05em;
+  height: 1.05em;
 }
 
 .toolbar {
@@ -277,6 +379,7 @@ textarea {
   min-height: 2.8em;
 }
 
+input::placeholder,
 textarea::placeholder {
   color: var(--muted);
 }
@@ -300,44 +403,59 @@ textarea:focus {
 
 .row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
 .row .open {
   flex: 1;
   min-width: 0;
+  min-height: 54px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem;
   text-align: left;
-  padding: 0.8em 1em;
+  padding: 0.6em 0.75em 0.6em 1em;
 }
 
 .row .name {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.6rem;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
+.row .name .icon {
+  opacity: 0.8;
+}
+
 .row .meta {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
   font-size: 0.8rem;
   font-weight: 500;
-  opacity: 0.75;
+  opacity: 0.72;
+}
+
+.row .meta .icon {
+  width: 1.05rem;
+  height: 1.05rem;
 }
 
 .row .more {
-  padding: 0 0.9em;
-  font-size: 1.2rem;
-  line-height: 1;
+  width: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.icon {
-  flex-shrink: 0;
+.row .more .icon {
+  width: 1.25rem;
+  height: 1.25rem;
 }
 
 /* ---------- Accent color field (in pop-ups) ---------- */
@@ -378,6 +496,30 @@ input[type="color"]::-moz-color-swatch {
 
 /* ---------- Set page ---------- */
 
+/* Study all / Test missed: two equal buttons side by side. */
+.study-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+/* "Cards · 3" heading with Reset set on the right. */
+.section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  margin: 1.5rem 0 0.5rem;
+}
+
+.section-row .section {
+  margin: 0;
+}
+
+.section-row button.small {
+  min-height: 34px;
+  font-size: 0.8rem;
+}
+
 .add-form {
   display: grid;
   grid-template-columns: 1fr 1fr auto;
@@ -386,13 +528,13 @@ input[type="color"]::-moz-color-swatch {
 }
 
 .panel {
-  margin-top: 1rem;
+  margin-top: 0.75rem;
 }
 
 .panel summary {
   cursor: pointer;
   width: fit-content;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -411,43 +553,65 @@ input[type="color"]::-moz-color-swatch {
   gap: var(--gap);
 }
 
-.cards {
-  counter-reset: none;
+/* A card in the list: front over back, status on the right. Tap to edit. */
+.card-tile {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75em 0.9em 0.75em 1em;
+  text-align: left;
+  font-weight: 400;
 }
 
-.card-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: var(--gap);
-  align-items: start;
-}
-
-.card-side {
+.card-text {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 0.4rem;
+  gap: 0.15rem;
+}
+
+.card-front,
+.card-back {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.card-front {
+  font-weight: 600;
+}
+
+.card-back {
+  font-size: 0.92rem;
+  color: var(--muted);
 }
 
 .pill {
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  padding: 0.2em 0.65em;
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 0.25em 0.65em;
   border-radius: 999px;
-  border: 1px solid var(--muted);
+  background: rgba(255, 250, 250, 0.08);
   color: var(--muted);
   white-space: nowrap;
 }
 
 .pill.status-0 {
-  border-color: var(--text);
-  color: var(--text);
+  background: var(--text);
+  color: var(--bg);
 }
 
 .pill.status-1 {
-  border-color: transparent;
-  background: var(--primary);
+  background: rgba(255, 250, 250, 0.16);
   color: var(--text);
 }
 
@@ -466,6 +630,7 @@ input[type="color"]::-moz-color-swatch {
 
 .count {
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .progress {
@@ -479,7 +644,8 @@ input[type="color"]::-moz-color-swatch {
 .progress .bar {
   height: 100%;
   background: var(--text);
-  transition: width 0.2s ease;
+  border-radius: 999px;
+  transition: width 0.25s ease;
 }
 
 /* The card itself: always the neutral surface so long text stays readable. */
@@ -494,8 +660,9 @@ button.flashcard {
   padding: 2rem 1.5rem;
   background: var(--primary);
   color: var(--text);
-  border-radius: 18px;
-  font-size: 1.5rem;
+  border-radius: 22px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  font-size: 1.45rem;
   font-weight: 500;
   line-height: 1.35;
   text-align: center;
@@ -509,7 +676,7 @@ button.flashcard:hover {
 
 .flashcard .side,
 .flashcard .hint {
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -543,58 +710,28 @@ button.flashcard:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 1.25rem;
+  padding: 1.1rem;
   border-radius: var(--radius);
   background: var(--primary);
   color: var(--muted);
 }
 
 .stat .num {
-  font-size: 2.4rem;
+  font-size: 2.2rem;
   font-weight: 700;
   color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Phones ---------- */
 
-@media (max-width: 420px) {
-  .appbar-inner {
-    gap: 0.4rem;
-  }
-
-  .appbar h1 {
-    font-size: 0.95rem;
-    letter-spacing: 0.02em;
-  }
-
-  #sync {
-    gap: 0.3rem;
-  }
-
-  .appbar button {
-    padding: 0.3em 0.6em;
-  }
-}
-
 @media (max-width: 600px) {
   .title {
-    font-size: 1.6rem;
+    font-size: 1.4rem;
   }
 
-  .add-form,
-  .card-row {
+  .add-form {
     grid-template-columns: 1fr;
-  }
-
-  .card-side {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .card-row {
-    padding-bottom: var(--gap);
-    border-bottom: 1px solid rgba(255, 250, 250, 0.1);
   }
 }
 
@@ -608,7 +745,10 @@ button.flashcard:hover {
   align-items: center;
   justify-content: center;
   padding: 1rem;
-  background: rgba(0, 0, 0, 0.62);
+  background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  animation: fade-in 0.15s ease;
 }
 
 .dialog {
@@ -618,14 +758,31 @@ button.flashcard:hover {
   padding: 1.25rem;
   background: var(--bg);
   color: var(--text);
-  border: 1px solid rgba(255, 250, 250, 0.16);
-  border-radius: 18px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 250, 250, 0.12);
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  animation: pop-in 0.18s ease;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .dialog,
+  .sync-btn.spinning .icon svg {
+    animation: none;
+  }
 }
 
 .dialog-title {
   margin: 0 0 0.5rem;
-  font-size: 1.2rem;
+  font-size: 1.15rem;
   overflow-wrap: anywhere;
 }
 
@@ -672,8 +829,15 @@ button.flashcard:hover {
 
 button.secondary {
   background: transparent;
-  border: 1px solid rgba(255, 250, 250, 0.28);
+  border: 1px solid rgba(255, 250, 250, 0.24);
   color: var(--text);
+}
+
+/* Delete in the card editor: off to the left, in red. */
+button.danger {
+  margin-right: auto;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
 
 /* The ⋯ menu: actions stacked full width. */
@@ -689,7 +853,7 @@ button.secondary {
 .field-label {
   display: block;
   margin: 0 0 0.3rem;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
