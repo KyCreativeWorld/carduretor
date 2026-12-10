@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -72,7 +72,6 @@ function snapshot() {
 
 function updateBack() {
   document.getElementById('back').disabled = navIndex === 0;
-  document.body.classList.toggle('can-go-back', navIndex > 0);
 }
 
 function go(next) {
@@ -98,10 +97,16 @@ window.addEventListener('popstate', e => {
 });
 
 history.replaceState({ index: 0 }, '');
-// Back is a round button floating at the bottom right of the screen.
+// Back sits just below the top bar, in front of the breadcrumbs.
 const backBtn = document.getElementById('back');
-backBtn.replaceChildren(icon('back'));
+backBtn.prepend(icon('back'));
 backBtn.addEventListener('click', () => history.back());
+
+// The app's name in the top bar goes to the home screen.
+document.getElementById('home').addEventListener('click', e => {
+  e.preventDefault();
+  go({ ...HOME });
+});
 
 function uniqueSorted(values) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b));
@@ -139,6 +144,8 @@ function renderCrumbs() {
 async function render() {
   updateBack();
   renderCrumbs();
+  // The row under the bar (Back + breadcrumbs) takes no space when it has nothing in it.
+  document.getElementById('subbar').hidden = backBtn.disabled && !crumbs.childElementCount;
   const cards = await DB.all();
   applyAccent(cards);
   app.replaceChildren();
@@ -650,6 +657,7 @@ const REVIEW_MODES = [
   ['priority', 'Missed first'],
   ['missed', 'Only missed'],
   ['any', 'Any card'],
+  ['stale', 'Not lately'],
 ];
 
 // Ready-made settings. count 'all' = every card the mode allows.
@@ -657,29 +665,39 @@ const REVIEW_PRESETS = [
   { label: 'Quick', note: '10 cards, missed first', count: 10, mode: 'priority' },
   { label: 'In depth', note: '30 cards, missed first', count: 30, mode: 'priority' },
   { label: 'Missed only', note: 'every missed card', count: 'all', mode: 'missed' },
+  { label: 'Not studied lately', note: '15 cards, oldest first', count: 15, mode: 'stale' },
   { label: 'Everything', note: 'every card, shuffled', count: 'all', mode: 'any' },
 ];
 
 // The cards a review can draw from: every card in the folder, with duplicates (the same
 // front and back, e.g. from an earlier review set) counted once, as Missed if any copy is.
+// lastStudied: when any copy was last marked Right or Wrong ('' = never, or reset).
 function reviewPool(classCards, folder) {
   const byText = new Map();
   for (const c of classCards) {
     if (!isInside(c.set_folder || '', folder)) continue;
     const key = `${c.front}\n${c.back}`;
     const seen = byText.get(key);
-    if (!seen) byText.set(key, { front: c.front, back: c.back, missed: c.status === 0 });
-    else if (c.status === 0) seen.missed = true;
+    const studied = c.status === 2 ? '' : c.status_updated_at || '';
+    if (!seen) byText.set(key, { front: c.front, back: c.back, missed: c.status === 0, lastStudied: studied });
+    else {
+      if (c.status === 0) seen.missed = true;
+      if (studied > seen.lastStudied) seen.lastStudied = studied;
+    }
   }
   return [...byText.values()];
 }
 
 // Pick `count` cards. "Missed first" takes all the missed cards (at random if there are
-// more than needed), then fills up with other cards at random. The result is shuffled.
+// more than needed), then fills up with other cards at random. "Not lately" takes the cards
+// studied longest ago, never-studied ones first. The result is shuffled.
 function pickReview(pool, mode, count) {
   const missed = shuffle(pool.filter(c => c.missed));
   const rest = shuffle(pool.filter(c => !c.missed));
-  const ordered = mode === 'missed' ? missed : mode === 'priority' ? [...missed, ...rest] : shuffle(pool);
+  const ordered = mode === 'missed' ? missed
+    : mode === 'priority' ? [...missed, ...rest]
+    : mode === 'stale' ? shuffle(pool).sort((a, b) => a.lastStudied.localeCompare(b.lastStudied))
+    : shuffle(pool);
   return shuffle(ordered.slice(0, count));
 }
 
@@ -722,7 +740,7 @@ async function reviewFolder(folder) {
     if (+count.value > max) count.value = max;
     countNote.textContent = value === 'missed'
       ? `of ${plural(max, 'missed card', 'missed cards')}`
-      : `of ${plural(max, 'card', 'cards')}${value === 'priority' ? ` (${missedCount} missed)` : ''}`;
+      : `of ${plural(max, 'card', 'cards')}${value === 'priority' ? ` (${missedCount} missed)` : value === 'stale' ? ', oldest first' : ''}`;
   }
   function markPreset(p) {
     presetButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(REVIEW_PRESETS[i] === p)));

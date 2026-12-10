@@ -16,16 +16,18 @@
 <body>
   <header class="appbar">
     <div class="appbar-inner">
-      <h1>Carduretor</h1>
+      <h1><a id="home" href="./" title="Home">Carduretor</a></h1>
       <div id="sync"></div>
       <div id="sync-status" class="visually-hidden" role="status"></div>
     </div>
   </header>
   <div class="page">
-    <nav id="crumbs"></nav>
+    <div id="subbar" class="subbar">
+      <button id="back" type="button" aria-label="Back" title="Back" disabled>Back</button>
+      <nav id="crumbs"></nav>
+    </div>
     <main id="app"></main>
   </div>
-  <button id="back" class="fab" type="button" aria-label="Back" title="Back" disabled></button>
   <footer>
     <span id="version"></span>
     <span>Made by Ky Kendall</span>

@@ -157,6 +157,12 @@ footer {
   letter-spacing: 0.01em;
 }
 
+/* The name is a link home. */
+.appbar h1 a {
+  color: inherit;
+  text-decoration: none;
+}
+
 /* Round icon buttons in the bar (sync, settings). Translucent, so they read on
    any accent color. */
 .icon-btn {
@@ -181,43 +187,6 @@ footer {
 .icon-btn .icon {
   width: 22px;
   height: 22px;
-}
-
-/* ---------- Back button ---------- */
-/* Round, floating at the bottom right. Same colors as the top bar (the class's accent
-   inside a class). Hidden when there is nowhere to go back to. */
-
-.fab {
-  position: fixed;
-  right: calc(1rem + env(safe-area-inset-right));
-  bottom: calc(1rem + env(safe-area-inset-bottom));
-  z-index: 10;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  padding: 0;
-  border-radius: 50%;
-  background: var(--bar);
-  color: var(--bar-text);
-  border: 1px solid rgba(255, 250, 250, 0.12);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-}
-
-.fab:disabled {
-  display: none;
-}
-
-.fab .icon {
-  width: 28px;
-  height: 28px;
-  margin-left: -3px; /* the arrow looks centered this way */
-}
-
-/* Keep the footer text clear of the Back button when scrolled to the bottom. */
-.can-go-back footer {
-  padding-bottom: calc(5rem + env(safe-area-inset-bottom));
 }
 
 #sync {
@@ -260,18 +229,51 @@ footer {
 
 /* ---------- Breadcrumbs ---------- */
 
+/* ---------- Back + breadcrumbs (the row just below the top bar) ---------- */
+
+.subbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.6rem;
+}
+
+.subbar[hidden] {
+  display: none;
+}
+
+/* Small pill in the top bar's colors (the class's accent inside a class). */
+#back {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  min-height: 34px;
+  padding: 0.2em 0.85em 0.2em 0.45em;
+  border-radius: 999px;
+  background: var(--bar);
+  color: var(--bar-text);
+  font-size: 0.85rem;
+}
+
+#back .icon {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+#back:disabled {
+  display: none;
+}
+
 #crumbs {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem;
-  margin-bottom: 0.4rem;
   font-size: 0.82rem;
   color: var(--muted);
-}
-
-#crumbs:empty {
-  display: none;
 }
 
 #crumbs a {
@@ -1030,6 +1032,11 @@ button.preset {
   color: var(--muted);
 }
 
+/* An odd one out (Everything) spans the whole row. */
+button.preset:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 button.preset[aria-pressed="true"] {
   border-color: var(--text);
 }
@@ -1037,7 +1044,7 @@ button.preset[aria-pressed="true"] {
 /* Three options in one pill; the chosen one is filled. */
 .segmented {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: 1fr 1fr;
   gap: 3px;
   padding: 3px;
   margin-bottom: 0.75rem;
