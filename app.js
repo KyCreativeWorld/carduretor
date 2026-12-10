@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -13,7 +13,9 @@ const crumbs = document.getElementById('crumbs');
 
 // Current view state
 // folder = the class folder currently open, setFolder = the set folder currently open.
-let state = { view: 'classes', folder: null, cls: null, setFolder: null, set: null };
+// pendingColor = the accent color chosen for a brand-new class that has no cards yet;
+// it is saved on the class's first card.
+let state = { view: 'classes', folder: null, cls: null, setFolder: null, set: null, pendingColor: '' };
 
 // Small element helper: h('button', {onclick: fn}, 'Label')
 function h(tag, attrs = {}, ...children) {
@@ -36,10 +38,46 @@ function show(...nodes) {
   app.append(...nodes.filter(n => n != null && n !== false));
 }
 
+// ---------- Navigation history (Back button) ----------
+// Every move to another screen is remembered, so Back returns to exactly where you were:
+// the folder, class or set, or the card you were studying. It is also hooked into the
+// browser's history, so a phone's swipe-back or the browser's Back button do the same.
+let navIndex = 0;
+const navSnapshots = new Map();
+const HOME = { view: 'classes', folder: null, cls: null, setFolder: null, set: null, pendingColor: '' };
+
+function snapshot() {
+  return { state: { ...state }, study: study ? { ...study } : null };
+}
+
+function updateBack() {
+  document.getElementById('back').disabled = navIndex === 0;
+}
+
 function go(next) {
-  state = { ...state, ...next };
+  const merged = { ...state, ...next };
+  if (JSON.stringify(merged) === JSON.stringify(state)) { render(); return; }
+  navSnapshots.set(navIndex, snapshot()); // where we are leaving, with any study progress
+  for (const key of [...navSnapshots.keys()]) if (key > navIndex) navSnapshots.delete(key);
+  state = merged;
+  navIndex++;
+  history.pushState({ index: navIndex }, '');
+  navSnapshots.set(navIndex, snapshot());
   render();
 }
+
+window.addEventListener('popstate', e => {
+  const index = e.state && typeof e.state.index === 'number' ? e.state.index : 0;
+  navSnapshots.set(navIndex, snapshot());
+  const snap = navSnapshots.get(index);
+  navIndex = index;
+  state = snap ? { ...snap.state } : { ...HOME };
+  study = snap && snap.study ? { ...snap.study } : null;
+  render();
+});
+
+history.replaceState({ index: 0 }, '');
+document.getElementById('back').addEventListener('click', () => history.back());
 
 function uniqueSorted(values) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b));
@@ -58,7 +96,7 @@ function renderCrumbs() {
   crumbs.replaceChildren();
   const link = (label, next) => h('a', { href: '#', onclick: e => { e.preventDefault(); go(next); } }, label);
   const sep = () => h('span', { className: 'sep' }, '›');
-  const parts = [link('Classes', { view: 'classes', folder: null, cls: null, setFolder: null, set: null })];
+  const parts = [link('Classes', { view: 'classes', folder: null, cls: null, setFolder: null, set: null, pendingColor: '' })];
   const folderSegs = state.folder ? state.folder.split(SEP) : [];
   folderSegs.forEach((seg, i) => parts.push(sep(),
     link(`📁 ${seg}`, { view: 'classes', folder: folderSegs.slice(0, i + 1).join(SEP), cls: null, setFolder: null, set: null })));
@@ -71,6 +109,7 @@ function renderCrumbs() {
 }
 
 async function render() {
+  updateBack();
   renderCrumbs();
   const cards = await DB.all();
   applyAccent(cards);
@@ -118,11 +157,12 @@ function readableOn(hex) {
   return contrast(hex, '#FFFAFA') >= contrast(hex, '#332F31') ? '#FFFAFA' : '#332F31';
 }
 
-// Inside a class with an accent color: buttons take the accent and the page gets the
-// top-of-screen gradient (see styles.css). Everywhere else the defaults apply.
+// Inside a class with an accent color, the top bar takes the accent (see styles.css).
+// The class's own button on the main screen uses it too (see itemRow). Everywhere else
+// the defaults apply.
 function applyAccent(cards) {
   const inClass = state.cls ? cards.filter(c => c.class === state.cls) : [];
-  const color = inClass.length ? commonValue(inClass, 'class_color') : '';
+  const color = inClass.length ? commonValue(inClass, 'class_color') : (state.cls ? state.pendingColor : '');
   const root = document.documentElement;
   if (color) {
     root.style.setProperty('--accent', color);
@@ -133,33 +173,29 @@ function applyAccent(cards) {
     root.style.removeProperty('--on-accent');
     root.classList.remove('accented');
   }
+  // The browser's own toolbar / phone status area follows the bar color too.
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', color || '#4d464a');
 }
 
-// Small colored dot for lists; nothing when the class has no color.
-function swatch(color) {
-  return color ? h('span', { className: 'dot', style: `background:${color}` }) : null;
-}
-
-// One list row: a wide "open" button (name + details) and a ⋯ button that reveals
-// the row's other actions. actions: [[label, onclick], ...]
-function itemRow({ name, meta, lead = null, onOpen, actions = [] }) {
-  const row = h('li', { className: 'row' });
-  row.append(
-    h('button', { className: 'open', onclick: onOpen },
+// One list row: a wide "open" button (name + details) and a ⋯ button that opens a pop-up
+// menu for the row. actions: [[label, fn], ...]
+// color: the accent color of a class, tinting the row's buttons.
+// colorControl: {value, onChange} adds an accent color picker to the pop-up (classes).
+function itemRow({ name, meta, lead = null, color = '', colorControl = null, onOpen, actions = [] }) {
+  const tint = color ? `--btn:${color};--btn-text:${readableOn(color)}` : '';
+  return h('li', { className: 'row' },
+    h('button', { className: 'open', style: tint, onclick: onOpen },
       h('span', { className: 'name' }, lead, name),
       h('span', { className: 'meta' }, meta),
     ),
-    actions.length ? h('button', {
+    actions.length || colorControl ? h('button', {
       className: 'more',
-      title: 'More actions',
-      'aria-label': `More actions for ${name}`,
-      onclick: () => row.classList.toggle('show-actions'),
+      style: tint,
+      title: 'Options',
+      'aria-label': `Options for ${name}`,
+      onclick: () => openRowMenu({ title: name, color: colorControl, actions }),
     }, '⋯') : '',
-    actions.length ? h('div', { className: 'actions' },
-      actions.map(([label, fn]) => h('button', { className: 'small', onclick: fn }, label)),
-    ) : '',
   );
-  return row;
 }
 
 function title(text) {
@@ -218,11 +254,58 @@ function replacePrefix(path, from, to) {
   return to ? to + SEP + rest : rest;
 }
 
-// Every folder that exists, including ones that only hold other folders.
-function allFolderPaths(groups) {
+// ---- empty folders ----
+// A folder is saved on the cards inside it, so a folder with nothing in it can't be saved
+// that way. Folders made with the "New folder" button are remembered on this device until
+// you delete them (Ungroup). They reach your other devices once something is put inside.
+// scope: 'class' for class folders, 'set:<class name>' for a class's set folders.
+
+const EMPTY_KEY = 'carduretor_empty_folders';
+
+function loadEmpty() {
+  try {
+    const list = JSON.parse(localStorage.getItem(EMPTY_KEY));
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveEmpty(list) {
+  const seen = new Set();
+  const unique = list.filter(e => {
+    const key = `${e.scope}\n${e.path}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  localStorage.setItem(EMPTY_KEY, JSON.stringify(unique));
+}
+
+function emptyFolderPaths(scope) {
+  return loadEmpty().filter(e => e.scope === scope).map(e => e.path);
+}
+
+function addEmptyFolder(scope, path) {
+  saveEmpty([...loadEmpty(), { scope, path }]);
+}
+
+// Keep the remembered folders in step when a folder is renamed, moved or ungrouped.
+function repathEmptyFolders(scope, oldPath, newPath, dropSelf = false) {
+  const out = [];
+  for (const e of loadEmpty()) {
+    if (e.scope !== scope || !isInside(e.path, oldPath)) { out.push(e); continue; }
+    if (e.path === oldPath && dropSelf) continue;
+    out.push({ scope, path: replacePrefix(e.path, oldPath, newPath) });
+  }
+  saveEmpty(out);
+}
+
+// Every folder that exists, including ones that only hold other folders (and empty ones).
+function allFolderPaths(groups, extraPaths = []) {
   const paths = new Set();
-  for (const g of groups) {
-    const segs = g.folder ? g.folder.split(SEP) : [];
+  for (const folder of [...groups.map(g => g.folder), ...extraPaths]) {
+    const segs = folder ? folder.split(SEP) : [];
     segs.forEach((_, i) => paths.add(segs.slice(0, i + 1).join(SEP)));
   }
   return [...paths].sort((a, b) => a.localeCompare(b));
@@ -230,15 +313,16 @@ function allFolderPaths(groups) {
 
 // The folders directly inside `open` ('' = top level), each with how many classes (or
 // sets) are anywhere inside it.
-function childFolders(groups, open) {
+function childFolders(groups, open, extraPaths = []) {
   const counts = new Map();
-  for (const g of groups) {
-    if (!g.folder || g.folder === open) continue;
-    if (open && !isInside(g.folder, open)) continue;
-    const rest = open ? g.folder.slice(open.length + 1) : g.folder;
-    const name = rest.split(SEP)[0];
-    counts.set(name, (counts.get(name) || 0) + 1);
-  }
+  const note = (folder, n) => {
+    if (!folder || folder === open) return;
+    if (open && !isInside(folder, open)) return;
+    const name = (open ? folder.slice(open.length + 1) : folder).split(SEP)[0];
+    counts.set(name, (counts.get(name) || 0) + n);
+  };
+  groups.forEach(g => note(g.folder, 1));
+  extraPaths.forEach(p => note(p, 0));
   return [...counts]
     .map(([name, count]) => ({ name, count, path: open ? open + SEP + name : name }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -259,68 +343,94 @@ function countsText(cards) {
   return `${plural(cards.length, 'card', 'cards')}${missed ? ` · ${missed} missed` : ''}`;
 }
 
+// ctx describes which kind of folder we're working on:
+//   {folderField, keyField, inScope, scope}
+//   class folders: {'class_folder', 'class', all cards, 'class'}
+//   set folders:   {'set_folder', 'set', cards of the open class, 'set:<class>'}
+
 // Re-path everything inside folder `oldPath` (and its subfolders) to start with
-// `newPath` instead ('' = the top level). inScope picks which cards to look at: all
-// cards for classes, one class for sets.
-async function changeFolder(folderField, keyField, inScope, oldPath, newPath) {
-  const cards = (await DB.all()).filter(inScope);
+// `newPath` instead ('' = the top level).
+async function changeFolder(ctx, oldPath, newPath, dropSelf = false) {
+  const cards = (await DB.all()).filter(ctx.inScope);
   const byNewPath = new Map();
-  for (const g of groupsOf(cards, keyField, folderField)) {
+  for (const g of groupsOf(cards, ctx.keyField, ctx.folderField)) {
     if (!g.folder || !isInside(g.folder, oldPath)) continue;
     const to = replacePrefix(g.folder, oldPath, newPath);
     if (!byNewPath.has(to)) byNewPath.set(to, []);
     byNewPath.get(to).push(...g.cards.map(c => c.id));
   }
-  for (const [to, ids] of byNewPath) await DB.updateMany(ids, { [folderField]: to });
+  for (const [to, ids] of byNewPath) await DB.updateMany(ids, { [ctx.folderField]: to });
+  repathEmptyFolders(ctx.scope, oldPath, newPath, dropSelf);
   render();
 }
 
-function renameFolder(folderField, keyField, inScope, path) {
-  const name = prompt(`Rename folder "${lastSegment(path)}" to:`, lastSegment(path))?.trim();
+async function renameFolder(ctx, path) {
+  const name = await askText({
+    title: 'Rename folder', value: lastSegment(path), confirmText: 'Rename',
+  });
   if (!name || name === lastSegment(path)) return;
-  if (name.includes(SEP)) { alert(`Folder names can't contain "${SEP}".`); return; }
+  if (name.includes(SEP)) { await notify(`Folder names can't contain "${SEP}".`); return; }
   const parent = parentOf(path);
-  changeFolder(folderField, keyField, inScope, path, parent ? parent + SEP + name : name);
+  changeFolder(ctx, path, parent ? parent + SEP + name : name);
 }
 
 // Move a whole folder (with everything in it) into another folder.
-function moveFolder(folderField, keyField, inScope, path, allPaths) {
-  const msg = `Move folder "${lastSegment(path)}" into which folder? Type its full path, ` +
-    `like Spring 2027${SEP}Biology (blank = top level).` +
-    (allPaths.length ? `\nExisting folders: ${allPaths.join(', ')}` : '');
-  const answer = prompt(msg, parentOf(path));
-  if (answer === null) return;
-  const target = cleanPath(answer);
-  if (isInside(target, path)) { alert("A folder can't be moved into itself."); return; }
+async function moveFolder(ctx, path, allPaths) {
+  const target = await pickFolder({
+    title: `Move "${lastSegment(path)}"`,
+    message: 'Move this folder, and everything in it, into:',
+    current: parentOf(path),
+    paths: allPaths.filter(p => !isInside(p, path)),
+    topLabel: 'Top level',
+  });
+  if (target === null) return;
+  if (isInside(target, path)) { await notify("A folder can't be moved into itself."); return; }
   const to = target ? target + SEP + lastSegment(path) : lastSegment(path);
   if (to === path) return;
-  changeFolder(folderField, keyField, inScope, path, to);
+  changeFolder(ctx, path, to);
 }
 
 // Dissolve a folder: its classes/sets and subfolders move up one level.
-function ungroupFolder(folderField, keyField, inScope, path) {
-  if (!confirm(`Ungroup folder "${lastSegment(path)}"? Its contents move up one level; nothing is deleted.`)) return;
-  changeFolder(folderField, keyField, inScope, path, parentOf(path));
+async function ungroupFolder(ctx, path) {
+  const ok = await confirmDialog({
+    title: `Ungroup "${lastSegment(path)}"?`,
+    message: 'Its contents move up one level. Nothing is deleted.',
+    confirmText: 'Ungroup',
+  });
+  if (ok) changeFolder(ctx, path, parentOf(path), true);
 }
 
-function folderActions(folderField, keyField, inScope, path, allPaths) {
+function folderActions(ctx, path, allPaths) {
   return [
-    ['Rename folder', () => renameFolder(folderField, keyField, inScope, path)],
-    ['Move folder', () => moveFolder(folderField, keyField, inScope, path, allPaths)],
-    ['Ungroup', () => ungroupFolder(folderField, keyField, inScope, path)],
+    ['Rename folder', () => renameFolder(ctx, path)],
+    ['Move folder', () => moveFolder(ctx, path, allPaths)],
+    ['Ungroup', () => ungroupFolder(ctx, path)],
   ];
+}
+
+// "New folder" button: names a folder inside the one that's open.
+async function createFolder(ctx, open, allPaths) {
+  const name = await askText({
+    title: 'New folder', message: open ? `Inside "${lastSegment(open)}"` : '', placeholder: 'Folder name', confirmText: 'Create',
+  });
+  if (!name) return;
+  if (name.includes(SEP)) { await notify(`Folder names can't contain "${SEP}".`); return; }
+  const path = open ? open + SEP + name : name;
+  if (allPaths.includes(path)) { await notify(`There is already a folder named "${name}" here.`); return; }
+  addEmptyFolder(ctx.scope, path);
+  render();
 }
 
 // Move one class (kind 'class') or one set (kind 'set') into a folder.
 async function moveGroup(kind, name, currentFolder, existingFolders) {
   const folderField = kind === 'class' ? 'class_folder' : 'set_folder';
-  const msg = `Move ${kind} "${name}" to which folder? Type its full path, like Spring 2027${SEP}Biology ` +
-    `(blank = no folder; a new name creates the folder).` +
-    (existingFolders.length ? `\nExisting folders: ${existingFolders.join(', ')}` : '');
-  const answer = prompt(msg, currentFolder);
-  if (answer === null) return;
-  const folder = cleanPath(answer);
-  if (folder === currentFolder) return;
+  const folder = await pickFolder({
+    title: `Move "${name}"`,
+    message: `Move this ${kind} into:`,
+    current: currentFolder,
+    paths: existingFolders,
+  });
+  if (folder === null || folder === currentFolder) return;
   const cards = await DB.all();
   const targets = kind === 'class'
     ? cards.filter(c => c.class === name)
@@ -329,24 +439,33 @@ async function moveGroup(kind, name, currentFolder, existingFolders) {
   render();
 }
 
+async function setClassColor(name, color) {
+  const ids = (await DB.all()).filter(c => c.class === name).map(c => c.id);
+  await DB.updateMany(ids, { class_color: color });
+  render();
+}
+
 // ---------- Classes ----------
 
 function renderClasses(cards) {
   const groups = groupsOf(cards, 'class', 'class_folder');
-  const folders = allFolderPaths(groups);
+  const emptyPaths = emptyFolderPaths('class');
+  const folders = allFolderPaths(groups, emptyPaths);
   const open = state.folder || '';
   const shown = groups.filter(g => g.folder === open);
-  const allScope = () => true;
+  const ctx = { folderField: 'class_folder', keyField: 'class', inScope: () => true, scope: 'class' };
 
-  const subfolders = childFolders(groups, open);
-  const folderRows = subfolders.map(f => folderRow(f.name, plural(f.count, 'class', 'classes'),
+  const folderRows = childFolders(groups, open, emptyPaths).map(f => folderRow(
+    f.name,
+    f.count ? plural(f.count, 'class', 'classes') : 'Empty',
     () => go({ folder: f.path }),
-    folderActions('class_folder', 'class', allScope, f.path, folders)));
+    folderActions(ctx, f.path, folders)));
   const classRows = shown.map(g => itemRow({
     name: g.name,
-    lead: swatch(g.color),
+    color: g.color,
     meta: countsText(g.cards),
-    onOpen: () => go({ view: 'sets', cls: g.name, setFolder: null, set: null }),
+    onOpen: () => go({ view: 'sets', cls: g.name, setFolder: null, set: null, pendingColor: '' }),
+    colorControl: { value: g.color, onChange: color => setClassColor(g.name, color) },
     actions: [
       ['Rename', () => renameGroup('class', g.name)],
       ['Move to folder', () => moveGroup('class', g.name, g.folder, folders)],
@@ -357,13 +476,14 @@ function renderClasses(cards) {
     title(open ? `📁 ${lastSegment(open)}` : 'Classes'),
     h('div', { className: 'toolbar' },
       h('button', {
-        onclick: () => {
-          const name = prompt('New class name:')?.trim();
-          if (name) go({ view: 'sets', cls: name, setFolder: null, set: null });
+        onclick: async () => {
+          const made = await askNewClass();
+          if (made) go({ view: 'sets', cls: made.name, setFolder: null, set: null, pendingColor: made.color });
         },
       }, open ? `+ New class in "${lastSegment(open)}"` : '+ New class'),
+      h('button', { onclick: () => createFolder(ctx, open, folders) }, '+ New folder'),
     ),
-    groups.length === 0 ? empty('No classes yet. Make one to get started.') : null,
+    groups.length === 0 && folderRows.length === 0 ? empty('No classes yet. Make one to get started.') : null,
     open && shown.length === 0 && folderRows.length === 0 ? empty('This folder is empty.') : null,
     folderRows.length || classRows.length ? h('ul', { className: 'list' }, folderRows, classRows) : null,
     open ? null : section('Backup'),
@@ -401,15 +521,15 @@ async function importBackup(e) {
   try {
     data = JSON.parse(await file.text());
   } catch {
-    alert('That file is not a valid backup.');
+    await notify('That file is not a valid backup.');
     return;
   }
   if (!data || !Array.isArray(data.cards)) {
-    alert('That file is not a Carduretor backup.');
+    await notify('That file is not a Carduretor backup.');
     return;
   }
   const added = await DB.importCards(data.cards);
-  alert(`Imported ${added} new card${added === 1 ? '' : 's'}. ${data.cards.length - added} skipped (already here or invalid).`);
+  await notify(`Imported ${added} new card${added === 1 ? '' : 's'}. ${data.cards.length - added} skipped (already here or invalid).`, 'Import finished');
   render();
 }
 
@@ -418,20 +538,18 @@ async function importBackup(e) {
 function renderSets(cards) {
   const inClass = cards.filter(c => c.class === state.cls);
   const groups = groupsOf(inClass, 'set', 'set_folder');
-  const folders = allFolderPaths(groups);
+  const scope = `set:${state.cls}`;
+  const emptyPaths = emptyFolderPaths(scope);
+  const folders = allFolderPaths(groups, emptyPaths);
   const open = state.setFolder || '';
   const shown = groups.filter(g => g.folder === open);
-  const inThisClass = c => c.class === state.cls;
-  const classColor = commonValue(inClass, 'class_color');
-  // 'change' fires when the picker is closed, not on every drag, so it queues one update.
-  const setClassColor = async color => {
-    await DB.updateMany(inClass.map(c => c.id), { class_color: color });
-    render();
-  };
+  const ctx = { folderField: 'set_folder', keyField: 'set', inScope: c => c.class === state.cls, scope };
 
-  const folderRows = childFolders(groups, open).map(f => folderRow(f.name, plural(f.count, 'set', 'sets'),
+  const folderRows = childFolders(groups, open, emptyPaths).map(f => folderRow(
+    f.name,
+    f.count ? plural(f.count, 'set', 'sets') : 'Empty',
     () => go({ setFolder: f.path }),
-    folderActions('set_folder', 'set', inThisClass, f.path, folders)));
+    folderActions(ctx, f.path, folders)));
   const setRows = shown.map(g => itemRow({
     name: g.name,
     meta: countsText(g.cards),
@@ -444,23 +562,16 @@ function renderSets(cards) {
 
   show(
     title(open ? `📁 ${lastSegment(open)}` : state.cls),
-    // Accent color setting: on the class's main page only, once the class has cards.
-    open || inClass.length === 0 ? null : h('div', { className: 'setting' },
-      h('label', { htmlFor: 'accent-input' }, 'Accent color'),
-      h('input', { id: 'accent-input', type: 'color', value: classColor || '#FFFAFA', onchange: e => setClassColor(e.target.value) }),
-      classColor
-        ? h('button', { className: 'small', onclick: () => setClassColor('') }, 'Clear')
-        : h('span', { className: 'hint' }, 'Not set'),
-    ),
     h('div', { className: 'toolbar' },
       h('button', {
-        onclick: () => {
-          const name = prompt('New set name:')?.trim();
+        onclick: async () => {
+          const name = await askText({ title: 'New set', placeholder: 'Set name', confirmText: 'Create' });
           if (name) go({ view: 'set', set: name });
         },
       }, open ? `+ New set in "${lastSegment(open)}"` : '+ New set'),
+      h('button', { onclick: () => createFolder(ctx, open, folders) }, '+ New folder'),
     ),
-    groups.length === 0 ? empty('No sets yet. A class is saved once it has at least one card.') : null,
+    groups.length === 0 && folderRows.length === 0 ? empty('No sets yet. A class is saved once it has at least one card.') : null,
     open && shown.length === 0 && folderRows.length === 0 ? empty('This folder is empty.') : null,
     folderRows.length || setRows.length ? h('ul', { className: 'list' }, folderRows, setRows) : null,
   );
@@ -468,13 +579,17 @@ function renderSets(cards) {
 
 // Rename a class or set by updating every card in it.
 async function renameGroup(kind, oldName) {
-  const name = prompt(`Rename ${kind} "${oldName}" to:`, oldName)?.trim();
+  const name = await askText({ title: `Rename ${kind}`, value: oldName, confirmText: 'Rename' });
   if (!name || name === oldName) return;
   const cards = await DB.all();
   const targets = kind === 'class'
     ? cards.filter(c => c.class === oldName)
     : cards.filter(c => c.class === state.cls && c.set === oldName);
   await DB.updateMany(targets.map(c => c.id), { [kind]: name });
+  // A class's set folders that are still empty are remembered under the class's name.
+  if (kind === 'class') {
+    saveEmpty(loadEmpty().map(e => (e.scope === `set:${oldName}` ? { ...e, scope: `set:${name}` } : e)));
+  }
   render();
 }
 
@@ -487,7 +602,7 @@ function renderSet(cards) {
   // New cards join the class's and set's folder; a brand-new class or set joins the folder that is open.
   const inClass = cards.filter(c => c.class === state.cls);
   const classFolder = inClass.length ? commonValue(inClass, 'class_folder') : (state.folder || '');
-  const classColor = commonValue(inClass, 'class_color');
+  const classColor = inClass.length ? commonValue(inClass, 'class_color') : state.pendingColor;
   const setFolder = setCards.length ? commonValue(setCards, 'set_folder') : (state.setFolder || '');
 
   const front = h('textarea', { rows: 2, placeholder: 'Front' });
@@ -510,7 +625,7 @@ function renderSet(cards) {
       await DB.add({ cls: state.cls, set: state.set, front: pair[0], back: pair[1], classFolder, setFolder, classColor });
       added++;
     }
-    if (skipped) alert(`Added ${added} cards. Skipped ${skipped} lines with no comma or tab.`);
+    if (skipped) await notify(`Added ${added} cards. Skipped ${skipped} lines with no comma or tab.`, 'Bulk add');
     await render();
   };
 
@@ -523,7 +638,8 @@ function renderSet(cards) {
         className: 'small',
         disabled: setCards.length === 0,
         onclick: async () => {
-          if (!confirm(`Reset status for all ${setCards.length} cards in "${state.set}"?`)) return;
+          const ok = await confirmDialog({ title: 'Reset set?', message: `Reset the status of all ${setCards.length} cards in "${state.set}" to New?`, confirmText: 'Reset' });
+          if (!ok) return;
           for (const c of setCards) await DB.setStatus(c.id, 2);
           render();
         },
@@ -565,7 +681,8 @@ function cardRow(card) {
       h('button', {
         className: 'small',
         onclick: async () => {
-          if (!confirm('Delete this card?')) return;
+          const ok = await confirmDialog({ title: 'Delete card?', message: 'This removes the card from the set.', confirmText: 'Delete' });
+          if (!ok) return;
           await DB.remove(card.id);
           render();
         },

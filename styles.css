@@ -3,11 +3,15 @@
    --bg       page background
    --text     text
    --primary  background of buttons and text boxes
-   --accent   the open class's accent color (set on the class page).
-              Inside a class that has one, <html> gets class "accented",
-              buttons use the accent, and a gradient fades down from the top.
+   --bar      the top bar's background, --bar-text its text. Inside a class that
+              has an accent color, the bar takes the class's accent
+              (<html> gets class "accented"; --accent / --on-accent are set).
+   A class's own button on the main screen is tinted with its accent
+   (inline --btn / --btn-text). Buttons inside a class keep the regular color.
    ------------------------------------------------------------------ */
 :root {
+  color-scheme: dark;
+
   --bg: #332F31;
   --text: #FFFAFA;
   --primary: #4d464a;
@@ -15,20 +19,19 @@
   --accent: #FFFAFA;
   --on-accent: #332F31;
 
+  --bar: var(--primary);
+  --bar-text: var(--text);
   --btn: var(--primary);
   --btn-text: var(--text);
   --focus: rgba(255, 250, 250, 0.55);
-  --title-text: var(--text);
 
   --radius: 12px;
   --gap: 0.6rem;
 }
 
 .accented {
-  --btn: var(--accent);
-  --btn-text: var(--on-accent);
-  --focus: var(--accent);
-  --title-text: var(--on-accent);
+  --bar: var(--accent);
+  --bar-text: var(--on-accent);
 }
 
 /* ---------- Page ---------- */
@@ -39,7 +42,7 @@
 
 body {
   margin: 0;
-  padding: 1rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+  padding: 0 0 env(safe-area-inset-bottom);
   min-height: 100vh;
   min-height: 100dvh;
   display: flex;
@@ -53,31 +56,21 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Accent gradient: top of the screen to the middle, fixed while scrolling. */
-.accented body::before {
-  content: '';
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 50vh;
-  background: linear-gradient(to bottom, var(--accent), transparent);
-  pointer-events: none;
-  z-index: -1;
-}
-
-header,
-main,
+.page,
+.appbar-inner,
 footer {
   width: 100%;
   max-width: 760px;
   margin-left: auto;
   margin-right: auto;
+  padding-left: 1rem;
+  padding-right: 1rem;
 }
 
-/* main grows so the footer sits at the bottom of the screen on short pages. */
-main {
+/* The page grows so the footer sits at the bottom of the screen on short pages. */
+.page {
   flex: 1;
+  padding-top: 0.75rem;
 }
 
 footer {
@@ -85,66 +78,81 @@ footer {
   justify-content: space-between;
   gap: 1rem;
   padding-top: 2.5rem;
+  padding-bottom: 0.75rem;
   font-size: 0.72rem;
   color: var(--muted);
 }
 
-/* ---------- Header ---------- */
+/* ---------- Top bar ---------- */
+/* Stays at the top while scrolling. Takes the open class's accent color. A good home
+   for page links later. */
 
-header {
-  margin-bottom: 1.25rem;
+.appbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding-top: env(safe-area-inset-top);
+  background: var(--bar);
+  color: var(--bar-text);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
 }
 
-.accented header {
-  color: var(--on-accent);
-}
-
-.accented .setting .hint {
-  color: inherit;
-  opacity: 0.75;
-}
-
-.top {
+.appbar-inner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--gap);
-  flex-wrap: wrap;
+  gap: 0.6rem;
+  min-height: 52px;
 }
 
-h1 {
-  margin: 0;
+.appbar h1 {
+  margin: 0 auto 0 0;
   font-size: 1.05rem;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
 
-/* Sync controls (built by sync.js): app chrome, so always the neutral button style. */
+/* Buttons in the bar: translucent, so they read on any accent color. */
+.appbar button {
+  background: color-mix(in srgb, var(--bar-text) 16%, transparent);
+  color: var(--bar-text);
+  min-height: 34px;
+  padding: 0.3em 0.75em;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.appbar button:disabled {
+  display: none; /* e.g. Back, when there is nowhere to go back to */
+}
+
+#back {
+  min-width: 34px;
+  padding: 0.3em 0.7em;
+  font-size: 0.9rem;
+}
+
 #sync {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+}
+
+/* One line, always the same height, so a long message can't push the page down.
+   Tap it to read the whole message. */
+.status {
+  min-height: 1.3em;
+  margin-bottom: 0.4rem;
   font-size: 0.78rem;
-}
-
-#sync span {
-  opacity: 0.75;
-  order: -1;
-  margin-right: 0.25rem;
-}
-
-#sync button {
+  color: var(--muted);
   white-space: nowrap;
-  background: var(--primary);
-  color: var(--text);
-  min-height: 32px;
-  padding: 0.3em 0.75em;
-  font-size: 0.78rem;
-  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #crumbs {
-  margin-top: 0.75rem;
+  min-height: 1.5em;
+  margin-bottom: 0.75rem;
   font-size: 0.9rem;
   display: flex;
   flex-wrap: wrap;
@@ -178,7 +186,6 @@ h1 {
   margin: 0 0 1rem;
   font-size: 1.9rem;
   line-height: 1.2;
-  color: var(--title-text);
   overflow-wrap: anywhere;
 }
 
@@ -329,40 +336,19 @@ textarea:focus {
   line-height: 1;
 }
 
-.row .actions {
-  display: none;
-  width: 100%;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  padding-left: 0.25rem;
-}
-
-.row.show-actions .actions {
-  display: flex;
-}
-
-.dot {
-  display: inline-block;
-  flex-shrink: 0;
-  width: 0.7em;
-  height: 0.7em;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 250, 250, 0.6);
-}
-
 .icon {
   flex-shrink: 0;
 }
 
-/* ---------- Class page: accent color setting ---------- */
+/* ---------- Accent color field (in pop-ups) ---------- */
 
 .setting {
-  color: var(--title-text);
   display: flex;
   align-items: center;
   gap: 0.75rem;
   margin-bottom: 1rem;
   font-size: 0.95rem;
+  flex-wrap: wrap;
 }
 
 input[type="color"] {
@@ -480,7 +466,6 @@ input[type="color"]::-moz-color-swatch {
 
 .count {
   font-weight: 600;
-  color: var(--title-text);
 }
 
 .progress {
@@ -493,7 +478,7 @@ input[type="color"]::-moz-color-swatch {
 
 .progress .bar {
   height: 100%;
-  background: var(--accent);
+  background: var(--text);
   transition: width 0.2s ease;
 }
 
@@ -572,6 +557,25 @@ button.flashcard:hover {
 
 /* ---------- Phones ---------- */
 
+@media (max-width: 420px) {
+  .appbar-inner {
+    gap: 0.4rem;
+  }
+
+  .appbar h1 {
+    font-size: 0.95rem;
+    letter-spacing: 0.02em;
+  }
+
+  #sync {
+    gap: 0.3rem;
+  }
+
+  .appbar button {
+    padding: 0.3em 0.6em;
+  }
+}
+
 @media (max-width: 600px) {
   .title {
     font-size: 1.6rem;
@@ -592,4 +596,102 @@ button.flashcard:hover {
     padding-bottom: var(--gap);
     border-bottom: 1px solid rgba(255, 250, 250, 0.1);
   }
+}
+
+/* ---------- Pop-ups ---------- */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.dialog {
+  width: min(100%, 420px);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  padding: 1.25rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid rgba(255, 250, 250, 0.16);
+  border-radius: 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+.dialog-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
+.dialog-message {
+  margin: 0 0 0.9rem;
+  color: var(--muted);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.dialog-input,
+.dialog-select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.6em 0.8em;
+  margin-bottom: 0.75rem;
+}
+
+.dialog-select {
+  font: inherit;
+  color: var(--text);
+  background: var(--primary);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+
+.dialog-select:focus {
+  outline: none;
+  border-color: var(--focus);
+}
+
+.dialog .setting {
+  margin-bottom: 0.9rem;
+}
+
+.dialog-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+button.secondary {
+  background: transparent;
+  border: 1px solid rgba(255, 250, 250, 0.28);
+  color: var(--text);
+}
+
+/* The ⋯ menu: actions stacked full width. */
+.dialog.menu .dialog-buttons {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.dialog.menu .dialog-buttons button {
+  text-align: center;
+}
+
+.field-label {
+  display: block;
+  margin: 0 0 0.3rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
 }

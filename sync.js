@@ -14,18 +14,22 @@ const Sync = (() => {
 
   // ---- tiny UI ----
   const bar = document.getElementById('sync');
-  const syncBtn = document.createElement('button');
-  syncBtn.textContent = 'Sync now';
-  syncBtn.onclick = () => sync();
-  const setupBtn = document.createElement('button');
-  setupBtn.textContent = 'Sync settings';
-  setupBtn.onclick = () => configure();
-  const statusEl = document.createElement('span');
-  bar.append(syncBtn, ' ', setupBtn, ' ', statusEl);
+  const statusEl = document.getElementById('sync-status');
+  const syncBtn = h('button', { type: 'button', onclick: () => sync() }, 'Sync now');
+  const setupBtn = h('button', { type: 'button', onclick: () => configure() }, 'Sync settings');
+  bar.append(syncBtn, setupBtn);
+
+  // The status is one fixed line (see styles.css); a long message is cut off with "…".
+  // Tapping it shows the whole message.
+  statusEl.addEventListener('click', () => {
+    if (statusEl.scrollWidth > statusEl.clientWidth) notify(statusEl.textContent, 'Sync status');
+  });
 
   async function showStatus(msg) {
     const n = await DB.pendingCount();
-    statusEl.textContent = msg + (n ? ` (${n} change${n === 1 ? '' : 's'} waiting)` : '');
+    const text = msg + (n ? ` (${n} change${n === 1 ? '' : 's'} waiting)` : '');
+    statusEl.textContent = text;
+    statusEl.title = text;
   }
 
   // ---- settings ----
@@ -34,13 +38,26 @@ const Sync = (() => {
     catch { return {}; }
   }
 
-  function configure() {
+  async function configure() {
     const c = config();
-    const url = prompt('Apps Script web app URL (ends in /exec):', c.url || '');
-    if (url === null) return;
-    const token = prompt('Token:', c.token || '');
-    if (token === null) return;
-    localStorage.setItem(KEY, JSON.stringify({ url: url.trim(), token: token.trim() }));
+    const url = h('input', {
+      type: 'text', className: 'dialog-input', value: c.url || '',
+      placeholder: 'https://script.google.com/macros/s/…/exec',
+      autocapitalize: 'off', autocomplete: 'off', spellcheck: false,
+    });
+    const token = h('input', { type: 'password', className: 'dialog-input', value: c.token || '', placeholder: 'Token', autocomplete: 'off' });
+    const saved = await openModal({
+      title: 'Sync settings',
+      message: 'Paste your Apps Script web app URL (it ends in /exec) and your token. They are saved on this device only.',
+      content: [h('label', { className: 'field-label' }, 'Web app URL'), url, h('label', { className: 'field-label' }, 'Token'), token],
+      focus: url,
+      buttons: [
+        { label: 'Cancel', value: null, secondary: true },
+        { label: 'Save', primary: true, value: () => ({ url: url.value.trim(), token: token.value.trim() }) },
+      ],
+    });
+    if (!saved) return;
+    localStorage.setItem(KEY, JSON.stringify(saved));
     sync();
   }
 
