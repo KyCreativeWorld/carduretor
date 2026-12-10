@@ -2,8 +2,10 @@
  * Carduretor sync endpoint (Google Apps Script web app, bound to the sheet).
  *
  * Sheet tab "Cards" columns:
- *   id | class | set | front | back | status | updated_at | status_updated_at | deleted
+ *   id | class | set | front | back | status | updated_at | status_updated_at | deleted | class_folder | set_folder | class_color
  *   status: 0 = wrong, 1 = right, 2 = not tested / reset
+ *   class_folder / set_folder: optional folder names ('' = no folder)
+ *   class_color: optional accent color of the class, like #aabbcc ('' = none)
  *
  * The app sends *operations* (add / edit / status / delete), never whole copies,
  * and each carries the time it happened on the device. An operation only
@@ -14,8 +16,10 @@
  */
 
 const TOKEN = 'CHANGE-ME';
+const API_VERSION = 3; // 2 = folders, 3 = class colors
 const SHEET_NAME = 'Cards';
-const HEADERS = ['id', 'class', 'set', 'front', 'back', 'status', 'updated_at', 'status_updated_at', 'deleted'];
+const HEADERS = ['id', 'class', 'set', 'front', 'back', 'status', 'updated_at', 'status_updated_at', 'deleted', 'class_folder', 'set_folder', 'class_color'];
+const EDITABLE_FIELDS = ['class', 'set', 'front', 'back', 'class_folder', 'set_folder', 'class_color'];
 const TEXT_COLUMNS = [1, 7, 8]; // kept as plain text so Sheets never turns timestamps into dates
 const MAX_FUTURE_MS = 5 * 60 * 1000; // ignore device clocks more than 5 min ahead
 
@@ -42,6 +46,12 @@ function str_(v) {
   return v == null ? '' : String(v);
 }
 
+// Only a plain #rrggbb color is accepted; anything else becomes '' (none).
+function color_(v) {
+  v = str_(v).trim();
+  return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '';
+}
+
 // A usable ISO timestamp from a device, else "now". Far-future values are clamped to now.
 function cleanTs_(ts, nowIso) {
   ts = str_(ts);
@@ -65,15 +75,18 @@ function rowToCard_(r) {
     updated_at: toIso_(r[6]),
     status_updated_at: toIso_(r[7]),
     deleted: toBool_(r[8]),
+    class_folder: str_(r[9]),
+    set_folder: str_(r[10]),
+    class_color: color_(r[11]),
   };
 }
 
 function cardToRow_(c) {
-  return [c.id, c.class, c.set, c.front, c.back, c.status, c.updated_at, c.status_updated_at, c.deleted];
+  return [c.id, c.class, c.set, c.front, c.back, c.status, c.updated_at, c.status_updated_at, c.deleted, c.class_folder, c.set_folder, c.class_color];
 }
 
 function rowsDiffer_(a, b) {
-  for (let i = 0; i < b.length; i++) if (String(a[i]) !== String(b[i])) return true;
+  for (let i = 0; i < b.length; i++) if (str_(a[i]) !== str_(b[i])) return true;
   return false;
 }
 
@@ -121,6 +134,9 @@ function applyOps_(cards, ops, nowIso, newId) {
         updated_at: cleanTs_(n.updated_at, nowIso),
         status_updated_at: cleanTs_(n.status_updated_at, nowIso),
         deleted: toBool_(n.deleted),
+        class_folder: str_(n.class_folder),
+        set_folder: str_(n.set_folder),
+        class_color: color_(n.class_color),
         _row: null,
         _dirty: true,
       };
@@ -128,8 +144,8 @@ function applyOps_(cards, ops, nowIso, newId) {
       byId[card.id] = card;
     } else if (op.type === 'edit') {
       if (!c || c.deleted || !(ts > c.updated_at)) return;
-      ['class', 'set', 'front', 'back'].forEach(k => {
-        if (op.fields && k in op.fields) c[k] = str_(op.fields[k]);
+      EDITABLE_FIELDS.forEach(k => {
+        if (op.fields && k in op.fields) c[k] = k === 'class_color' ? color_(op.fields[k]) : str_(op.fields[k]);
       });
       c.updated_at = ts;
       c._dirty = true;
@@ -162,8 +178,29 @@ function publicCard_(c) {
   return {
     id: c.id, class: c.class, set: c.set, front: c.front, back: c.back,
     status: c.status, updated_at: c.updated_at, status_updated_at: c.status_updated_at,
-    deleted: c.deleted,
+    deleted: c.deleted, class_folder: c.class_folder, set_folder: c.set_folder, class_color: c.class_color,
   };
+}
+
+// Group changed rows into contiguous blocks, so a big batch (such as moving a whole
+// class into a folder) is a few writes instead of hundreds. If the changes are too
+// scattered, write one block spanning them, filling the gaps with the values just read.
+function dirtyBlocks_(cards, values, firstRow) {
+  const dirty = cards.filter(c => c._dirty && c._row).sort((a, b) => a._row - b._row);
+  const blocks = [];
+  dirty.forEach(c => {
+    const last = blocks[blocks.length - 1];
+    if (last && c._row === last.start + last.rows.length) last.rows.push(cardToRow_(c));
+    else blocks.push({ start: c._row, rows: [cardToRow_(c)] });
+  });
+  if (blocks.length <= 10) return blocks;
+  const byRow = {};
+  dirty.forEach(c => { byRow[c._row] = cardToRow_(c); });
+  const start = dirty[0]._row;
+  const end = dirty[dirty.length - 1]._row;
+  const rows = [];
+  for (let r = start; r <= end; r++) rows.push(byRow[r] || values[r - firstRow]);
+  return [{ start, rows }];
 }
 
 // ====================================================================
@@ -174,10 +211,14 @@ function getSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(SHEET_NAME);
   if (!sh) sh = ss.insertSheet(SHEET_NAME);
-  if (sh.getRange(1, 1).getValue() === '') {
-    sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+  const header = sh.getRange(1, 1, 1, HEADERS.length).getValues()[0];
+  if (header.some(v => v === '')) {
+    // New sheet, or an older one missing the newer columns: fill in only the blank headers.
+    sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS.map((h, i) => header[i] || h)]);
     sh.setFrozenRows(1);
-    TEXT_COLUMNS.forEach(col => sh.getRange(1, col, sh.getMaxRows(), 1).setNumberFormat('@'));
+    if (header[0] === '') {
+      TEXT_COLUMNS.forEach(col => sh.getRange(1, col, sh.getMaxRows(), 1).setNumberFormat('@'));
+    }
   }
   return sh;
 }
@@ -193,9 +234,9 @@ function sync_(ops) {
     const cards = cardsFromRows_(values, 2, now, Utilities.getUuid);
     applyOps_(cards, ops, now, Utilities.getUuid);
 
-    // Write changed rows back one by one so unrelated manual edits are left alone.
-    cards.filter(c => c._dirty && c._row).forEach(c => {
-      sh.getRange(c._row, 1, 1, HEADERS.length).setValues([cardToRow_(c)]);
+    // Write back only the rows that changed, so unrelated manual edits are left alone.
+    dirtyBlocks_(cards, values, 2).forEach(b => {
+      sh.getRange(b.start, 1, b.rows.length, HEADERS.length).setValues(b.rows);
     });
     const added = cards.filter(c => c._dirty && !c._row);
     if (added.length) {
@@ -203,7 +244,7 @@ function sync_(ops) {
       TEXT_COLUMNS.forEach(col => sh.getRange(start, col, added.length, 1).setNumberFormat('@'));
       sh.getRange(start, 1, added.length, HEADERS.length).setValues(added.map(cardToRow_));
     }
-    return { ok: true, server_time: now, cards: cards.map(publicCard_) };
+    return { ok: true, version: API_VERSION, server_time: now, cards: cards.map(publicCard_) };
   } finally {
     lock.releaseLock();
   }
@@ -249,7 +290,7 @@ function onEdit(e) {
   if (r1 < r0) return;
   const c0 = e.range.getColumn();
   const c1 = e.range.getLastColumn();
-  const textEdited = (c0 <= 5 && c1 >= 2) || (c0 <= 9 && c1 >= 9);
+  const textEdited = (c0 <= 5 && c1 >= 2) || (c0 <= 12 && c1 >= 9); // text, deleted, folder or color columns
   const statusEdited = c0 <= 6 && c1 >= 6;
   const rng = sh.getRange(r0, 1, r1 - r0 + 1, HEADERS.length);
   const now = new Date().toISOString();

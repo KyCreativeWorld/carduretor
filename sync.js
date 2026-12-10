@@ -10,6 +10,7 @@ const Sync = (() => {
   let running = false;
   let again = false;
   let timer = null;
+  let oldScript = false;
 
   // ---- tiny UI ----
   const bar = document.getElementById('sync');
@@ -87,8 +88,10 @@ const Sync = (() => {
         const ops = await DB.pendingOps();
         const data = await post(url, { token, ops });
         await DB.applySync(ops.map(o => o.seq), data.cards);
+        oldScript = !(data.version >= 3);
       } while (again);
-      await showStatus('Synced ' + new Date().toLocaleTimeString());
+      await showStatus('Synced ' + new Date().toLocaleTimeString() +
+        (oldScript ? ' (update the Apps Script to sync folders and colors)' : ''));
       refreshView();
     } catch (e) {
       await showStatus(describe(e));

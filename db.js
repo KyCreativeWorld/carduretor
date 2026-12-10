@@ -1,6 +1,10 @@
 // Local data layer: IndexedDB.
-//   cards  : {id, class, set, front, back, status, updated_at, status_updated_at, deleted}
+//   cards  : {id, class, set, front, back, status, updated_at, status_updated_at, deleted,
+//             class_folder, set_folder, class_color}
 //            status: 0 = wrong, 1 = right, 2 = not tested / reset
+//            class_folder / set_folder: folder names ('' = none). A class (or a set within a
+//            class) is in a folder when its cards say so; see commonValue() in app.js.
+//            class_color: the class's accent color as #rrggbb ('' = none), kept the same way.
 //   outbox : operations waiting to be sent to the Google Sheet, in order.
 //            {seq, type: 'add'|'edit'|'status'|'delete', ...}
 // Every change writes the card and its outbox operation in ONE transaction,
@@ -94,7 +98,7 @@ const DB = (() => {
     return withTx('readonly', (cards) => cards.get(id));
   }
 
-  async function add({ cls, set, front, back }) {
+  async function add({ cls, set, front, back, classFolder = '', setFolder = '', classColor = '' }) {
     const t = now();
     const card = {
       id: newId(),
@@ -106,6 +110,9 @@ const DB = (() => {
       updated_at: t,
       status_updated_at: t,
       deleted: false,
+      class_folder: classFolder,
+      set_folder: setFolder,
+      class_color: classColor,
     };
     await withTx('readwrite', (cards, outbox) => {
       cards.put(card);
@@ -122,6 +129,28 @@ const DB = (() => {
       (c, ts) => Object.assign(c, fields, { updated_at: ts }),
       (c, ts) => ({ type: 'edit', id, fields, ts }),
     );
+  }
+
+  // Same change to many cards at once (rename or move a whole class or set): one transaction.
+  // fields: any of class, set, front, back, class_folder, set_folder, class_color
+  async function updateMany(ids, fields) {
+    let count = 0;
+    await withTx('readwrite', (cards, outbox) => {
+      const ts = now();
+      for (const id of ids) {
+        const req = cards.get(id);
+        req.onsuccess = () => {
+          const c = req.result;
+          if (!c) return;
+          Object.assign(c, fields, { updated_at: ts });
+          cards.put(c);
+          outbox.add({ type: 'edit', id, fields, ts });
+          count++;
+        };
+      }
+    });
+    if (count) changed();
+    return count;
   }
 
   function setStatus(id, status) {
@@ -187,6 +216,9 @@ const DB = (() => {
       updated_at: String(s.updated_at ?? ''),
       status_updated_at: String(s.status_updated_at ?? ''),
       deleted: s.deleted === true,
+      class_folder: String(s.class_folder ?? ''),
+      set_folder: String(s.set_folder ?? ''),
+      class_color: /^#[0-9a-fA-F]{6}$/.test(s.class_color ?? '') ? s.class_color.toLowerCase() : '',
     };
   }
 
@@ -207,9 +239,16 @@ const DB = (() => {
         if (!remaining || !local) return;
         const pending = new Set(remaining.map(op => op.id ?? op.card?.id));
         const serverIds = new Set();
+        const localById = new Map(local.map(c => [c.id, c]));
         for (const s of serverCards) {
           serverIds.add(String(s.id));
-          if (!pending.has(String(s.id))) cards.put(cleanCard(s));
+          if (pending.has(String(s.id))) continue;
+          const merged = cleanCard(s);
+          // An Apps Script from before folders existed doesn't send these fields: keep ours.
+          for (const k of ['class_folder', 'set_folder', 'class_color']) {
+            if (s[k] === undefined) merged[k] = localById.get(merged.id)?.[k] ?? '';
+          }
+          cards.put(merged);
         }
         for (const c of local) {
           if (!serverIds.has(c.id) && !pending.has(c.id)) cards.delete(c.id);
@@ -220,6 +259,6 @@ const DB = (() => {
     });
   }
 
-  const api = { all, get, add, update, setStatus, remove, importCards, pendingOps, pendingCount, applySync, onChange: null };
+  const api = { all, get, add, update, updateMany, setStatus, remove, importCards, pendingOps, pendingCount, applySync, onChange: null };
   return api;
 })();

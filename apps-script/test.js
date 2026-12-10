@@ -8,7 +8,7 @@ const code = fs.readFileSync(path.join(__dirname, 'Code.gs'), 'utf8');
 const ctx = vm.createContext({});
 vm.runInContext(code, ctx);
 const api = vm.runInContext(
-  '({cardsFromRows_, applyOps_, touchRow_, cleanTs_, toStatus_, rowToCard_, cardToRow_})', ctx);
+  '({cardsFromRows_, applyOps_, touchRow_, cleanTs_, toStatus_, rowToCard_, cardToRow_, dirtyBlocks_, publicCard_, color_})', ctx);
 
 let n = 0;
 const newId = () => 'gen-' + (++n);
@@ -165,6 +165,85 @@ test('blank status cell counts as not tested; invalid values too', () => {
   assert.strictEqual(api.toStatus_('0'), 0);
   assert.strictEqual(api.toStatus_(0), 0);
   assert.strictEqual(api.toStatus_(7), 2);
+});
+
+test('folder fields round-trip, and old 9-column rows still load without being flagged for rewrite', () => {
+  const withFolders = [...row('a', 'x', 1, T(1), T(2)), 'Spring', 'Exams'];
+  const c = load([withFolders])[0];
+  assert.strictEqual(c.class_folder, 'Spring');
+  assert.strictEqual(c.set_folder, 'Exams');
+  assert.strictEqual(c._dirty, false);
+  const old = load([row('b', 'y', 1, T(1), T(2))])[0]; // sheet from before folders existed
+  assert.strictEqual(old.class_folder, '');
+  assert.strictEqual(old._dirty, false);
+  assert.strictEqual(api.publicCard_(c).class_folder, 'Spring');
+});
+
+test('moving to a folder is an edit: newer wins, stale loses, other fields untouched', () => {
+  const cards = load([[...row('a', 'x', 1, T(5), T(2)), '', '']]);
+  api.applyOps_(cards, [{ type: 'edit', id: 'a', fields: { class_folder: 'Old move' }, ts: T(3) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').class_folder, '');
+  api.applyOps_(cards, [{ type: 'edit', id: 'a', fields: { class_folder: 'Spring', set_folder: 'Exams' }, ts: T(7) }], NOW, newId);
+  assert.strictEqual(by(cards, 'a').class_folder, 'Spring');
+  assert.strictEqual(by(cards, 'a').set_folder, 'Exams');
+  assert.strictEqual(by(cards, 'a').front, 'x');
+  assert.strictEqual(by(cards, 'a').status, 1);
+});
+
+test('a card added with folders keeps them', () => {
+  const cards = load([]);
+  api.applyOps_(cards, [{ type: 'add', card: { id: 'n', class: 'Bio', set: 'Ch1', front: 'f', back: 'b', class_folder: 'Spring', set_folder: 'Exams', updated_at: T(1), status_updated_at: T(1) } }], NOW, newId);
+  assert.strictEqual(cards[0].class_folder, 'Spring');
+  assert.strictEqual(cards[0].set_folder, 'Exams');
+});
+
+test('hand-editing a folder cell stamps updated_at', () => {
+  const r = [...row('a', 'x', 2, T(1), T(1)), 'Spring', ''];
+  const out = api.touchRow_(r, true, false, NOW, newId);
+  assert.strictEqual(out[6], NOW);
+  assert.strictEqual(out[9], 'Spring');
+});
+
+test('writes: adjacent changed rows become one block; scattered ones become one spanning block', () => {
+  const rowsArr = [];
+  for (let i = 0; i < 40; i++) rowsArr.push([...row('id' + i, 'f' + i, 2, T(1), T(1)), '', '']);
+  const cards = load(rowsArr);
+  const move = ids => api.applyOps_(cards, ids.map(id => ({ type: 'edit', id, fields: { class_folder: 'F' }, ts: T(5) })), NOW, newId);
+
+  move(['id3', 'id4', 'id5', 'id6']);
+  let blocks = api.dirtyBlocks_(cards, rowsArr, 2);
+  assert.strictEqual(blocks.length, 1);
+  assert.strictEqual(blocks[0].start, 5);
+  assert.strictEqual(blocks[0].rows.length, 4);
+  assert.strictEqual(blocks[0].rows[0][9], 'F');
+
+  cards.forEach(c => { c._dirty = false; });
+  move(Array.from({ length: 20 }, (_, i) => 'id' + (i * 2))); // every other row: 20 separate blocks
+  blocks = api.dirtyBlocks_(cards, rowsArr, 2);
+  assert.strictEqual(blocks.length, 1, 'scattered writes collapse to one block');
+  assert.strictEqual(blocks[0].start, 2);
+  assert.strictEqual(blocks[0].rows.length, 39);
+  assert.strictEqual(blocks[0].rows[0][9], 'F');   // changed row
+  assert.strictEqual(blocks[0].rows[1][3], 'f1');  // untouched row between, kept as read
+  assert.strictEqual(blocks[0].rows[1][9], '');
+});
+
+test('class color: round-trips, only valid #rrggbb accepted, edits follow the usual newer-wins rule', () => {
+  const r = [...row('a', 'x', 1, T(1), T(2)), '', '', '#FF8800'];
+  const c = load([r])[0];
+  assert.strictEqual(c.class_color, '#ff8800');
+  assert.strictEqual(api.publicCard_(c).class_color, '#ff8800');
+  assert.strictEqual(api.color_('red'), '');
+  assert.strictEqual(api.color_('#12345'), '');
+  assert.strictEqual(api.color_('javascript:alert(1)'), '');
+  const cards = load([[...row('b', 'y', 1, T(5), T(2)), '', '', '']]);
+  api.applyOps_(cards, [{ type: 'edit', id: 'b', fields: { class_color: '#00ff00' }, ts: T(3) }], NOW, newId);
+  assert.strictEqual(by(cards, 'b').class_color, '');            // stale: ignored
+  api.applyOps_(cards, [{ type: 'edit', id: 'b', fields: { class_color: '#00FF00' }, ts: T(7) }], NOW, newId);
+  assert.strictEqual(by(cards, 'b').class_color, '#00ff00');     // newer: applied, normalized
+  api.applyOps_(cards, [{ type: 'edit', id: 'b', fields: { class_color: 'not a color' }, ts: T(8) }], NOW, newId);
+  assert.strictEqual(by(cards, 'b').class_color, '');            // junk clears it, never stored
+  assert.strictEqual(by(load([[...row('c', 'z', 1, T(1), T(1)), '', '']]), 'c').class_color, ''); // old 11-column row
 });
 
 let failed = 0;
