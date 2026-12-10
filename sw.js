@@ -3,7 +3,7 @@
 // in the background. A change you deploy shows up on the *second* open.
 // Bump CACHE when the file list changes.
 
-const CACHE = 'carduretor-v8';
+const CACHE = 'carduretor-v10';
 const FILES = [
   './',
   'index.html',

@@ -6,8 +6,10 @@
    --bar      the top bar's background, --bar-text its text. Inside a class that
               has an accent color, the bar takes the class's accent
               (<html> gets class "accented"; --accent / --on-accent are set).
-   A class's own button on the main screen is tinted with its accent
-   (inline --btn / --btn-text). Buttons inside a class keep the regular color.
+   Inside an accented class the action buttons (⋯, New set, New folder, Add, Study…)
+   take the accent too. Content stays neutral: list rows, card tiles, the flashcard,
+   and Right / Wrong (their green / red icons need the neutral background).
+   On the main screen a class shows its accent as a small dot (.swatch).
    ------------------------------------------------------------------ */
 :root {
   color-scheme: dark;
@@ -20,6 +22,8 @@
   --accent: #FFFAFA;
   --on-accent: #332F31;
   --danger: #ff8f85;
+  --good: #6fd99a;
+  --bad: #ff6b6b;
 
   --bar: var(--primary);
   --bar-text: var(--text);
@@ -34,6 +38,19 @@
 .accented {
   --bar: var(--accent);
   --bar-text: var(--on-accent);
+}
+
+.accented #app button {
+  --btn: var(--accent);
+  --btn-text: var(--on-accent);
+}
+
+.accented #app .row .open,
+.accented #app .card-tile,
+.accented #app .flashcard,
+.accented #app .answer button {
+  --btn: var(--primary);
+  --btn-text: var(--text);
 }
 
 /* ---------- Page ---------- */
@@ -167,7 +184,9 @@ footer {
 }
 
 .appbar .icon-btn:disabled {
-  display: none; /* Back, when there is nowhere to go back to */
+  /* Back, when there is nowhere to go back to: hidden, but it keeps its space so the
+     name in the bar never moves. */
+  visibility: hidden;
 }
 
 #back {
@@ -428,6 +447,15 @@ textarea:focus {
 
 .row .name .icon {
   opacity: 0.8;
+}
+
+/* A class's accent color, as a small dot before its name. */
+.swatch {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(255, 250, 250, 0.18);
 }
 
 .row .meta {
@@ -695,8 +723,57 @@ button.flashcard:hover {
 }
 
 .answer button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
   min-height: 56px;
   font-size: 1.05rem;
+}
+
+.answer button .icon {
+  width: 1.35em;
+  height: 1.35em;
+}
+
+.answer button .icon svg {
+  stroke-width: 2.6;
+}
+
+.answer .wrong .icon {
+  color: var(--bad);
+}
+
+.answer .right .icon {
+  color: var(--good);
+}
+
+/* Keep the answer buttons solid while the card flashes. */
+.answer button:disabled {
+  opacity: 1;
+}
+
+/* After Right / Wrong the card flashes green or red before the next card. */
+button.flashcard.flash-right {
+  animation: flash-right 0.45s ease;
+}
+
+button.flashcard.flash-wrong {
+  animation: flash-wrong 0.45s ease;
+}
+
+@keyframes flash-right {
+  35% {
+    background: color-mix(in srgb, var(--good) 38%, var(--primary));
+    box-shadow: 0 0 0 3px var(--good), 0 10px 30px rgba(0, 0, 0, 0.22);
+  }
+}
+
+@keyframes flash-wrong {
+  35% {
+    background: color-mix(in srgb, var(--bad) 38%, var(--primary));
+    box-shadow: 0 0 0 3px var(--bad), 0 10px 30px rgba(0, 0, 0, 0.22);
+  }
 }
 
 .stats {

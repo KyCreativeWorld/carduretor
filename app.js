@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -41,6 +41,8 @@ const ICONS = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
 };
 
 function icon(name) {
@@ -176,9 +178,9 @@ function readableOn(hex) {
   return contrast(hex, '#FFFAFA') >= contrast(hex, '#332F31') ? '#FFFAFA' : '#332F31';
 }
 
-// Inside a class with an accent color, the top bar takes the accent (see styles.css).
-// The class's own button on the main screen uses it too (see itemRow). Everywhere else
-// the defaults apply.
+// Inside a class with an accent color, the top bar and the class's action buttons take
+// the accent (see styles.css). On the main screen a class shows its color as a small dot
+// (see itemRow). Everywhere else the defaults apply.
 function applyAccent(cards) {
   const inClass = state.cls ? cards.filter(c => c.class === state.cls) : [];
   const color = inClass.length ? commonValue(inClass, 'class_color') : (state.cls ? state.pendingColor : '');
@@ -198,18 +200,17 @@ function applyAccent(cards) {
 
 // One list row: a wide "open" button (name + details) and a ⋯ button that opens a pop-up
 // menu for the row. actions: [[label, fn], ...]
-// color: the accent color of a class, tinting the row's buttons.
+// color: a class's accent color, shown as a small dot in front of its name.
 // colorControl: {value, onChange} adds an accent color picker to the pop-up (classes).
 function itemRow({ name, meta, lead = null, color = '', colorControl = null, onOpen, actions = [] }) {
-  const tint = color ? `--btn:${color};--btn-text:${readableOn(color)}` : '';
+  const swatch = color ? h('span', { className: 'swatch', style: `background:${color}`, 'aria-hidden': 'true' }) : null;
   return h('li', { className: 'row' },
-    h('button', { className: 'open', style: tint, onclick: onOpen },
-      h('span', { className: 'name' }, lead, name),
+    h('button', { className: 'open', onclick: onOpen },
+      h('span', { className: 'name' }, lead, swatch, name),
       h('span', { className: 'meta' }, meta, icon('chevron')),
     ),
     actions.length || colorControl ? h('button', {
       className: 'more',
-      style: tint,
       title: 'Options',
       'aria-label': `Options for ${name}`,
       onclick: () => openRowMenu({ title: name, color: colorControl, actions }),
@@ -735,6 +736,7 @@ async function editCard(card) {
 // ---------- Study mode ----------
 
 let study = null; // { queue, index, flipped, right, wrong, shuffled, source }
+const FLASH_MS = 450; // how long the card flashes green/red after Right/Wrong
 
 function startStudy(cards, shuffled) {
   study = {
@@ -768,13 +770,24 @@ function renderStudy() {
 
   const card = queue[index];
   const flip = () => { study.flipped = !study.flipped; render(); };
+  // Right/Wrong: the card flashes green or red, then the next card comes up.
+  let answered = false;
   const mark = status => async () => {
-    await DB.setStatus(card.id, status);
+    if (answered) return; // ignore a double tap during the flash
+    answered = true;
+    cardEl.classList.add(status === 1 ? 'flash-right' : 'flash-wrong');
+    app.querySelectorAll('.answer button').forEach(b => { b.disabled = true; });
+    await Promise.all([DB.setStatus(card.id, status), new Promise(r => setTimeout(r, FLASH_MS))]);
     if (status === 1) study.right++; else study.wrong++;
     study.index++;
     study.flipped = false;
     render();
   };
+  const cardEl = h('button', { className: 'flashcard', onclick: flip, 'aria-label': 'Flip card' },
+    h('span', { className: 'side' }, study.flipped ? 'Back' : 'Front'),
+    h('span', { className: 'face' }, study.flipped ? card.back : card.front),
+    h('span', { className: 'hint' }, study.flipped ? '' : 'Tap to flip'),
+  );
 
   show(
     h('div', { className: 'study-top' },
@@ -787,15 +800,11 @@ function renderStudy() {
     h('div', { className: 'progress' },
       h('div', { className: 'bar', style: `width:${(index / queue.length) * 100}%` }),
     ),
-    h('button', { className: 'flashcard', onclick: flip, 'aria-label': 'Flip card' },
-      h('span', { className: 'side' }, study.flipped ? 'Back' : 'Front'),
-      h('span', { className: 'face' }, study.flipped ? card.back : card.front),
-      h('span', { className: 'hint' }, study.flipped ? '' : 'Tap to flip'),
-    ),
+    cardEl,
     study.flipped
       ? h('div', { className: 'answer' },
-          h('button', { onclick: mark(0) }, 'Wrong'),
-          h('button', { onclick: mark(1) }, 'Right'),
+          h('button', { className: 'wrong', onclick: mark(0) }, icon('x'), 'Wrong'),
+          h('button', { className: 'right', onclick: mark(1) }, icon('check'), 'Right'),
         )
       : h('div', { className: 'answer one' }, h('button', { onclick: flip }, 'Flip')),
   );
