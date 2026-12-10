@@ -68,13 +68,13 @@ function askText({ title, message, value = '', placeholder = '', confirmText = '
   });
 }
 
-// Yes/no. Resolves true or false.
-async function confirmDialog({ title, message, confirmText = 'OK' }) {
+// Yes/no. Resolves true or false. danger: the confirm button is red (for deleting).
+async function confirmDialog({ title, message, confirmText = 'OK', danger = false }) {
   const result = await openModal({
     title, message,
     buttons: [
       { label: 'Cancel', value: false, secondary: true },
-      { label: confirmText, primary: true, value: true },
+      { label: confirmText, primary: true, danger, value: true },
     ],
   });
   return result === true;
@@ -150,14 +150,14 @@ function pickFolder({ title, message, current = '', paths, topLabel = 'No folder
 }
 
 // The "⋯" menu for a row: a list of actions, plus an optional accent color control.
-// actions: [[label, fn], ...]. The chosen action runs after the menu closes.
+// actions: [[label, fn, {danger}], ...]. The chosen action runs after the menu closes.
 async function openRowMenu({ title, color = null, actions }) {
   const chosen = await openModal({
     title,
     className: 'menu',
     content: color ? [colorField({ label: 'Accent color', value: color.value, emptyText: 'Not set', onChange: color.onChange })] : [],
     buttons: [
-      ...actions.map(([label, fn]) => ({ label, value: () => fn })),
+      ...actions.map(([label, fn, opts = {}]) => ({ label, danger: !!opts.danger, value: () => fn })),
       { label: 'Close', value: null, secondary: true },
     ],
   });

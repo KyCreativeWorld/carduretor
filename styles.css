@@ -986,11 +986,20 @@ button.secondary {
   color: var(--text);
 }
 
-/* Delete in the card editor: off to the left, in red. */
+/* Delete buttons: red text. In the card editor, off to the left. A red confirm button
+   ("Delete" in a confirm pop-up) is filled red. */
 button.danger {
-  margin-right: auto;
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+.dialog.edit-card button.danger {
+  margin-right: auto;
+}
+
+button.primary.danger {
+  background: var(--danger);
+  color: var(--bg);
 }
 
 /* The ⋯ menu: actions stacked full width. */

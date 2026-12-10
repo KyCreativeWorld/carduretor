@@ -472,7 +472,59 @@ function folderActions(ctx, path, allPaths) {
     ['Rename folder', () => renameFolder(ctx, path)],
     ['Move folder', () => moveFolder(ctx, path, allPaths)],
     ['Ungroup', () => ungroupFolder(ctx, path)],
+    ['Delete folder', () => deleteFolder(ctx, path), { danger: true }],
   ];
+}
+
+// ---------- Deleting ----------
+// Deleted cards are removed from your other devices and the Google Sheet on the next sync.
+
+function deleteSummary(cards, keyField) {
+  const groups = new Set(cards.map(c => (keyField === 'class' ? c.class : c.set))).size;
+  const what = keyField === 'class' ? plural(groups, 'class', 'classes') : plural(groups, 'set', 'sets');
+  return `${what} and ${plural(cards.length, 'card', 'cards')}`;
+}
+
+const NO_UNDO = "This can't be undone. Export a backup first if you might want them back.";
+
+// Delete a folder and everything in it (subfolders included).
+async function deleteFolder(ctx, path) {
+  const inside = (await DB.all()).filter(c => ctx.inScope(c) && isInside(c[ctx.folderField] || '', path));
+  const ok = await confirmDialog({
+    title: `Delete "${lastSegment(path)}"?`,
+    message: inside.length
+      ? `This deletes the folder and everything in it: ${deleteSummary(inside, ctx.keyField)}.\n\n${NO_UNDO}\n\nTo keep what's inside, use Ungroup instead.`
+      : 'This folder is empty.',
+    confirmText: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  await DB.removeMany(inside.map(c => c.id));
+  saveEmpty(loadEmpty().filter(e => !(e.scope === ctx.scope && isInside(e.path, path))));
+  if (ctx.keyField === 'class') {
+    const gone = new Set(inside.map(c => c.class));
+    // ...and the empty set folders remembered for the deleted classes
+    saveEmpty(loadEmpty().filter(e => !(e.scope.startsWith('set:') && gone.has(e.scope.slice(4)))));
+  }
+  render();
+}
+
+// Delete a whole class or set.
+async function deleteGroup(kind, name) {
+  const cards = await DB.all();
+  const targets = kind === 'class'
+    ? cards.filter(c => c.class === name)
+    : cards.filter(c => c.class === state.cls && c.set === name);
+  const ok = await confirmDialog({
+    title: `Delete "${name}"?`,
+    message: `This deletes the ${kind} and ${kind === 'class' ? `everything in it: ${deleteSummary(targets, 'set')}` : `its ${plural(targets.length, 'card', 'cards')}`}.\n\n${NO_UNDO}`,
+    confirmText: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  await DB.removeMany(targets.map(c => c.id));
+  if (kind === 'class') saveEmpty(loadEmpty().filter(e => e.scope !== `set:${name}`));
+  render();
 }
 
 // "New folder" button: names a folder inside the one that's open.
@@ -540,6 +592,7 @@ function renderClasses(cards) {
     actions: [
       ['Rename', () => renameGroup('class', g.name)],
       ['Move to folder', () => moveGroup('class', g.name, g.folder, folders)],
+      ['Delete class', () => deleteGroup('class', g.name), { danger: true }],
     ],
     drag: groupDrag('class', g.name, g.folder),
   }));
@@ -627,6 +680,7 @@ function renderSets(cards) {
     actions: [
       ['Rename', () => renameGroup('set', g.name)],
       ['Move to folder', () => moveGroup('set', g.name, g.folder, folders)],
+      ['Delete set', () => deleteGroup('set', g.name), { danger: true }],
     ],
     drag: groupDrag('set', g.name, g.folder),
   }));

@@ -169,6 +169,28 @@ const DB = (() => {
     );
   }
 
+  // Delete many cards at once (a whole set, class or folder): one transaction.
+  async function removeMany(ids) {
+    let count = 0;
+    await withTx('readwrite', (cards, outbox) => {
+      const ts = now();
+      for (const id of ids) {
+        const req = cards.get(id);
+        req.onsuccess = () => {
+          const c = req.result;
+          if (!c || c.deleted) return;
+          c.deleted = true;
+          c.updated_at = ts;
+          cards.put(c);
+          outbox.add({ type: 'delete', id, ts });
+          count++;
+        };
+      }
+    });
+    if (count) changed();
+    return count;
+  }
+
   // Restore cards from a backup. Cards whose id already exists here (even deleted
   // ones) are skipped, so importing never overwrites newer work or resurrects deletions.
   // Returns how many cards were added.
@@ -259,6 +281,6 @@ const DB = (() => {
     });
   }
 
-  const api = { all, get, add, update, updateMany, setStatus, remove, importCards, pendingOps, pendingCount, applySync, onChange: null };
+  const api = { all, get, add, update, updateMany, setStatus, remove, removeMany, importCards, pendingOps, pendingCount, applySync, onChange: null };
   return api;
 })();
