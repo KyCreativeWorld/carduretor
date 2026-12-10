@@ -852,6 +852,20 @@ button.flashcard.flash-wrong {
   }
 }
 
+/* Done screen: Repeat buttons stacked full width, Back to set underneath. */
+.done-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.done-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
 .stats {
   display: grid;
   grid-template-columns: 1fr 1fr;

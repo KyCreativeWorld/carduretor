@@ -38,3 +38,9 @@ v1.1.5
 
 Add a way to review a folder (quick review, in depth review, etc.)
 
+Add a way to have photos instead or in addition to text on the cards
+
+Browser extension that quizes you at planned intervals for optimal memorization
+
+Memorization games
+

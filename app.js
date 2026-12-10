@@ -44,6 +44,7 @@ const ICONS = {
   review: '<rect x="3" y="7" width="13" height="13" rx="2"/><path d="M8 3h11a2 2 0 0 1 2 2v11"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  repeat: '<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
 };
 
 function icon(name) {
@@ -714,14 +715,29 @@ const REVIEW_MODES = [
   ['stale', 'Not lately'],
 ];
 
-// Ready-made settings. count 'all' = every card the mode allows.
+// Ready-made settings. A preset takes a share (pct) of the cards in the folder, kept
+// between min and max cards, so it suits small and large folders alike. Without pct it
+// takes every card the mode allows.
 const REVIEW_PRESETS = [
-  { label: 'Quick', note: '10 cards, missed first', count: 10, mode: 'priority' },
-  { label: 'In depth', note: '30 cards, missed first', count: 30, mode: 'priority' },
-  { label: 'Missed only', note: 'every missed card', count: 'all', mode: 'missed' },
-  { label: 'Not studied lately', note: '15 cards, oldest first', count: 15, mode: 'stale' },
-  { label: 'Everything', note: 'every card, shuffled', count: 'all', mode: 'any' },
+  { label: 'Quick', pct: 0.25, min: 5, max: 20, mode: 'priority', note: 'missed first' },
+  { label: 'In depth', pct: 0.6, min: 15, max: 50, mode: 'priority', note: 'missed first' },
+  { label: 'Missed only', mode: 'missed', note: 'every missed card' },
+  { label: 'Not studied lately', pct: 0.3, min: 5, max: 25, mode: 'stale', note: 'oldest first' },
+  { label: 'Everything', mode: 'any', note: 'every card, shuffled' },
 ];
+
+// How many cards a preset gives when `available` cards can be picked.
+function presetCount(p, available) {
+  if (!p.pct) return available;
+  const n = Math.min(Math.max(Math.round(available * p.pct), p.min), p.max);
+  return Math.min(n, available);
+}
+
+// The text under a preset's name, e.g. "7 cards (25%), missed first".
+function presetNote(p, available) {
+  if (!p.pct) return p.note;
+  return `${plural(presetCount(p, available), 'card', 'cards')} (${Math.round(p.pct * 100)}%), ${p.note}`;
+}
 
 // The cards a review can draw from: every card in the folder, with duplicates (the same
 // front and back, e.g. from an earlier review set) counted once, as Missed if any copy is.
@@ -784,7 +800,8 @@ async function reviewFolder(folder) {
   }, label));
   const presetButtons = REVIEW_PRESETS.map(p => h('button', {
     type: 'button', className: 'preset', onclick: () => applyPreset(p),
-  }, h('span', { className: 'preset-name' }, p.label), h('span', { className: 'preset-note' }, p.note)));
+    title: p.pct ? `${Math.round(p.pct * 100)}% of the cards, at least ${p.min} and at most ${p.max}` : '',
+  }, h('span', { className: 'preset-name' }, p.label), h('span', { className: 'preset-note' }, presetNote(p, available(p.mode)))));
 
   function setMode(value) {
     mode = value;
@@ -802,7 +819,7 @@ async function reviewFolder(folder) {
   function applyPreset(p) {
     setMode(p.mode);
     const max = available(p.mode);
-    count.value = p.count === 'all' ? max : Math.min(p.count, max);
+    count.value = presetCount(p, max);
     markPreset(p);
   }
   count.addEventListener('input', () => markPreset(null));
@@ -872,6 +889,8 @@ async function renameGroup(kind, oldName) {
 function renderSet(cards) {
   const setCards = cards.filter(c => c.class === state.cls && c.set === state.set);
   const missed = setCards.filter(c => c.status === 0);
+  const untested = setCards.filter(c => c.status === 2);
+  const correct = setCards.filter(c => c.status === 1);
 
   // New cards join the class's and set's folder; a brand-new class or set joins the folder that is open.
   const inClass = cards.filter(c => c.class === state.cls);
@@ -908,6 +927,8 @@ function renderSet(cards) {
     h('div', { className: 'toolbar study-actions' },
       h('button', { onclick: () => startStudy(setCards, false), disabled: setCards.length === 0 }, `Study all (${setCards.length})`),
       h('button', { onclick: () => startStudy(missed, false), disabled: missed.length === 0 }, `Test missed (${missed.length})`),
+      h('button', { onclick: () => startStudy(untested, false), disabled: untested.length === 0 }, `Test untested (${untested.length})`),
+      h('button', { onclick: () => startStudy(correct, false), disabled: correct.length === 0 }, `Test correct (${correct.length})`),
     ),
     section('Add card'),
     h('div', { className: 'add-form' }, front, back, h('button', { className: 'primary', onclick: addCard }, 'Add')),
@@ -987,7 +1008,7 @@ async function editCard(card) {
 
 // ---------- Study mode ----------
 
-let study = null; // { queue, index, flipped, right, wrong, shuffled, source }
+let study = null; // { queue, index, flipped, right, wrong, missedIds, shuffled, source }
 const FLASH_MS = 450; // how long the card flashes green/red after Right/Wrong
 
 function startStudy(cards, shuffled) {
@@ -998,9 +1019,18 @@ function startStudy(cards, shuffled) {
     flipped: false,
     right: 0,
     wrong: 0,
+    missedIds: [], // cards marked Wrong this round, for "Repeat the ones I missed"
     shuffled,
   };
   go({ view: 'study' });
+}
+
+// Study the same cards again (e.g. the ones you just tested), with any edits since.
+// Cards deleted in the meantime are skipped.
+async function repeatStudy(ids, shuffled) {
+  const byId = new Map((await DB.all()).map(c => [c.id, c]));
+  const cards = ids.map(id => byId.get(id)).filter(Boolean);
+  if (cards.length) startStudy(cards, shuffled);
 }
 
 function renderStudy() {
@@ -1013,8 +1043,12 @@ function renderStudy() {
         h('div', { className: 'stat' }, h('span', { className: 'num' }, study.right), h('span', {}, 'Right')),
         h('div', { className: 'stat' }, h('span', { className: 'num' }, study.wrong), h('span', {}, 'Missed')),
       ),
-      h('div', { className: 'toolbar' },
-        h('button', { onclick: () => go({ view: 'set' }) }, 'Back to set'),
+      h('div', { className: 'done-actions' },
+        h('button', { onclick: () => repeatStudy(study.source.map(c => c.id), study.shuffled) },
+          icon('repeat'), `Repeat these ${plural(study.source.length, 'card', 'cards')}`),
+        study.missedIds.length ? h('button', { onclick: () => repeatStudy(study.missedIds, study.shuffled) },
+          icon('repeat'), `Repeat my misses (${study.missedIds.length})`) : null,
+        h('button', { className: 'secondary', onclick: () => go({ view: 'set' }) }, 'Back to set'),
       ),
     );
     return;
@@ -1030,7 +1064,8 @@ function renderStudy() {
     cardEl.classList.add(status === 1 ? 'flash-right' : 'flash-wrong');
     app.querySelectorAll('.answer button').forEach(b => { b.disabled = true; });
     await Promise.all([DB.setStatus(card.id, status), new Promise(r => setTimeout(r, FLASH_MS))]);
-    if (status === 1) study.right++; else study.wrong++;
+    if (status === 1) study.right++;
+    else { study.wrong++; study.missedIds = [...study.missedIds, card.id]; }
     study.index++;
     study.flipped = false;
     render();
