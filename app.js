@@ -75,14 +75,61 @@ function renderClasses(cards) {
       },
     }, '+ New class'),
     classes.length === 0 ? h('p', {}, 'No classes yet.') : null,
-    h('ul', {}, classes.map(cls =>
-      h('li', {},
+    h('ul', {}, classes.map(cls => {
+      const inClass = cards.filter(c => c.class === cls);
+      const missed = inClass.filter(c => c.status === 0).length;
+      return h('li', {},
         h('button', { onclick: () => go({ view: 'sets', cls, set: null }) }, cls),
-        ' ',
+        ` (${inClass.length} cards, ${missed} missed) `,
         h('button', { onclick: () => renameGroup('class', cls) }, 'Rename'),
-      )
-    )),
+      );
+    })),
+    h('h3', {}, 'Backup'),
+    h('p', {},
+      h('button', { onclick: exportBackup }, 'Export backup'),
+      ' ',
+      h('button', { onclick: () => importInput.click() }, 'Import backup'),
+      importInput,
+    ),
   );
+}
+
+// ---------- Backup (JSON file) ----------
+
+const importInput = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none', onchange: importBackup });
+
+async function exportBackup() {
+  const cards = await DB.all();
+  const data = { app: 'carduretor', version: 1, exported_at: new Date().toISOString(), cards };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = h('a', {
+    href: URL.createObjectURL(blob),
+    download: `carduretor-backup-${new Date().toISOString().slice(0, 10)}.json`,
+  });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function importBackup(e) {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    alert('That file is not a valid backup.');
+    return;
+  }
+  if (!data || !Array.isArray(data.cards)) {
+    alert('That file is not a Carduretor backup.');
+    return;
+  }
+  const added = await DB.importCards(data.cards);
+  alert(`Imported ${added} new card${added === 1 ? '' : 's'}. ${data.cards.length - added} skipped (already here or invalid).`);
+  render();
 }
 
 // ---------- Sets in a class ----------
@@ -138,6 +185,21 @@ function renderSet(cards) {
     app.querySelector('textarea')?.focus();
   };
 
+  const bulk = h('textarea', { rows: 5, cols: 60, placeholder: 'One card per line:\nfront, back\n(first comma splits; use a tab instead if the front has commas)' });
+  const addBulk = async () => {
+    let added = 0;
+    let skipped = 0;
+    for (const line of bulk.value.split('\n')) {
+      if (!line.trim()) continue;
+      const pair = parseBulkLine(line);
+      if (!pair) { skipped++; continue; }
+      await DB.add({ cls: state.cls, set: state.set, front: pair[0], back: pair[1] });
+      added++;
+    }
+    if (skipped) alert(`Added ${added} cards. Skipped ${skipped} lines with no comma or tab.`);
+    await render();
+  };
+
   app.append(
     h('h2', {}, state.set),
     h('p', {},
@@ -156,10 +218,22 @@ function renderSet(cards) {
     ),
     h('h3', {}, 'Add card'),
     h('div', {}, front, ' ', back, ' ', h('button', { onclick: addCard }, 'Add')),
+    h('h3', {}, 'Bulk add'),
+    h('div', {}, bulk, ' ', h('button', { onclick: addBulk }, 'Add all')),
     h('h3', {}, `Cards (${setCards.length})`),
     setCards.length === 0 ? h('p', {}, 'No cards yet.') : null,
     h('ol', {}, setCards.map(cardRow)),
   );
+}
+
+// "front, back" or "front<TAB>back" -> [front, back]; null if there is no separator.
+function parseBulkLine(line) {
+  let i = line.indexOf('\t');
+  if (i < 0) i = line.indexOf(',');
+  if (i < 0) return null;
+  const front = line.slice(0, i).trim();
+  const back = line.slice(i + 1).trim();
+  return front || back ? [front, back] : null;
 }
 
 const STATUS_LABEL = { 0: 'wrong', 1: 'right', 2: 'not tested' };

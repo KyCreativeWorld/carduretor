@@ -140,6 +140,32 @@ const DB = (() => {
     );
   }
 
+  // Restore cards from a backup. Cards whose id already exists here (even deleted
+  // ones) are skipped, so importing never overwrites newer work or resurrects deletions.
+  // Returns how many cards were added.
+  async function importCards(list) {
+    let added = 0;
+    await withTx('readwrite', (cards, outbox) => {
+      const req = cards.getAll();
+      req.onsuccess = () => {
+        const have = new Set(req.result.map(c => c.id));
+        for (const raw of list) {
+          if (!raw || typeof raw.id !== 'string' || !raw.id || have.has(raw.id)) continue;
+          const c = cleanCard(raw);
+          if (!c.class || !c.set) continue;
+          if (!c.updated_at) c.updated_at = now();
+          if (!c.status_updated_at) c.status_updated_at = c.updated_at;
+          have.add(c.id);
+          cards.put(c);
+          outbox.add({ type: 'add', card: { ...c } });
+          added++;
+        }
+      };
+    });
+    if (added) changed();
+    return added;
+  }
+
   // ---- sync support ----
 
   function pendingOps() {
@@ -194,6 +220,6 @@ const DB = (() => {
     });
   }
 
-  const api = { all, get, add, update, setStatus, remove, pendingOps, pendingCount, applySync, onChange: null };
+  const api = { all, get, add, update, setStatus, remove, importCards, pendingOps, pendingCount, applySync, onChange: null };
   return api;
 })();
