@@ -151,13 +151,13 @@ footer {
 }
 
 .appbar h1 {
-  margin: 0 auto 0 0.25rem;
+  margin: 0 auto 0 0;
   font-size: 1.05rem;
   font-weight: 700;
   letter-spacing: 0.01em;
 }
 
-/* Round icon buttons in the bar (Back, sync, settings). Translucent, so they read on
+/* Round icon buttons in the bar (sync, settings). Translucent, so they read on
    any accent color. */
 .icon-btn {
   position: relative;
@@ -183,19 +183,41 @@ footer {
   height: 22px;
 }
 
-.appbar .icon-btn:disabled {
-  /* Back, when there is nowhere to go back to: hidden, but it keeps its space so the
-     name in the bar never moves. */
-  visibility: hidden;
+/* ---------- Back button ---------- */
+/* Round, floating at the bottom right. Same colors as the top bar (the class's accent
+   inside a class). Hidden when there is nowhere to go back to. */
+
+.fab {
+  position: fixed;
+  right: calc(1rem + env(safe-area-inset-right));
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--bar);
+  color: var(--bar-text);
+  border: 1px solid rgba(255, 250, 250, 0.12);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 
-#back {
-  margin-left: -0.5rem;
+.fab:disabled {
+  display: none;
 }
 
-#back .icon {
-  width: 26px;
-  height: 26px;
+.fab .icon {
+  width: 28px;
+  height: 28px;
+  margin-left: -3px; /* the arrow looks centered this way */
+}
+
+/* Keep the footer text clear of the Back button when scrolled to the bottom. */
+.can-go-back footer {
+  padding-bottom: calc(5rem + env(safe-area-inset-bottom));
 }
 
 #sync {
@@ -484,6 +506,58 @@ textarea:focus {
 .row .more .icon {
   width: 1.25rem;
   height: 1.25rem;
+}
+
+/* ---------- Drag and drop ---------- */
+/* Hold a row (touch) or press and drag it (mouse) onto a folder, or onto a folder in
+   the breadcrumbs above. See drag.js. */
+
+.draggable {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.row.dragging {
+  opacity: 0.35;
+}
+
+.is-dragging,
+.is-dragging * {
+  cursor: grabbing !important;
+}
+
+.row.drop-target .open {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  filter: brightness(1.2);
+}
+
+#crumbs a.drop-target {
+  color: var(--text);
+  background: var(--primary);
+  border-radius: 8px;
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+  text-decoration: none;
+}
+
+.drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 30;
+  max-width: 70vw;
+  padding: 0.5em 0.9em;
+  border-radius: 12px;
+  background: var(--primary);
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
 }
 
 /* ---------- Accent color field (in pop-ups) ---------- */
@@ -925,6 +999,91 @@ button.danger {
 
 .dialog.menu .dialog-buttons button {
   text-align: center;
+}
+
+/* ---------- Review pop-up ---------- */
+
+.presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+button.preset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  padding: 0.6em 0.8em;
+  text-align: left;
+  border: 2px solid transparent;
+}
+
+.preset-name {
+  font-weight: 700;
+}
+
+.preset-note {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+button.preset[aria-pressed="true"] {
+  border-color: var(--text);
+}
+
+/* Three options in one pill; the chosen one is filled. */
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 0.75rem;
+  border-radius: var(--radius);
+  background: var(--primary);
+}
+
+button.seg {
+  min-height: 40px;
+  padding: 0.3em 0.4em;
+  border-radius: 11px;
+  background: transparent;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+button.seg[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--bg);
+}
+
+.count-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.count-row .count-input {
+  width: 6.5rem;
+  margin: 0;
+  font-weight: 600;
+}
+
+.count-row .hint {
+  font-size: 0.9rem;
+}
+
+/* Cancel | Create side by side, "Create & study" full width underneath. */
+.dialog.review .dialog-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.dialog.review .dialog-buttons .primary {
+  grid-column: 1 / -1;
 }
 
 .field-label {

@@ -41,6 +41,7 @@ const ICONS = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  review: '<rect x="3" y="7" width="13" height="13" rx="2"/><path d="M8 3h11a2 2 0 0 1 2 2v11"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
 };
@@ -71,6 +72,7 @@ function snapshot() {
 
 function updateBack() {
   document.getElementById('back').disabled = navIndex === 0;
+  document.body.classList.toggle('can-go-back', navIndex > 0);
 }
 
 function go(next) {
@@ -96,6 +98,7 @@ window.addEventListener('popstate', e => {
 });
 
 history.replaceState({ index: 0 }, '');
+// Back is a round button floating at the bottom right of the screen.
 const backBtn = document.getElementById('back');
 backBtn.replaceChildren(icon('back'));
 backBtn.addEventListener('click', () => history.back());
@@ -113,18 +116,22 @@ function shuffle(arr) {
   return a;
 }
 
+// Folder links in the breadcrumbs are also drop targets, so a class, set or folder can be
+// dragged up and out of the folder that's open ("Classes" / the class name = the top level).
 function renderCrumbs() {
   crumbs.replaceChildren();
   const link = (label, next) => h('a', { href: '#', onclick: e => { e.preventDefault(); go(next); } }, label);
   const sep = () => h('span', { className: 'sep' }, '›');
-  const parts = [link('Classes', { view: 'classes', folder: null, cls: null, setFolder: null, set: null, pendingColor: '' })];
+  const dropIf = (el, scope, path) => ((state.view === 'classes' && scope === 'class') || (state.view === 'sets' && scope === 'set')
+    ? Drag.dropTarget(el, scope, path) : el);
+  const parts = [dropIf(link('Classes', { view: 'classes', folder: null, cls: null, setFolder: null, set: null, pendingColor: '' }), 'class', '')];
   const folderSegs = state.folder ? state.folder.split(SEP) : [];
   folderSegs.forEach((seg, i) => parts.push(sep(),
-    link(seg, { view: 'classes', folder: folderSegs.slice(0, i + 1).join(SEP), cls: null, setFolder: null, set: null })));
-  if (state.cls) parts.push(sep(), link(state.cls, { view: 'sets', setFolder: null, set: null }));
+    dropIf(link(seg, { view: 'classes', folder: folderSegs.slice(0, i + 1).join(SEP), cls: null, setFolder: null, set: null }), 'class', folderSegs.slice(0, i + 1).join(SEP))));
+  if (state.cls) parts.push(sep(), dropIf(link(state.cls, { view: 'sets', setFolder: null, set: null }), 'set', ''));
   const setFolderSegs = state.setFolder ? state.setFolder.split(SEP) : [];
   setFolderSegs.forEach((seg, i) => parts.push(sep(),
-    link(seg, { view: 'sets', setFolder: setFolderSegs.slice(0, i + 1).join(SEP), set: null })));
+    dropIf(link(seg, { view: 'sets', setFolder: setFolderSegs.slice(0, i + 1).join(SEP), set: null }), 'set', setFolderSegs.slice(0, i + 1).join(SEP))));
   if (state.set) parts.push(sep(), link(state.set, { view: 'set' }));
   if (parts.length > 1) crumbs.append(...parts); // on the home screen it would just repeat the title
 }
@@ -202,9 +209,10 @@ function applyAccent(cards) {
 // menu for the row. actions: [[label, fn], ...]
 // color: a class's accent color, shown as a small dot in front of its name.
 // colorControl: {value, onChange} adds an accent color picker to the pop-up (classes).
-function itemRow({ name, meta, lead = null, color = '', colorControl = null, onOpen, actions = [] }) {
+// drag: makes the row draggable (see drag.js). drop: {scope, path} lets things be dropped on it.
+function itemRow({ name, meta, lead = null, color = '', colorControl = null, onOpen, actions = [], drag = null, drop = null }) {
   const swatch = color ? h('span', { className: 'swatch', style: `background:${color}`, 'aria-hidden': 'true' }) : null;
-  return h('li', { className: 'row' },
+  const li = h('li', { className: 'row' },
     h('button', { className: 'open', onclick: onOpen },
       h('span', { className: 'name' }, lead, swatch, name),
       h('span', { className: 'meta' }, meta, icon('chevron')),
@@ -216,6 +224,9 @@ function itemRow({ name, meta, lead = null, color = '', colorControl = null, onO
       onclick: () => openRowMenu({ title: name, color: colorControl, actions }),
     }, icon('more')) : '',
   );
+  if (drag) Drag.draggable(li, drag);
+  if (drop) Drag.dropTarget(li, drop.scope, drop.path);
+  return li;
 }
 
 // Page heading; folder pages get a folder icon in front.
@@ -354,14 +365,37 @@ function childFolders(groups, open, extraPaths = []) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function folderRow(name, countText, onOpen, actions) {
+// A folder row: opens the folder, can be dragged into another folder, and takes drops.
+function folderRow(ctx, f, countText, onOpen, actions) {
   return itemRow({
-    name,
+    name: f.name,
     lead: icon('folder'),
     meta: countText,
     onOpen,
     actions,
+    drag: folderDrag(ctx, f.path),
+    drop: { scope: ctx.dragScope, path: f.path },
   });
+}
+
+// Dragging a folder: it (and everything in it) moves into the folder it's dropped on.
+function folderDrag(ctx, path) {
+  return {
+    scope: ctx.dragScope,
+    label: lastSegment(path),
+    canDrop: target => target !== parentOf(path) && !isInside(target, path),
+    drop: target => changeFolder(ctx, path, target ? target + SEP + lastSegment(path) : lastSegment(path)),
+  };
+}
+
+// Dragging a class or set into a folder.
+function groupDrag(kind, name, currentFolder) {
+  return {
+    scope: kind,
+    label: name,
+    canDrop: target => target !== currentFolder,
+    drop: target => moveGroupTo(kind, name, target),
+  };
 }
 
 function countsText(cards) {
@@ -449,7 +483,6 @@ async function createFolder(ctx, open, allPaths) {
 
 // Move one class (kind 'class') or one set (kind 'set') into a folder.
 async function moveGroup(kind, name, currentFolder, existingFolders) {
-  const folderField = kind === 'class' ? 'class_folder' : 'set_folder';
   const folder = await pickFolder({
     title: `Move "${name}"`,
     message: `Move this ${kind} into:`,
@@ -457,6 +490,11 @@ async function moveGroup(kind, name, currentFolder, existingFolders) {
     paths: existingFolders,
   });
   if (folder === null || folder === currentFolder) return;
+  moveGroupTo(kind, name, folder);
+}
+
+async function moveGroupTo(kind, name, folder) {
+  const folderField = kind === 'class' ? 'class_folder' : 'set_folder';
   const cards = await DB.all();
   const targets = kind === 'class'
     ? cards.filter(c => c.class === name)
@@ -479,10 +517,10 @@ function renderClasses(cards) {
   const folders = allFolderPaths(groups, emptyPaths);
   const open = state.folder || '';
   const shown = groups.filter(g => g.folder === open);
-  const ctx = { folderField: 'class_folder', keyField: 'class', inScope: () => true, scope: 'class' };
+  const ctx = { folderField: 'class_folder', keyField: 'class', inScope: () => true, scope: 'class', dragScope: 'class' };
 
   const folderRows = childFolders(groups, open, emptyPaths).map(f => folderRow(
-    f.name,
+    ctx, f,
     f.count ? plural(f.count, 'class', 'classes') : 'Empty',
     () => go({ folder: f.path }),
     folderActions(ctx, f.path, folders)));
@@ -496,6 +534,7 @@ function renderClasses(cards) {
       ['Rename', () => renameGroup('class', g.name)],
       ['Move to folder', () => moveGroup('class', g.name, g.folder, folders)],
     ],
+    drag: groupDrag('class', g.name, g.folder),
   }));
 
   show(
@@ -567,13 +606,13 @@ function renderSets(cards) {
   const folders = allFolderPaths(groups, emptyPaths);
   const open = state.setFolder || '';
   const shown = groups.filter(g => g.folder === open);
-  const ctx = { folderField: 'set_folder', keyField: 'set', inScope: c => c.class === state.cls, scope };
+  const ctx = { folderField: 'set_folder', keyField: 'set', inScope: c => c.class === state.cls, scope, dragScope: 'set' };
 
   const folderRows = childFolders(groups, open, emptyPaths).map(f => folderRow(
-    f.name,
+    ctx, f,
     f.count ? plural(f.count, 'set', 'sets') : 'Empty',
     () => go({ setFolder: f.path }),
-    folderActions(ctx, f.path, folders)));
+    [['Review…', () => reviewFolder(f.path)], ...folderActions(ctx, f.path, folders)]));
   const setRows = shown.map(g => itemRow({
     name: g.name,
     meta: countsText(g.cards),
@@ -582,6 +621,7 @@ function renderSets(cards) {
       ['Rename', () => renameGroup('set', g.name)],
       ['Move to folder', () => moveGroup('set', g.name, g.folder, folders)],
     ],
+    drag: groupDrag('set', g.name, g.folder),
   }));
 
   show(
@@ -592,11 +632,151 @@ function renderSets(cards) {
         if (name) go({ view: 'set', set: name });
       }),
       addButton('New folder', () => createFolder(ctx, open, folders)),
+      open ? h('button', { className: 'add', onclick: () => reviewFolder(open) }, icon('review'), 'Review') : null,
     ),
     groups.length === 0 && folderRows.length === 0 ? empty('No sets yet. A class is saved once it has at least one card.') : null,
     open && shown.length === 0 && folderRows.length === 0 ? empty('This folder is empty.') : null,
     folderRows.length || setRows.length ? h('ul', { className: 'list' }, folderRows, setRows) : null,
   );
+}
+
+// ---------- Review sets ----------
+// "Review" on a set folder: pick how many cards and which kind, and a new set is made
+// in that folder with copies of cards picked at random from every set inside it
+// (subfolders included). The copies are independent: practicing them doesn't change the
+// originals, and they start as New.
+
+const REVIEW_MODES = [
+  ['priority', 'Missed first'],
+  ['missed', 'Only missed'],
+  ['any', 'Any card'],
+];
+
+// Ready-made settings. count 'all' = every card the mode allows.
+const REVIEW_PRESETS = [
+  { label: 'Quick', note: '10 cards, missed first', count: 10, mode: 'priority' },
+  { label: 'In depth', note: '30 cards, missed first', count: 30, mode: 'priority' },
+  { label: 'Missed only', note: 'every missed card', count: 'all', mode: 'missed' },
+  { label: 'Everything', note: 'every card, shuffled', count: 'all', mode: 'any' },
+];
+
+// The cards a review can draw from: every card in the folder, with duplicates (the same
+// front and back, e.g. from an earlier review set) counted once, as Missed if any copy is.
+function reviewPool(classCards, folder) {
+  const byText = new Map();
+  for (const c of classCards) {
+    if (!isInside(c.set_folder || '', folder)) continue;
+    const key = `${c.front}\n${c.back}`;
+    const seen = byText.get(key);
+    if (!seen) byText.set(key, { front: c.front, back: c.back, missed: c.status === 0 });
+    else if (c.status === 0) seen.missed = true;
+  }
+  return [...byText.values()];
+}
+
+// Pick `count` cards. "Missed first" takes all the missed cards (at random if there are
+// more than needed), then fills up with other cards at random. The result is shuffled.
+function pickReview(pool, mode, count) {
+  const missed = shuffle(pool.filter(c => c.missed));
+  const rest = shuffle(pool.filter(c => !c.missed));
+  const ordered = mode === 'missed' ? missed : mode === 'priority' ? [...missed, ...rest] : shuffle(pool);
+  return shuffle(ordered.slice(0, count));
+}
+
+function uniqueSetName(base, cards) {
+  const taken = new Set(cards.filter(c => c.class === state.cls).map(c => c.set));
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base} (${n})`)) n++;
+  return `${base} (${n})`;
+}
+
+async function reviewFolder(folder) {
+  const cards = await DB.all();
+  const pool = reviewPool(cards.filter(c => c.class === state.cls), folder);
+  if (!pool.length) { await notify('There are no cards in this folder yet.', 'Review'); return; }
+  const missedCount = pool.filter(c => c.missed).length;
+  const available = mode => (mode === 'missed' ? missedCount : pool.length);
+
+  let mode = 'priority';
+  const count = h('input', { type: 'number', className: 'dialog-input count-input', min: 1, inputMode: 'numeric', 'aria-label': 'Number of cards' });
+  const countNote = h('span', { className: 'hint' });
+  const date = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const name = h('input', {
+    type: 'text', className: 'dialog-input', 'aria-label': 'Set name',
+    value: uniqueSetName(`Review · ${lastSegment(folder)} · ${date}`, cards),
+  });
+
+  const modeButtons = REVIEW_MODES.map(([value, label]) => h('button', {
+    type: 'button', className: 'seg', onclick: () => { setMode(value); markPreset(null); },
+  }, label));
+  const presetButtons = REVIEW_PRESETS.map(p => h('button', {
+    type: 'button', className: 'preset', onclick: () => applyPreset(p),
+  }, h('span', { className: 'preset-name' }, p.label), h('span', { className: 'preset-note' }, p.note)));
+
+  function setMode(value) {
+    mode = value;
+    modeButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(REVIEW_MODES[i][0] === value)));
+    const max = available(value);
+    count.max = max;
+    if (+count.value > max) count.value = max;
+    countNote.textContent = value === 'missed'
+      ? `of ${plural(max, 'missed card', 'missed cards')}`
+      : `of ${plural(max, 'card', 'cards')}${value === 'priority' ? ` (${missedCount} missed)` : ''}`;
+  }
+  function markPreset(p) {
+    presetButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(REVIEW_PRESETS[i] === p)));
+  }
+  function applyPreset(p) {
+    setMode(p.mode);
+    const max = available(p.mode);
+    count.value = p.count === 'all' ? max : Math.min(p.count, max);
+    markPreset(p);
+  }
+  count.addEventListener('input', () => markPreset(null));
+  applyPreset(REVIEW_PRESETS[0]);
+
+  const read = () => {
+    const n = Math.floor(+count.value);
+    const max = available(mode);
+    if (!max) { count.focus(); countNote.textContent = 'No missed cards here. Pick another option.'; return undefined; }
+    if (!(n >= 1)) { count.focus(); return undefined; }
+    const setName = name.value.trim();
+    if (!setName) { name.focus(); return undefined; }
+    return { n: Math.min(n, max), setName };
+  };
+  const result = await openModal({
+    title: `Review "${lastSegment(folder)}"`,
+    className: 'review',
+    content: [
+      h('div', { className: 'presets' }, presetButtons),
+      h('label', { className: 'field-label' }, 'Cards'),
+      h('div', { className: 'segmented', role: 'group', 'aria-label': 'Which cards' }, modeButtons),
+      h('div', { className: 'count-row' }, count, countNote),
+      h('label', { className: 'field-label' }, 'New set name'),
+      name,
+    ],
+    focus: name,
+    buttons: [
+      { label: 'Cancel', value: null, secondary: true },
+      { label: 'Create', secondary: true, value: () => { const r = read(); return r && { ...r, study: false }; } },
+      { label: 'Create & study', primary: true, value: () => { const r = read(); return r && { ...r, study: true }; } },
+    ],
+  });
+  if (!result) return;
+
+  const picked = pickReview(pool, mode, result.n);
+  const inClass = cards.filter(c => c.class === state.cls);
+  const common = {
+    cls: state.cls, set: uniqueSetName(result.setName, await DB.all()), setFolder: folder,
+    classFolder: commonValue(inClass, 'class_folder'), classColor: commonValue(inClass, 'class_color'),
+  };
+  for (const c of picked) await DB.add({ ...common, front: c.front, back: c.back });
+  go({ view: 'set', setFolder: folder, set: common.set });
+  if (result.study) {
+    const made = (await DB.all()).filter(c => c.class === state.cls && c.set === common.set);
+    startStudy(made, false);
+  }
 }
 
 // Rename a class or set by updating every card in it.
