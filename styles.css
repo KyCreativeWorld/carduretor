@@ -1145,7 +1145,7 @@ button.ship-pick.used {
 
 .cs-layer {
   grid-area: 1 / 1;
-  transition: opacity 0.5s ease, visibility 0.5s;
+  transition: opacity 0.9s ease, visibility 0.9s;
 }
 
 .cs-layer.away {
@@ -1155,7 +1155,7 @@ button.ship-pick.used {
 }
 
 button.cell.incoming {
-  animation: cs-incoming 0.7s ease-out;
+  animation: cs-incoming 1.1s ease-out;
 }
 
 @keyframes cs-incoming {
@@ -1552,4 +1552,268 @@ button.seg[aria-pressed="true"] {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+/* ---------- Card Defense ---------- */
+
+.td-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.6rem;
+}
+
+.td-stat {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.td-coins {
+  color: #ffd166;
+}
+
+.td-lives {
+  color: var(--bad);
+}
+
+.td-hud-stats {
+  display: flex;
+  gap: 0.9rem;
+  flex: 1 1 auto;
+}
+
+.td-hud-buttons {
+  display: flex;
+  gap: 0.5rem;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.td-map-wrap {
+  position: relative;
+  width: min(100%, calc(58vh * 9 / 13));
+  margin: 0 auto;
+}
+
+canvas.td-map {
+  display: block;
+  width: 100%;
+  aspect-ratio: 9 / 13;
+  border-radius: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.td-paused {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  border-radius: 10px;
+  background: rgba(51, 47, 49, 0.82);
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+.td-paused[hidden] {
+  display: none;
+}
+
+.td-paused p {
+  margin: 0;
+}
+
+.td-panel {
+  min-height: 4.5rem;
+  margin: 0.75rem 0;
+}
+
+.td-panel p {
+  margin: 0.3rem 0;
+}
+
+.td-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+
+.td-shop {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--gap);
+}
+
+button.td-tower {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas: "swatch name" "swatch cost" "note note";
+  align-items: center;
+  gap: 0.1rem 0.5rem;
+  padding: 0.55em 0.65em;
+  text-align: left;
+}
+
+button.td-tower:disabled {
+  opacity: 0.45;
+}
+
+.td-swatch {
+  grid-area: swatch;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 50%;
+}
+
+.td-tower-name {
+  grid-area: name;
+  font-weight: 700;
+}
+
+.td-tower-cost {
+  grid-area: cost;
+  font-size: 0.8rem;
+  color: #ffd166;
+}
+
+.td-tower-note {
+  grid-area: note;
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.defense > button.td-cards-btn {
+  position: sticky;
+  bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  z-index: 5;
+  width: 100%;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+/* The card sheet covers most of the screen; the X shows the map. */
+.td-sheet {
+  position: fixed;
+  inset: 6vh 0 0 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 0.9rem 1rem calc(1rem + env(safe-area-inset-bottom));
+  border-radius: 22px 22px 0 0;
+  background: var(--bg);
+  box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.45);
+  overflow-y: auto;
+}
+
+.td-sheet[hidden] {
+  display: none;
+}
+
+.td-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+canvas.td-mini {
+  flex: none;
+  width: 63px;
+  height: 91px;
+  border-radius: 6px;
+}
+
+.td-sheet-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.td-sheet-stats {
+  display: flex;
+  gap: 0.9rem;
+  font-size: 1.05rem;
+}
+
+.td-sheet-wave {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.td-warn {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--bad);
+}
+
+.td-sheet.danger canvas.td-mini {
+  box-shadow: 0 0 0 2px var(--bad);
+}
+
+button.td-close {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.td-card-area {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.td-card-area button.flashcard {
+  flex: 1;
+  min-height: 200px;
+  font-size: 1.25rem;
+}
+
+.td-gains {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.8rem;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.td-gain {
+  position: absolute;
+  right: 0;
+  font-size: 1.3rem;
+  font-weight: 800;
+  color: #ffd166;
+  animation: td-gain 0.9s ease-out forwards;
+}
+
+@keyframes td-gain {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-1.6rem); }
+}
+
+.td-sheet-note {
+  margin: 0;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .td-gain { animation-duration: 0.01s; }
 }

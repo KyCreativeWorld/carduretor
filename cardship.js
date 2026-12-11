@@ -181,7 +181,7 @@ const Cardship = (() => {
 // The screen
 // =====================================================================
 
-const CS_BOT_DELAY = { ms: 750 }; // pause before each bot shot, so you can follow it
+const CS_BOT_DELAY = { ms: 1300 }; // pause before each bot shot, so you can follow it
 const CS_LEVELS = [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']];
 const CS_MODES = [['bot', 'Bot'], ['friend', 'Friend (pass and play)']];
 
@@ -485,6 +485,7 @@ function csBuildBattle(box, d) {
         if (!shot && cleared.has(`${r},${c}`)) cls += ' cleared';
         if (fresh.has(`${r},${c}`)) cls += ' just-sunk';
         if (!isOwn && d.target && d.target[0] === r && d.target[1] === c) cls += ' target';
+        if (!isOwn && d.playerShot && d.playerShot[0] === r && d.playerShot[1] === c) cls += ' incoming';
         if (isOwn && recent.has(`${r},${c}`)) cls += d.stage === 'bot' && lastBot && lastBot[0] === r && lastBot[1] === c ? ' last incoming' : ' last';
         if (!isOwn && (d.stage !== 'aim' || d.turn !== me || shot || cleared.has(`${r},${c}`))) cls += ' locked';
         grid.cells[r][c].className = cls;
@@ -559,6 +560,7 @@ async function csAttack(d, r, c) {
   d.justSunk = null;
   const shot = Cardship.fire(foeBoard, r, c);
   d.lastShots[1 - t].push([r, c]);
+  d.playerShot = [r, c]; // plays the strike animation on that square
   if (shot.kind === 'sunk') { Cardship.clearAround(foeBoard, shot.ship); d.justSunk = shot.ship.cells; }
   const subject = d.mode === 'bot' ? 'You' : csName(d, t);
   if (shot.kind === 'miss') {
@@ -587,6 +589,7 @@ function csPass(d) {
   const from = d.turn, to = 1 - from;
   const report = d.log.length ? `${csName(d, from)} ${csJoin(d.log)}. ` : '';
   d.justSunk = null;
+  d.playerShot = null;
   d.turn = to;
   d.stage = 'aim';
   d.cover = true;
@@ -604,6 +607,7 @@ function csAlive(d) {
 }
 
 function csBotTurn(d) {
+  d.playerShot = null;
   d.turn = 1;
   d.stage = 'bot';
   d.lastShots[0] = [];
