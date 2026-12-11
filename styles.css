@@ -794,6 +794,33 @@ button.flashcard:hover {
   margin-top: 1rem;
 }
 
+/* Keyboard shortcut hints (A / D / Space). Only on devices with a mouse and keyboard. */
+kbd {
+  display: none;
+  margin-left: 0.35rem;
+  padding: 0.05em 0.45em;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 250, 250, 0.25);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.kbd-hint {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  kbd {
+    display: inline-block;
+  }
+
+  .kbd-hint {
+    display: inline;
+  }
+}
+
 .answer.one {
   grid-template-columns: 1fr;
 }

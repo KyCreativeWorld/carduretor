@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.2.3';
+const APP_VERSION = '1.2.4';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -1009,6 +1009,34 @@ async function editCard(card) {
 // ---------- Study mode ----------
 
 let study = null; // { queue, index, flipped, right, wrong, missedIds, shuffled, source }
+
+// Keyboard shortcuts while studying: Space flips, A = Wrong, D = Right (after flipping).
+// Set by renderStudy for the card on screen.
+let studyKeys = null;
+
+document.addEventListener('keydown', e => {
+  if (state.view !== 'study' || !studyKeys) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (document.querySelector('.overlay')) return; // a pop-up is open
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  const key = e.key.toLowerCase();
+  if (key === ' ' || key === 'spacebar') {
+    // Also stops the page scrolling and a focused button being "clicked" by Space.
+    e.preventDefault();
+    if (!e.repeat) studyKeys.flip();
+  } else if (key === 'a' && !e.repeat) {
+    e.preventDefault();
+    studyKeys.wrong();
+  } else if (key === 'd' && !e.repeat) {
+    e.preventDefault();
+    studyKeys.right();
+  }
+});
+// Space on a focused button fires its click when the key is released; block that too.
+document.addEventListener('keyup', e => {
+  if (state.view === 'study' && (e.key === ' ' || e.key === 'Spacebar') && !document.querySelector('.overlay')) e.preventDefault();
+});
 const FLASH_MS = 450; // how long the card flashes green/red after Right/Wrong
 
 function startStudy(cards, shuffled) {
@@ -1037,6 +1065,7 @@ function renderStudy() {
   const { queue, index } = study;
 
   if (index >= queue.length) {
+    studyKeys = null;
     show(
       title('Done'),
       h('div', { className: 'stats' },
@@ -1056,6 +1085,7 @@ function renderStudy() {
 
   const card = queue[index];
   const flip = () => { study.flipped = !study.flipped; render(); };
+  studyKeys = { flip, wrong: () => study.flipped && mark(0)(), right: () => study.flipped && mark(1)() };
   // Right/Wrong: the card flashes green or red, then the next card comes up.
   let answered = false;
   const mark = status => async () => {
@@ -1073,7 +1103,7 @@ function renderStudy() {
   const cardEl = h('button', { className: 'flashcard', onclick: flip, 'aria-label': 'Flip card' },
     h('span', { className: 'side' }, study.flipped ? 'Back' : 'Front'),
     h('span', { className: 'face' }, study.flipped ? card.back : card.front),
-    h('span', { className: 'hint' }, study.flipped ? '' : 'Tap to flip'),
+    h('span', { className: 'hint' }, study.flipped ? '' : 'Tap to flip', study.flipped ? null : h('span', { className: 'kbd-hint' }, ' (or press Space)')),
   );
 
   show(
@@ -1090,10 +1120,10 @@ function renderStudy() {
     cardEl,
     study.flipped
       ? h('div', { className: 'answer' },
-          h('button', { className: 'wrong', onclick: mark(0) }, icon('x'), 'Wrong'),
-          h('button', { className: 'right', onclick: mark(1) }, icon('check'), 'Right'),
+          h('button', { className: 'wrong', onclick: mark(0) }, icon('x'), 'Wrong', h('kbd', {}, 'A')),
+          h('button', { className: 'right', onclick: mark(1) }, icon('check'), 'Right', h('kbd', {}, 'D')),
         )
-      : h('div', { className: 'answer one' }, h('button', { onclick: flip }, 'Flip')),
+      : h('div', { className: 'answer one' }, h('button', { onclick: flip }, 'Flip', h('kbd', {}, 'Space'))),
   );
 }
 
