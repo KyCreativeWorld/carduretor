@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.2.4';
+const APP_VERSION = '1.3.0';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -44,6 +44,7 @@ const ICONS = {
   review: '<rect x="3" y="7" width="13" height="13" rx="2"/><path d="M8 3h11a2 2 0 0 1 2 2v11"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  play: '<path d="M7 4.5l12 7.5-12 7.5z"/>',
   repeat: '<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
 };
 
@@ -154,6 +155,7 @@ async function render() {
   else if (state.view === 'sets') renderSets(cards);
   else if (state.view === 'set') renderSet(cards);
   else if (state.view === 'study') renderStudy();
+  else if (state.view === 'game') renderGame();
 }
 
 // ---------- Folders (shared by classes and sets) ----------
@@ -583,7 +585,7 @@ function renderClasses(cards) {
     ctx, f,
     f.count ? plural(f.count, 'class', 'classes') : 'Empty',
     () => go({ folder: f.path }),
-    folderActions(ctx, f.path, folders)));
+    [['Play a game…', () => playClassFolder(f.path)], ...folderActions(ctx, f.path, folders)]));
   const classRows = shown.map(g => itemRow({
     name: g.name,
     color: g.color,
@@ -591,6 +593,7 @@ function renderClasses(cards) {
     onOpen: () => go({ view: 'sets', cls: g.name, setFolder: null, set: null, pendingColor: '' }),
     colorControl: { value: g.color, onChange: color => setClassColor(g.name, color) },
     actions: [
+      ['Play a game…', () => playClass(g.name)],
       ['Rename', () => renameGroup('class', g.name)],
       ['Move to folder', () => moveGroup('class', g.name, g.folder, folders)],
       ['Delete class', () => deleteGroup('class', g.name), { danger: true }],
@@ -606,6 +609,7 @@ function renderClasses(cards) {
         if (made) go({ view: 'sets', cls: made.name, setFolder: null, set: null, pendingColor: made.color });
       }),
       addButton('New folder', () => createFolder(ctx, open, folders)),
+      open ? h('button', { className: 'add', onclick: () => playClassFolder(open) }, icon('play'), 'Play') : null,
     ),
     groups.length === 0 && folderRows.length === 0 ? empty('No classes yet. Make one to get started.') : null,
     open && shown.length === 0 && folderRows.length === 0 ? empty('This folder is empty.') : null,
@@ -673,12 +677,13 @@ function renderSets(cards) {
     ctx, f,
     f.count ? plural(f.count, 'set', 'sets') : 'Empty',
     () => go({ setFolder: f.path }),
-    [['Review…', () => reviewFolder(f.path)], ...folderActions(ctx, f.path, folders)]));
+    [['Review…', () => reviewFolder(f.path)], ['Play a game…', () => playSetFolder(state.cls, f.path)], ...folderActions(ctx, f.path, folders)]));
   const setRows = shown.map(g => itemRow({
     name: g.name,
     meta: countsText(g.cards),
     onOpen: () => go({ view: 'set', set: g.name }),
     actions: [
+      ['Play a game…', () => playSet(state.cls, g.name)],
       ['Rename', () => renameGroup('set', g.name)],
       ['Move to folder', () => moveGroup('set', g.name, g.folder, folders)],
       ['Delete set', () => deleteGroup('set', g.name), { danger: true }],
@@ -695,6 +700,7 @@ function renderSets(cards) {
       }),
       addButton('New folder', () => createFolder(ctx, open, folders)),
       open ? h('button', { className: 'add', onclick: () => reviewFolder(open) }, icon('review'), 'Review') : null,
+      h('button', { className: 'add', onclick: () => (open ? playSetFolder(state.cls, open) : playClass(state.cls)) }, icon('play'), 'Play'),
     ),
     groups.length === 0 && folderRows.length === 0 ? empty('No sets yet. A class is saved once it has at least one card.') : null,
     open && shown.length === 0 && folderRows.length === 0 ? empty('This folder is empty.') : null,
@@ -929,6 +935,7 @@ function renderSet(cards) {
       h('button', { onclick: () => startStudy(missed, false), disabled: missed.length === 0 }, `Test missed (${missed.length})`),
       h('button', { onclick: () => startStudy(untested, false), disabled: untested.length === 0 }, `Test untested (${untested.length})`),
       h('button', { onclick: () => startStudy(correct, false), disabled: correct.length === 0 }, `Test correct (${correct.length})`),
+      h('button', { className: 'play', onclick: () => playSet(state.cls, state.set), disabled: setCards.length === 0 }, icon('play'), 'Play a game'),
     ),
     section('Add card'),
     h('div', { className: 'add-form' }, front, back, h('button', { className: 'primary', onclick: addCard }, 'Add')),
@@ -1008,7 +1015,7 @@ async function editCard(card) {
 
 // ---------- Study mode ----------
 
-let study = null; // { queue, index, flipped, right, wrong, missedIds, shuffled, source }
+let study = null; // { queue, index, flipped, results, shuffled, source }
 
 // Keyboard shortcuts while studying: Space flips, A = Wrong, D = Right (after flipping).
 // Set by renderStudy for the card on screen.
@@ -1024,13 +1031,19 @@ document.addEventListener('keydown', e => {
   if (key === ' ' || key === 'spacebar') {
     // Also stops the page scrolling and a focused button being "clicked" by Space.
     e.preventDefault();
-    if (!e.repeat) studyKeys.flip();
-  } else if (key === 'a' && !e.repeat) {
+    if (!e.repeat && studyKeys.flip) studyKeys.flip();
+  } else if (key === 'a' && !e.repeat && studyKeys.wrong) {
     e.preventDefault();
     studyKeys.wrong();
-  } else if (key === 'd' && !e.repeat) {
+  } else if (key === 'd' && !e.repeat && studyKeys.right) {
     e.preventDefault();
     studyKeys.right();
+  } else if (key === 'arrowleft' && studyKeys.prev) {
+    e.preventDefault();
+    studyKeys.prev();
+  } else if (key === 'arrowright' && studyKeys.next) {
+    e.preventDefault();
+    studyKeys.next();
   }
 });
 // Space on a focused button fires its click when the key is released; block that too.
@@ -1045,9 +1058,7 @@ function startStudy(cards, shuffled) {
     queue: shuffled ? shuffle(cards) : cards.slice(),
     index: 0,
     flipped: false,
-    right: 0,
-    wrong: 0,
-    missedIds: [], // cards marked Wrong this round, for "Repeat the ones I missed"
+    results: {}, // card id -> 1 (Right) or 0 (Wrong) this round; changing your mind overwrites
     shuffled,
   };
   go({ view: 'study' });
@@ -1061,22 +1072,45 @@ async function repeatStudy(ids, shuffled) {
   if (cards.length) startStudy(cards, shuffled);
 }
 
+// Totals for the round so far. Skipped = cards passed over with Next, never marked.
+function studyStats() {
+  const marks = study.queue.map(c => study.results[c.id]);
+  return {
+    right: marks.filter(m => m === 1).length,
+    wrong: marks.filter(m => m === 0).length,
+    skipped: marks.filter(m => m === undefined).length,
+    missedIds: study.queue.filter(c => study.results[c.id] === 0).map(c => c.id),
+  };
+}
+
+// Move to another card without marking it (Previous / Next).
+function stepStudy(delta) {
+  const next = study.index + delta;
+  if (next < 0 || next > study.queue.length) return;
+  study.index = next;
+  study.flipped = false;
+  render();
+}
+
 function renderStudy() {
   const { queue, index } = study;
 
   if (index >= queue.length) {
-    studyKeys = null;
+    studyKeys = { prev: () => stepStudy(-1) };
+    const { right, wrong, skipped, missedIds } = studyStats();
     show(
       title('Done'),
-      h('div', { className: 'stats' },
-        h('div', { className: 'stat' }, h('span', { className: 'num' }, study.right), h('span', {}, 'Right')),
-        h('div', { className: 'stat' }, h('span', { className: 'num' }, study.wrong), h('span', {}, 'Missed')),
+      h('div', { className: `stats${skipped ? ' three' : ''}` },
+        h('div', { className: 'stat' }, h('span', { className: 'num' }, right), h('span', {}, 'Right')),
+        h('div', { className: 'stat' }, h('span', { className: 'num' }, wrong), h('span', {}, 'Missed')),
+        skipped ? h('div', { className: 'stat' }, h('span', { className: 'num' }, skipped), h('span', {}, 'Skipped')) : null,
       ),
       h('div', { className: 'done-actions' },
         h('button', { onclick: () => repeatStudy(study.source.map(c => c.id), study.shuffled) },
           icon('repeat'), `Repeat these ${plural(study.source.length, 'card', 'cards')}`),
-        study.missedIds.length ? h('button', { onclick: () => repeatStudy(study.missedIds, study.shuffled) },
-          icon('repeat'), `Repeat my misses (${study.missedIds.length})`) : null,
+        missedIds.length ? h('button', { onclick: () => repeatStudy(missedIds, study.shuffled) },
+          icon('repeat'), `Repeat my misses (${missedIds.length})`) : null,
+        h('button', { className: 'secondary', onclick: () => stepStudy(-1) }, icon('back'), 'Previous card'),
         h('button', { className: 'secondary', onclick: () => go({ view: 'set' }) }, 'Back to set'),
       ),
     );
@@ -1085,7 +1119,13 @@ function renderStudy() {
 
   const card = queue[index];
   const flip = () => { study.flipped = !study.flipped; render(); };
-  studyKeys = { flip, wrong: () => study.flipped && mark(0)(), right: () => study.flipped && mark(1)() };
+  studyKeys = {
+    flip,
+    wrong: () => study.flipped && mark(0)(),
+    right: () => study.flipped && mark(1)(),
+    prev: () => !answered && stepStudy(-1),
+    next: () => !answered && stepStudy(1),
+  };
   // Right/Wrong: the card flashes green or red, then the next card comes up.
   let answered = false;
   const mark = status => async () => {
@@ -1094,8 +1134,7 @@ function renderStudy() {
     cardEl.classList.add(status === 1 ? 'flash-right' : 'flash-wrong');
     app.querySelectorAll('.answer button').forEach(b => { b.disabled = true; });
     await Promise.all([DB.setStatus(card.id, status), new Promise(r => setTimeout(r, FLASH_MS))]);
-    if (status === 1) study.right++;
-    else { study.wrong++; study.missedIds = [...study.missedIds, card.id]; }
+    study.results[card.id] = status;
     study.index++;
     study.flipped = false;
     render();
@@ -1124,6 +1163,12 @@ function renderStudy() {
           h('button', { className: 'right', onclick: mark(1) }, icon('check'), 'Right', h('kbd', {}, 'D')),
         )
       : h('div', { className: 'answer one' }, h('button', { onclick: flip }, 'Flip', h('kbd', {}, 'Space'))),
+    h('div', { className: 'step' },
+      h('button', { className: 'small secondary', disabled: index === 0, onclick: () => stepStudy(-1) },
+        icon('back'), 'Previous', h('kbd', {}, '←')),
+      h('button', { className: 'small secondary', onclick: () => stepStudy(1) },
+        index === queue.length - 1 ? 'Finish' : 'Next', icon('chevron'), h('kbd', {}, '→')),
+    ),
   );
 }
 
