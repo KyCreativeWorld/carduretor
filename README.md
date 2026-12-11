@@ -24,13 +24,14 @@ Look in the HOW TO USE folder for more details.
 
 ## How do versions work?
 
-v1.1.5
-
 3. Third number means small updates (small quality of life updates, bug fixes, etc.)
 
 2. Second number means normal updates (new features, package of small updates, etc.)
 
 1. First number means revamps (full UI updates, many new features, backend revamps, etc.)
+
+Ex: v1.2.3
+First version of the app with two updates and three small fixes.
 
 (Version number in app.js)
 

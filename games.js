@@ -17,9 +17,13 @@
 //   rerender(),          draw the game again after its state changed
 //   mark(id, status),    record an answer on the real card: 1 = Right, 0 = Wrong.
 //                        Does nothing if the player turned "Update my statuses" off.
-//   finish({right, wrong, missedIds, note, title, outcome}),  end the round and show the results
-//                        (title, e.g. 'You win!', is optional; the default is 'Done';
-//                        outcome 'win' or 'lose' plays a victory or defeat animation)
+//   finish({right, wrong, missedIds, note, title, outcome, seed, actions}),  end the round
+//                        and show the results. All but the counts are optional:
+//                        title, e.g. 'You win!' (default 'Done');
+//                        outcome 'win' or 'lose' plays a victory or defeat animation;
+//                        seed, an object the next round's `data` starts with (Play again);
+//                        actions, extra buttons [{label, primary, run}] above Play again.
+//                        nextCardsPicker() and pickOtherCards() help an action choose cards.
 // }
 
 const GAMES = [];
@@ -134,14 +138,16 @@ function startGame({ def, cards, updateStatus }) {
   go({ view: 'game' });
 }
 
-function restartGame(cards) {
+function restartGame(cards, seed = {}) {
+  clearOutcome();
   game.cards = cards;
   game.results = null;
-  game.data = {};
+  game.data = { ...seed };
   render();
 }
 
 function leaveGame() {
+  clearOutcome();
   const origin = game ? game.origin : { view: 'classes', folder: null, cls: null, setFolder: null, set: null };
   go({ ...origin });
 }
@@ -182,7 +188,7 @@ function renderGame() {
 }
 
 function renderGameResults() {
-  const { right, wrong, missedIds, note, title: heading, outcome } = game.results;
+  const { right, wrong, missedIds, note, title: heading, outcome, seed, actions = [] } = game.results;
   const byId = new Map(game.cards.map(c => [c.id, c]));
   const misses = missedIds.map(id => byId.get(id)).filter(Boolean);
   show(
@@ -193,9 +199,10 @@ function renderGameResults() {
       h('div', { className: 'stat' }, h('span', { className: 'num' }, wrong), h('span', {}, 'Missed')),
     ),
     h('div', { className: 'done-actions' },
-      h('button', { onclick: () => restartGame(game.cards) }, icon('repeat'), 'Play again'),
+      actions.map(a => h('button', { className: a.primary ? 'primary' : '', onclick: () => a.run() }, a.icon ? icon(a.icon) : null, a.label)),
+      h('button', { onclick: () => restartGame(game.cards, seed) }, icon('repeat'), 'Play again'),
       misses.length >= (game.def.minCards || 1)
-        ? h('button', { onclick: () => restartGame(misses) }, icon('repeat'), `Play my misses (${misses.length})`)
+        ? h('button', { onclick: () => restartGame(misses, seed) }, icon('repeat'), `Play my misses (${misses.length})`)
         : null,
       h('button', { className: 'secondary', onclick: leaveGame }, 'Close'),
     ),
@@ -206,9 +213,99 @@ function renderGameResults() {
   }
 }
 
+// ---------- Choosing cards for the next round ----------
+
+// A "Cards" choice for a pop-up shown after a round: the same cards, just the misses, or
+// other cards. pick() resolves the chosen cards, or null if picking others was cancelled.
+function nextCardsPicker() {
+  const byId = new Map(game.cards.map(c => [c.id, c]));
+  const misses = ((game.results && game.results.missedIds) || []).map(id => byId.get(id)).filter(Boolean);
+  const opts = [['same', `Same cards (${game.cards.length})`]];
+  if (misses.length >= (game.def.minCards || 1)) opts.push(['misses', `My misses (${misses.length})`]);
+  opts.push(['other', 'Other cards…']);
+  let which = 'same';
+  const buttons = opts.map(([value, label]) => h('button', { type: 'button', className: 'seg', onclick: () => choose(value) }, label));
+  function choose(value) {
+    which = value;
+    buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(opts[i][0] === value)));
+  }
+  choose('same');
+  return {
+    el: h('div', {},
+      h('label', { className: 'field-label' }, 'Cards'),
+      h('div', { className: `segmented${opts.length === 3 ? ' three' : ''}`, role: 'group', 'aria-label': 'Which cards' }, buttons)),
+    pick: async () => (which === 'same' ? game.cards : which === 'misses' ? misses : pickOtherCards()),
+  };
+}
+
+// Pick cards from any class: the whole class, a set folder, or one set.
+// Resolves the cards, or null if cancelled.
+async function pickOtherCards() {
+  const all = await DB.all();
+  const minCards = (game && game.def.minCards) || 1;
+  const classes = [...new Set(all.map(c => c.class))].sort((a, b) => a.localeCompare(b));
+  if (!classes.length) { await notify('There are no cards yet.', 'Other cards'); return null; }
+
+  const listPick = async (title, items) => { // items: [{label, note, value}]
+    let chosen = null;
+    const note = h('p', { className: 'hint play-note' });
+    const buttons = items.map(it => h('button', {
+      type: 'button', className: 'preset',
+      onclick: () => { chosen = it.value; buttons.forEach(b => b.setAttribute('aria-pressed', String(b === btnOf(it)))); note.textContent = ''; },
+    }, h('span', { className: 'preset-name' }, it.label), h('span', { className: 'preset-note' }, it.note || '')));
+    const btnOf = it => buttons[items.indexOf(it)];
+    return openModal({
+      title,
+      className: 'play pick-cards',
+      content: [h('div', { className: 'presets pick-list' }, buttons), note],
+      buttons: [
+        { label: 'Cancel', value: null, secondary: true },
+        { label: 'Next', primary: true, value: () => { if (chosen === null) { note.textContent = 'Pick one first.'; return undefined; } return chosen; } },
+      ],
+    });
+  };
+
+  const cls = await listPick('Other cards: pick a class', classes.map(name => ({
+    label: name, note: plural(all.filter(c => c.class === name).length, 'card', 'cards'), value: name,
+  })));
+  if (cls === null) return null;
+  const inClass = all.filter(c => c.class === cls);
+  const folders = new Set();
+  for (const c of inClass) {
+    const parts = (c.set_folder || '').split(SEP).filter(Boolean);
+    for (let i = 1; i <= parts.length; i++) folders.add(parts.slice(0, i).join(SEP));
+  }
+  const sets = [...new Set(inClass.map(c => c.set))].sort((a, b) => a.localeCompare(b));
+  const items = [{ label: `All of ${cls}`, note: plural(inClass.length, 'card', 'cards'), value: { kind: 'class' } }];
+  for (const f of [...folders].sort((a, b) => a.localeCompare(b))) {
+    const n = inClass.filter(c => isInside(c.set_folder || '', f)).length;
+    items.push({ label: `Folder: ${f.split(SEP).join(' › ')}`, note: plural(n, 'card', 'cards'), value: { kind: 'folder', path: f } });
+  }
+  for (const set of sets) {
+    items.push({ label: set, note: plural(inClass.filter(c => c.set === set).length, 'card', 'cards'), value: { kind: 'set', set } });
+  }
+  const where = await listPick(`Other cards: ${cls}`, items);
+  if (where === null) return null;
+  const cards = where.kind === 'class' ? inClass
+    : where.kind === 'folder' ? inClass.filter(c => isInside(c.set_folder || '', where.path))
+      : inClass.filter(c => c.set === where.set);
+  if (cards.length < minCards) {
+    await notify(`${game.def.label} needs at least ${plural(minCards, 'card', 'cards')}.`, 'Other cards');
+    return null;
+  }
+  return cards;
+}
+
 // ---------- Victory / defeat animations ----------
 
 const OUTCOME_MS = 3200;
+
+// Stop a victory / defeat animation early (e.g. the next round started).
+function clearOutcome() {
+  document.querySelectorAll('.outcome-layer').forEach(l => l.remove());
+  const app = document.getElementById('app');
+  if (app) app.classList.remove('outcome-win', 'outcome-lose');
+}
 
 function playOutcome(outcome) {
   const app = document.getElementById('app');

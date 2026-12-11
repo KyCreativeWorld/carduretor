@@ -5,42 +5,42 @@
 const TD = (() => {
   const COLS = 9, ROWS = 13;
 
-  // The track, as tile corners it turns at (column, row). It enters on the left of row 1
-  // and leaves through the bottom.
-  const WAYPOINTS = [[-1, 1], [7, 1], [7, 4], [1, 4], [1, 7], [7, 7], [7, 10], [1, 10], [1, 13]];
-  const POINTS = WAYPOINTS.map(([c, r]) => [c + 0.5, r + 0.5]);
-  const SEGS = [];
-  let LENGTH = 0;
-  for (let i = 0; i < POINTS.length - 1; i++) {
-    const [x1, y1] = POINTS[i], [x2, y2] = POINTS[i + 1];
-    const len = Math.hypot(x2 - x1, y2 - y1);
-    SEGS.push({ x1, y1, x2, y2, len, start: LENGTH });
-    LENGTH += len;
-  }
-  const PATH = new Set();
-  for (let i = 0; i < WAYPOINTS.length - 1; i++) {
-    let [c, r] = WAYPOINTS[i];
-    const [c2, r2] = WAYPOINTS[i + 1];
-    const dc = Math.sign(c2 - c), dr = Math.sign(r2 - r);
-    for (;;) {
-      if (c >= 0 && c < COLS && r >= 0 && r < ROWS) PATH.add(`${c},${r}`);
-      if (c === c2 && r === r2) break;
-      c += dc; r += dr;
+  // A track, from the tile corners it turns at (column, row). The first point is just
+  // outside the grid (where enemies come in) and so is the last (where they get out).
+  function makeMap(waypoints) {
+    const points = waypoints.map(([c, r]) => [c + 0.5, r + 0.5]);
+    const segs = [];
+    let length = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      const [x1, y1] = points[i], [x2, y2] = points[i + 1];
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      segs.push({ x1, y1, x2, y2, len, start: length });
+      length += len;
     }
-  }
-  const onPath = (c, r) => PATH.has(`${c},${r}`);
-
-  // Where something `dist` tiles along the track is.
-  function posAt(dist) {
-    if (dist <= 0) return [SEGS[0].x1, SEGS[0].y1];
-    for (const s of SEGS) {
-      if (dist <= s.start + s.len) {
-        const t = (dist - s.start) / s.len;
-        return [s.x1 + (s.x2 - s.x1) * t, s.y1 + (s.y2 - s.y1) * t];
+    const path = new Set();
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      let [c, r] = waypoints[i];
+      const [c2, r2] = waypoints[i + 1];
+      const dc = Math.sign(c2 - c), dr = Math.sign(r2 - r);
+      for (;;) {
+        if (c >= 0 && c < COLS && r >= 0 && r < ROWS) path.add(`${c},${r}`);
+        if (c === c2 && r === r2) break;
+        c += dc; r += dr;
       }
     }
-    const last = SEGS[SEGS.length - 1];
-    return [last.x2, last.y2];
+    // Where something `dist` tiles along the track is.
+    function posAt(dist) {
+      if (dist <= 0) return [segs[0].x1, segs[0].y1];
+      for (const sg of segs) {
+        if (dist <= sg.start + sg.len) {
+          const t = (dist - sg.start) / sg.len;
+          return [sg.x1 + (sg.x2 - sg.x1) * t, sg.y1 + (sg.y2 - sg.y1) * t];
+        }
+      }
+      const last = segs[segs.length - 1];
+      return [last.x2, last.y2];
+    }
+    return { waypoints, length, path, onPath: (c, r) => path.has(`${c},${r}`), posAt };
   }
 
   // range in tiles, rate in shots per second.
@@ -51,7 +51,7 @@ const TD = (() => {
     sniper: { name: 'Sniper', cost: 75, range: 4.5, rate: 0.4, dmg: 20, note: 'Huge range, big hits on the toughest enemy.' },
   };
   const TOWER_ORDER = ['basic', 'frost', 'cannon', 'sniper'];
-  const MAX_LEVEL = 3;
+  const MAX_LEVEL = 3; // tower upgrades
 
   // speed in tiles per second; lives = how many lives it costs if it gets through.
   const ENEMIES = {
@@ -61,25 +61,74 @@ const TD = (() => {
     boss: { hp: 260, speed: 0.4, lives: 5, size: 0.42 },
   };
 
-  // Each wave: groups of [type, how many, seconds between them].
-  const WAVES = [
-    [['basic', 6, 1.4]],
-    [['basic', 10, 1.1]],
-    [['basic', 8, 1], ['fast', 5, 0.8]],
-    [['tank', 3, 2.2], ['basic', 8, 0.9]],
-    [['fast', 12, 0.6]],
-    [['tank', 5, 1.8], ['basic', 10, 0.8]],
-    [['basic', 12, 0.7], ['fast', 10, 0.6]],
-    [['tank', 8, 1.4], ['fast', 8, 0.6]],
-    [['basic', 15, 0.6], ['tank', 6, 1.3], ['fast', 10, 0.5]],
-    [['boss', 1, 1], ['tank', 6, 1.4], ['fast', 12, 0.5]],
+  // The levels, each a little harder than the one before. Waves are groups of
+  // [type, how many, seconds between them]; hpGrowth = how much tougher each wave gets.
+  const LEVELS = [
+    {
+      name: 'Winding Road',
+      note: 'A long road that snakes back and forth.',
+      waypoints: [[-1, 1], [7, 1], [7, 4], [1, 4], [1, 7], [7, 7], [7, 10], [1, 10], [1, 13]],
+      hpGrowth: 1.32,
+      speed: 1,
+      waves: [
+        [['basic', 6, 1.4]],
+        [['basic', 10, 1.1]],
+        [['basic', 8, 1], ['fast', 5, 0.8]],
+        [['tank', 3, 2.2], ['basic', 8, 0.9]],
+        [['fast', 12, 0.6]],
+        [['tank', 5, 1.8], ['basic', 10, 0.8]],
+        [['basic', 12, 0.7], ['fast', 10, 0.6]],
+        [['tank', 8, 1.4], ['fast', 8, 0.6]],
+        [['basic', 15, 0.6], ['tank', 6, 1.3], ['fast', 10, 0.5]],
+        [['boss', 1, 1], ['tank', 6, 1.4], ['fast', 12, 0.5]],
+      ],
+    },
+    {
+      name: 'Switchback',
+      note: 'A shorter track, bigger waves and tougher enemies.',
+      waypoints: [[1, -1], [1, 10], [4, 10], [4, 2], [7, 2], [7, 13]],
+      hpGrowth: 1.34,
+      speed: 1.08,
+      waves: [
+        [['basic', 8, 1.2]],
+        [['basic', 10, 0.9], ['fast', 4, 0.8]],
+        [['basic', 10, 0.9], ['fast', 8, 0.7]],
+        [['tank', 4, 2], ['basic', 10, 0.8]],
+        [['fast', 16, 0.5]],
+        [['tank', 6, 1.6], ['basic', 12, 0.7], ['fast', 6, 0.6]],
+        [['basic', 14, 0.6], ['fast', 12, 0.5]],
+        [['tank', 10, 1.3], ['fast', 10, 0.5]],
+        [['basic', 18, 0.5], ['tank', 8, 1.2], ['fast', 12, 0.45]],
+        [['boss', 1, 1], ['tank', 8, 1.3], ['fast', 14, 0.45]],
+      ],
+    },
+    {
+      name: 'Gauntlet',
+      note: 'The shortest track yet, with a boss halfway through and another at the end.',
+      waypoints: [[-1, 6], [3, 6], [3, 1], [7, 1], [7, 11], [4, 11], [4, 13]],
+      hpGrowth: 1.3,
+      speed: 1.1,
+      waves: [
+        [['basic', 10, 1], ['fast', 4, 0.7]],
+        [['basic', 12, 0.8], ['fast', 8, 0.6]],
+        [['tank', 4, 1.8], ['basic', 12, 0.7]],
+        [['fast', 18, 0.45]],
+        [['tank', 7, 1.5], ['basic', 12, 0.6], ['fast', 8, 0.5]],
+        [['boss', 1, 1], ['basic', 14, 0.6]],
+        [['basic', 16, 0.55], ['fast', 14, 0.45]],
+        [['tank', 12, 1.2], ['fast', 12, 0.45]],
+        [['basic', 20, 0.45], ['tank', 10, 1.1], ['fast', 14, 0.4]],
+        [['boss', 1, 1], ['tank', 10, 1.2], ['fast', 16, 0.4]],
+      ],
+    },
   ];
-  const HP_GROWTH = 1.32; // enemies get this much tougher each wave
+  const MAPS = LEVELS.map(l => makeMap(l.waypoints));
 
-  const START_COINS = 30, CARD_COINS = 10, START_LIVES = 20, FIRST_WAIT = 30, BREAK = 12;
+  const CARD_COINS = 10, START_COINS = 30, START_LIVES = 20, FIRST_WAIT = 30, BREAK = 12;
 
-  function newGame() {
+  function newGame(level = 0) {
     return {
+      level, def: LEVELS[level], map: MAPS[level],
       coins: START_COINS, lives: START_LIVES, wave: 0, phase: 'ready', timer: FIRST_WAIT,
       queue: [], enemies: [], towers: [], fx: [], time: 0, nextId: 1, built: 0, kills: 0, leaked: 0,
     };
@@ -99,7 +148,7 @@ const TD = (() => {
 
   const inside = (c, r) => c >= 0 && c < COLS && r >= 0 && r < ROWS;
   const towerAt = (s, c, r) => s.towers.find(t => t.c === c && t.r === r) || null;
-  const canBuild = (s, c, r) => inside(c, r) && !onPath(c, r) && !towerAt(s, c, r);
+  const canBuild = (s, c, r) => inside(c, r) && !s.map.onPath(c, r) && !towerAt(s, c, r);
 
   function build(s, type, c, r) {
     const cost = TOWERS[type].cost;
@@ -110,7 +159,8 @@ const TD = (() => {
     s.built++;
     return t;
   }
-  const upgradeCost = t => (t.level >= MAX_LEVEL ? null : Math.round(TOWERS[t.type].cost * 0.8 * t.level));
+  const to5 = n => Math.round(n / 5) * 5; // every price is a multiple of 5
+  const upgradeCost = t => (t.level >= MAX_LEVEL ? null : to5(TOWERS[t.type].cost * 0.8 * t.level));
   function upgrade(s, t) {
     const cost = upgradeCost(t);
     if (cost === null || s.coins < cost) return false;
@@ -119,29 +169,36 @@ const TD = (() => {
     t.level++;
     return true;
   }
-  const sellValue = t => Math.floor(t.spent * 0.6);
+  const sellValue = t => Math.floor((t.spent * 0.6) / 5) * 5;
   function sell(s, t) {
     s.coins += sellValue(t);
     s.towers = s.towers.filter(x => x !== t);
   }
 
-  const hpFor = (type, wave) => Math.round(ENEMIES[type].hp * Math.pow(HP_GROWTH, wave - 1));
+  const hpFor = (s, type) => Math.round(ENEMIES[type].hp * Math.pow(s.def.hpGrowth, s.wave - 1));
 
   function startWave(s) {
     if (s.phase !== 'ready' && s.phase !== 'break') return;
     s.wave++;
     s.phase = 'wave';
     let at = s.time + 0.5;
-    for (const [type, count, gap] of WAVES[s.wave - 1]) {
+    for (const [type, count, gap] of s.def.waves[s.wave - 1]) {
       for (let i = 0; i < count; i++) { s.queue.push({ type, at }); at += gap; }
       at += 1.5;
     }
   }
 
-  const enemyPos = e => posAt(e.dist);
+  const enemyPos = (s, e) => s.map.posAt(e.dist);
   const left = s => s.queue.length + s.enemies.length; // enemies still to beat this wave
+  const waves = s => s.def.waves.length;
 
   function hit(e, dmg) { e.hp -= dmg; }
+  // A bullet hit: damage it and float the number up from it.
+  function strike(s, e, dmg) {
+    hit(e, dmg);
+    const [x, y] = enemyPos(s, e);
+    s.fx.push({ kind: 'dmg', n: dmg, x: x + (Math.random() - 0.5) * 0.3, y: y - ENEMIES[e.type].size, ttl: 0.65, max: 0.65 });
+  }
 
   // Move the game on by dt seconds.
   function step(s, dt) {
@@ -153,14 +210,14 @@ const TD = (() => {
     }
     while (s.queue.length && s.queue[0].at <= s.time) {
       const { type } = s.queue.shift();
-      const hp = hpFor(type, s.wave);
+      const hp = hpFor(s, type);
       s.enemies.push({ id: s.nextId++, type, hp, maxHp: hp, dist: 0, slowUntil: 0, slowAmt: 0 });
     }
 
     for (const e of s.enemies) {
       const slow = s.time < e.slowUntil ? e.slowAmt : 0;
-      e.dist += ENEMIES[e.type].speed * (1 - slow) * dt;
-      if (e.dist >= LENGTH) {
+      e.dist += ENEMIES[e.type].speed * s.def.speed * (1 - slow) * dt;
+      if (e.dist >= s.map.length) {
         e.gone = true;
         s.lives -= ENEMIES[e.type].lives;
         s.leaked++;
@@ -175,7 +232,7 @@ const TD = (() => {
       const st = stats(t), tx = t.c + 0.5, ty = t.r + 0.5;
       const inRange = s.enemies.filter(e => {
         if (e.hp <= 0) return false;
-        const [x, y] = enemyPos(e);
+        const [x, y] = enemyPos(s, e);
         return (x - tx) ** 2 + (y - ty) ** 2 <= st.range ** 2;
       });
       if (!inRange.length) { t.cd = 0; continue; }
@@ -193,17 +250,17 @@ const TD = (() => {
       const target = t.type === 'sniper'
         ? inRange.reduce((a, b) => (b.hp > a.hp ? b : a))
         : inRange.reduce((a, b) => (b.dist > a.dist ? b : a));
-      const [x, y] = enemyPos(target);
+      const [x, y] = enemyPos(s, target);
       t.angle = Math.atan2(y - ty, x - tx);
       if (t.type === 'cannon') {
         for (const e of s.enemies) {
-          const [ex, ey] = enemyPos(e);
-          if ((ex - x) ** 2 + (ey - y) ** 2 <= st.splash ** 2) hit(e, st.dmg);
+          const [ex, ey] = enemyPos(s, e);
+          if ((ex - x) ** 2 + (ey - y) ** 2 <= st.splash ** 2) strike(s, e, st.dmg);
         }
         s.fx.push({ kind: 'boom', x, y, r: st.splash, ttl: 0.3, max: 0.3 });
         s.fx.push({ kind: 'shot', type: t.type, x1: tx, y1: ty, x2: x, y2: y, ttl: 0.12, max: 0.12 });
       } else {
-        hit(target, st.dmg);
+        strike(s, target, st.dmg);
         s.fx.push({ kind: 'shot', type: t.type, x1: tx, y1: ty, x2: x, y2: y, ttl: t.type === 'sniper' ? 0.25 : 0.1, max: t.type === 'sniper' ? 0.25 : 0.1 });
       }
     }
@@ -215,14 +272,14 @@ const TD = (() => {
     s.fx = s.fx.filter(f => f.ttl > 0);
 
     if (s.phase === 'wave' && !s.queue.length && !s.enemies.length) {
-      if (s.wave >= WAVES.length) s.phase = 'won';
+      if (s.wave >= waves(s)) s.phase = 'won';
       else { s.phase = 'break'; s.timer = BREAK; }
     }
   }
 
   return {
-    COLS, ROWS, LENGTH, PATH, TOWERS, TOWER_ORDER, ENEMIES, WAVES, MAX_LEVEL, CARD_COINS, START_COINS, START_LIVES,
-    onPath, posAt, newGame, stats, canBuild, towerAt, build, upgradeCost, upgrade, sellValue, sell, startWave, step, enemyPos, left, hpFor,
+    COLS, ROWS, TOWERS, TOWER_ORDER, ENEMIES, LEVELS, MAX_LEVEL, CARD_COINS, START_COINS, START_LIVES,
+    newGame, stats, canBuild, towerAt, build, upgradeCost, upgrade, sellValue, sell, startWave, step, enemyPos, left, waves, hpFor,
   };
 })();
 
@@ -243,6 +300,20 @@ function tdAccent() {
   return v || '#FFFAFA';
 }
 const tdTowerColor = (type, accent) => TD_COLORS[type] || accent;
+
+// The class color, brightened so it reads on the dark map (for the damage numbers).
+function tdBright(color) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(color.trim());
+  if (!m) return color;
+  const n = parseInt(m[1], 16);
+  let rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  const lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+  if (lum < 0.62) { // mix toward white until it is light enough
+    const t = Math.min(0.75, (0.62 - lum) / (1 - lum) + 0.1);
+    rgb = rgb.map(v => Math.round(v + (255 - v) * t));
+  }
+  return `rgb(${rgb.join(',')})`;
+}
 
 function tdSetText(el, text) {
   if (el.textContent !== text) el.textContent = text;
@@ -314,15 +385,29 @@ function tdDraw(canvas, d, mini) {
   // ground and track
   for (let r = 0; r < TD.ROWS; r++) {
     for (let c = 0; c < TD.COLS; c++) {
-      ctx.fillStyle = TD.onPath(c, r) ? '#5c5459' : ((r + c) % 2 ? '#3b3639' : '#3f3a3d');
+      ctx.fillStyle = s.map.onPath(c, r) ? '#5c5459' : ((r + c) % 2 ? '#3b3639' : '#3f3a3d');
       ctx.fillRect(c, r, 1, 1);
     }
   }
-  // entrance arrow and the exit
+  // entrance arrow and the exit, wherever this level's track starts and ends
+  const wp = s.map.waypoints;
+  const [ec, er] = wp[0], [nc, nr] = wp[1];
+  const dx = Math.sign(nc - ec), dy = Math.sign(nr - er);
+  const ax = ec + dx + 0.5, ay = er + dy + 0.5; // centre of the first tile on the grid
   ctx.fillStyle = 'rgba(255,250,250,0.35)';
-  ctx.beginPath(); ctx.moveTo(0.15, 1.25); ctx.lineTo(0.55, 1.5); ctx.lineTo(0.15, 1.75); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(ax + dx * 0.2, ay + dy * 0.2);
+  ctx.lineTo(ax - dx * 0.2 - dy * 0.25, ay - dy * 0.2 - dx * 0.25);
+  ctx.lineTo(ax - dx * 0.2 + dy * 0.25, ay - dy * 0.2 + dx * 0.25);
+  ctx.fill();
+  const [xc, xr] = wp[wp.length - 1], [pc, pr] = wp[wp.length - 2];
+  const ox = Math.sign(xc - pc), oy = Math.sign(xr - pr);
+  const lc = xc - ox, lr = xr - oy; // the last tile on the grid
   ctx.fillStyle = 'rgba(255,107,107,0.45)';
-  ctx.fillRect(1, TD.ROWS - 0.18, 1, 0.18);
+  if (oy > 0) ctx.fillRect(lc, lr + 0.82, 1, 0.18);
+  else if (oy < 0) ctx.fillRect(lc, lr, 1, 0.18);
+  else if (ox > 0) ctx.fillRect(lc + 0.82, lr, 0.18, 1);
+  else ctx.fillRect(lc, lr, 0.18, 1);
 
   // selection
   if (!mini && d.sel) {
@@ -363,7 +448,7 @@ function tdDraw(canvas, d, mini) {
 
   // enemies
   for (const e of s.enemies) {
-    const [x, y] = TD.enemyPos(e);
+    const [x, y] = TD.enemyPos(s, e);
     const size = TD.ENEMIES[e.type].size;
     ctx.fillStyle = TD_ENEMY_COLORS[e.type];
     ctx.beginPath(); ctx.arc(x, y, size, 0, Math.PI * 2); ctx.fill();
@@ -393,6 +478,8 @@ function tdDraw(canvas, d, mini) {
         ctx.fillStyle = TD_COLORS.cannon;
         ctx.globalAlpha = a * 0.45;
         ctx.beginPath(); ctx.arc(f.x, f.y, f.r * (1.2 - a * 0.5), 0, Math.PI * 2); ctx.fill();
+      } else if (f.kind === 'dmg') {
+        continue; // drawn below, in screen pixels so the text stays sharp
       } else if (f.kind === 'pulse') {
         ctx.strokeStyle = TD_COLORS.frost;
         ctx.globalAlpha = a * 0.7;
@@ -401,23 +488,112 @@ function tdDraw(canvas, d, mini) {
       }
       ctx.globalAlpha = 1;
     }
+    // damage numbers, in the class color, rising and fading
+    const sx = pw / TD.COLS, sy = ph / TD.ROWS;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.font = `800 ${Math.round(sx * 0.5)}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(2, sx * 0.07);
+    ctx.strokeStyle = 'rgba(20,18,19,0.85)';
+    ctx.fillStyle = d.dmgColor || (d.dmgColor = tdBright(accent));
+    for (const f of s.fx) {
+      if (f.kind !== 'dmg') continue;
+      const a = Math.max(0, f.ttl / f.max);
+      const text = String(Math.max(1, Math.round(f.n)));
+      const px = f.x * sx, py = (f.y - (1 - a) * 0.55) * sy;
+      ctx.globalAlpha = Math.min(1, a * 1.6);
+      ctx.strokeText(text, px, py);
+      ctx.fillText(text, px, py);
+    }
+    ctx.globalAlpha = 1;
   }
 }
 
 // ---- the screen: HUD, map, build panel, and the card sheet ----
 
+// ---- levels ----
+
+const TD_BEST_KEY = 'carduretor.cardDefense'; // { best: { [level]: most lives left when cleared } }
+
+function tdBest() {
+  try { return JSON.parse(localStorage.getItem(TD_BEST_KEY)) || { best: {} }; } catch { return { best: {} }; }
+}
+
+function tdSaveWin(level, lives) {
+  const data = tdBest();
+  if (!data.best) data.best = {};
+  if (!(data.best[level] >= lives)) data.best[level] = lives;
+  try { localStorage.setItem(TD_BEST_KEY, JSON.stringify(data)); } catch { /* storage full or blocked */ }
+}
+
+// Preset buttons for the levels; onPick(level) when one is tapped.
+function tdLevelButtons(selected, onPick) {
+  const best = tdBest().best || {};
+  const buttons = TD.LEVELS.map((lv, i) => h('button', {
+    type: 'button', className: 'preset td-level', onclick: () => pick(i),
+  },
+  h('span', { className: 'preset-name' }, `Level ${i + 1}: ${lv.name}`),
+  h('span', { className: 'preset-note' }, `${lv.note} ${lv.waves.length} waves.`),
+  best[i] !== undefined ? h('span', { className: 'td-cleared' }, icon('check'), `Cleared · best ${plural(best[i], 'life', 'lives')} left`) : null));
+  function pick(i) {
+    buttons.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
+    onPick(i);
+  }
+  pick(selected);
+  return buttons;
+}
+
+// The first screen: choose a level.
+function tdBuildLevels(box, d) {
+  let level = d.pickLevel || 0;
+  d.ui = null;
+  box.append(
+    h('p', { className: 'hint' }, 'Choose a level. Each one is a little harder than the one before.'),
+    h('div', { className: 'presets td-levels' }, tdLevelButtons(level, i => { level = i; d.pickLevel = i; })),
+    h('button', { type: 'button', className: 'primary td-start', onclick: () => { d.level = level; d.api.rerender(); } }, 'Start'),
+  );
+}
+
+// After a level: pick the level (or just go to `level`) and which cards, then play.
+async function tdContinue(level, chooseLevel) {
+  const cards = nextCardsPicker();
+  let picked = level;
+  const lv = TD.LEVELS[level];
+  const choice = await openModal({
+    title: chooseLevel ? 'Choose a level' : `Next: Level ${level + 1}, ${lv.name}`,
+    message: chooseLevel ? null : lv.note,
+    className: 'play td-continue',
+    content: [
+      chooseLevel ? h('div', { className: 'presets td-levels' }, tdLevelButtons(level, i => { picked = i; })) : null,
+      cards.el,
+    ],
+    buttons: [
+      { label: 'Cancel', value: null, secondary: true },
+      { label: 'Play', primary: true, value: () => picked },
+    ],
+  });
+  if (choice === null) return;
+  const chosen = await cards.pick();
+  if (chosen) restartGame(chosen, { level: choice });
+}
+
 function tdRender(box, api) {
   const d = api.data;
+  box.classList.add('defense');
+  d.api = api;
+  if (d.level === undefined) { tdBuildLevels(box, d); return; }
   if (!d.s) {
     Object.assign(d, {
-      s: TD.newGame(), cardsOpen: false, paused: false, sel: null, drag: null,
+      s: TD.newGame(d.level), cardsOpen: false, paused: false, sel: null, drag: null, placing: null, dragging: null,
       deck: [], lastCard: null, card: null, flipped: false, answering: false,
       right: 0, wrong: 0, missed: [], running: false, ending: false,
     });
   }
   d.api = api; // the newest one, for the loop and timers
   d.accent = tdAccent();
-  box.classList.add('defense');
+  d.dmgColor = tdBright(d.accent);
   tdBuild(box, d);
   tdStartLoop(d);
 }
@@ -432,7 +608,7 @@ function tdBuild(box, d) {
   ui.waveBtn = h('button', { type: 'button', className: 'small td-wave', onclick: () => { TD.startWave(s()); tdPaint(d); } });
   ui.pauseBtn = h('button', { type: 'button', className: 'small td-pause', onclick: () => tdSetPaused(d, !d.paused) });
   const hud = h('div', { className: 'td-hud' },
-    h('div', { className: 'td-hud-stats' }, ui.coins, ui.lives),
+    h('div', { className: 'td-hud-stats' }, ui.coins, ui.lives, h('span', { className: 'td-level-tag' }, `Level ${d.level + 1}`)),
     h('div', { className: 'td-hud-buttons' }, ui.waveBtn, ui.pauseBtn));
 
   // map
@@ -441,8 +617,18 @@ function tdBuild(box, d) {
     const rect = ui.map.getBoundingClientRect();
     const c = Math.floor(((e.clientX - rect.left) / rect.width) * TD.COLS);
     const r = Math.floor(((e.clientY - rect.top) / rect.height) * TD.ROWS);
-    tdSelect(d, c, r);
+    if (d.placing) tdPlace(d, c, r);
+    else tdSelect(d, c, r);
   });
+  // with a tower picked from the tray, show where it would go as the mouse moves
+  ui.map.addEventListener('pointermove', e => {
+    if (!d.placing || e.pointerType === 'touch') return;
+    const rect = ui.map.getBoundingClientRect();
+    const c = Math.floor(((e.clientX - rect.left) / rect.width) * TD.COLS);
+    const r = Math.floor(((e.clientY - rect.top) / rect.height) * TD.ROWS);
+    d.drag = { type: d.placing, c, r, ok: TD.canBuild(d.s, c, r) && d.s.coins >= TD.TOWERS[d.placing].cost };
+  });
+  ui.map.addEventListener('pointerleave', () => { if (d.placing) d.drag = null; });
   ui.pausedCover = h('div', { className: 'td-paused' },
     h('p', {}, 'Paused'),
     h('button', { type: 'button', className: 'primary', onclick: () => tdSetPaused(d, false) }, 'Resume'));
@@ -463,6 +649,7 @@ function tdBuild(box, d) {
     return item;
   });
   ui.trayNote = h('p', { className: 'hint td-tray-note', role: 'status' });
+  ui.pickInfo = h('div', { className: 'td-pick-info', hidden: true });
   const tray = h('div', { className: 'td-tray' }, ui.tray);
 
   ui.cardsBtn = h('button', { type: 'button', className: 'primary td-cards-btn', onclick: () => tdSetCards(d, true) },
@@ -499,7 +686,7 @@ function tdBuild(box, d) {
 
   d.ui = ui;
   d.uiKey = {}; // what the panel was last drawn for
-  box.append(hud, mapWrap, ui.panel, h('div', { className: 'td-dock' }, ui.trayNote, tray, ui.cardsBtn), ui.sheet);
+  box.append(hud, mapWrap, ui.panel, h('div', { className: 'td-dock' }, ui.pickInfo, ui.trayNote, tray, ui.cardsBtn), ui.sheet);
   if (!d.card) d.card = csDraw(d);
   tdPaintCard(d);
   tdPaint(d);
@@ -516,7 +703,7 @@ function tdPaint(d) {
   const coins = `${s.coins} coins`, lives = `♥ ${s.lives}`;
   tdSetText(ui.coins, coins); tdSetText(ui.sheetCoins, coins);
   tdSetText(ui.lives, lives); tdSetText(ui.sheetLives, lives);
-  const total = TD.WAVES.length;
+  const total = TD.waves(s);
   let waveText, sheetWave;
   if (s.phase === 'ready' || s.phase === 'break') {
     const next = s.wave + 1, secs = Math.max(0, Math.ceil(s.timer));
@@ -532,25 +719,42 @@ function tdPaint(d) {
   tdSetText(ui.waveBtn, waveText);
   ui.waveBtn.disabled = !(s.phase === 'ready' || s.phase === 'break') || d.paused;
   tdSetText(ui.sheetWave, sheetWave);
-  const lead = s.enemies.reduce((m, e) => Math.max(m, e.dist), 0) / TD.LENGTH;
+  const lead = s.enemies.reduce((m, e) => Math.max(m, e.dist), 0) / s.map.length;
   const danger = lead > 0.75;
   tdSetText(ui.sheetWarn, danger ? 'Enemies are near the end!' : '');
   ui.sheet.classList.toggle('danger', danger);
   tdSetText(ui.pauseBtn, d.paused ? 'Resume' : 'Pause');
   ui.pausedCover.hidden = !d.paused;
   ui.cardsBtn.disabled = d.paused || d.ending;
-  for (const item of ui.tray) item.classList.toggle('poor', s.coins < TD.TOWERS[item.dataset.type].cost);
+  for (const item of ui.tray) {
+    item.classList.toggle('poor', s.coins < TD.TOWERS[item.dataset.type].cost);
+    item.setAttribute('aria-pressed', String(d.placing === item.dataset.type));
+  }
 
   // the build panel only needs redrawing when something it shows changed
   const t = d.sel && TD.towerAt(s, d.sel.c, d.sel.r);
-  const key = JSON.stringify([d.sel, s.coins, t && t.level, t && t.id, d.paused]);
+  const key = JSON.stringify([d.sel, d.placing, s.coins, t && t.level, t && t.id, d.paused]);
   if (d.uiKey.panel !== key) { d.uiKey.panel = key; tdPaintPanel(d); }
 }
 
 function tdPaintPanel(d) {
   const { panel } = d.ui, s = d.s, sel = d.sel;
+  const pick = d.ui.pickInfo;
+  pick.hidden = !d.placing;
+  if (d.placing) {
+    const def = TD.TOWERS[d.placing];
+    pick.replaceChildren(
+      h('div', { className: 'td-panel-head' },
+        h('strong', {}, `${def.name} · ${def.cost} coins`),
+        h('button', { type: 'button', className: 'small secondary', onclick: () => tdPick(d, null) }, 'Cancel')),
+      h('p', { className: 'hint' }, `${def.note} ${tdStatsText(d.placing)}`),
+      h('p', { className: 'td-place-hint' }, s.coins >= def.cost
+        ? 'Tap a square beside the track to place it.'
+        : `You need ${def.cost - s.coins} more coins. Answer cards to earn them.`),
+    );
+  } else pick.replaceChildren();
   if (!sel) {
-    panel.replaceChildren(h('p', { className: 'hint' }, 'Tap an empty square beside the track to build a tower. Tap a tower to upgrade or sell it.'));
+    panel.replaceChildren(h('p', { className: 'hint' }, 'Tap a tower below to see what it does, or drag it onto the map. Tap a tower on the map to upgrade or sell it.'));
     return;
   }
   const where = `${'ABCDEFGHI'[sel.c]}${sel.r + 1}`;
@@ -589,64 +793,111 @@ function tdPaintPanel(d) {
   );
 }
 
-// Drag a tower from the tray onto the map. Touch drags show the tower above your finger.
+// A tower's numbers at level 1, for the panel.
+function tdStatsText(type) {
+  const b = TD.TOWERS[type];
+  const parts = [`Damage ${b.dmg}`, `range ${b.range}`, `${b.rate} ${b.rate === 1 ? 'shot' : 'shots'} a second`];
+  if (b.slow) parts.push(`slows ${Math.round(b.slow * 100)}% for ${b.slowTime}s`);
+  if (b.splash) parts.push('hits everything near its target');
+  if (type === 'sniper') parts.push('aims at the toughest enemy');
+  return `${parts.join(', ')}.`;
+}
+
+// Pick a tower from the tray (null = put it back). Then tapping the map places it.
+function tdPick(d, type) {
+  d.placing = d.placing === type ? null : type;
+  d.drag = null;
+  if (d.placing) d.sel = null;
+  if (d.ui) d.ui.trayNote.textContent = '';
+  tdPaint(d);
+}
+
+// Build the picked tower at (c, r), or say why not.
+function tdPlace(d, c, r) {
+  const type = d.placing, def = TD.TOWERS[type];
+  const note = text => { d.ui.trayNote.textContent = text; };
+  if (!(c >= 0 && c < TD.COLS && r >= 0 && r < TD.ROWS)) return;
+  if (d.s.map.onPath(c, r)) note("Towers can't go on the track.");
+  else if (TD.towerAt(d.s, c, r)) note('That square is taken.');
+  else if (d.s.coins < def.cost) note(`Not enough coins for a ${def.name} (${def.cost}).`);
+  else if (TD.build(d.s, type, c, r)) {
+    note('');
+    d.placing = null;
+    d.drag = null;
+    d.sel = { c, r };
+  }
+  tdPaint(d);
+}
+
+// Drag a tower from the tray onto the map, or tap it to see its stats and pick it.
+// The move and release are watched on the whole page: some browsers (Safari) send the
+// release to whatever is under the finger instead of the tray button.
 function tdTrayDrag(d, item, type) {
-  let drag = null;
-  const note = text => { if (d.ui) d.ui.trayNote.textContent = text; };
   item.addEventListener('pointerdown', e => {
     if (d.paused || d.ending || e.button > 0) return;
     e.preventDefault();
-    note('');
-    item.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false, lift: e.pointerType === 'touch' ? 56 : 0, ghost: null };
+    tdDragEnd(d); // a drag left over from before, just in case
+    d.ui.trayNote.textContent = '';
+    const drag = { id: e.pointerId, type, x0: e.clientX, y0: e.clientY, moved: false, lift: e.pointerType === 'touch' ? 56 : 0, ghost: null };
+    drag.move = ev => tdDragMove(d, drag, ev);
+    drag.up = ev => { if (ev.pointerId === drag.id) tdDragEnd(d, ev.type === 'pointerup'); };
+    window.addEventListener('pointermove', drag.move);
+    window.addEventListener('pointerup', drag.up);
+    window.addEventListener('pointercancel', drag.up);
+    d.dragging = drag;
   });
-  item.addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.id) return;
-    if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
-    if (!drag.moved) {
-      drag.moved = true;
-      if (d.s.coins < TD.TOWERS[type].cost) note(`A ${TD.TOWERS[type].name} costs ${TD.TOWERS[type].cost} coins. Answer cards to earn more.`);
-      drag.ghost = h('div', { className: 'td-ghost' }, tdTowerIcon(type, d.accent, 44));
-      document.body.append(drag.ghost);
-    }
-    const x = e.clientX, y = e.clientY - drag.lift;
-    drag.ghost.style.transform = `translate(${x - 22}px, ${y - 22}px)`;
-    const map = d.ui.map.getBoundingClientRect();
-    const inside = x >= map.left && x < map.right && y >= map.top && y < map.bottom;
-    const c = inside ? Math.floor(((x - map.left) / map.width) * TD.COLS) : null;
-    const r = inside ? Math.floor(((y - map.top) / map.height) * TD.ROWS) : null;
-    d.drag = { type, c, r, ok: inside && TD.canBuild(d.s, c, r) && d.s.coins >= TD.TOWERS[type].cost };
+  item.addEventListener('click', e => { // taps are handled on release; this is Enter / Space on a focused button
+    e.preventDefault();
+    if (e.detail === 0 && !d.paused && !d.ending) tdPick(d, type);
   });
-  const end = (e, cancelled) => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const wasDrag = drag.moved;
-    if (drag.ghost) drag.ghost.remove();
-    drag = null;
-    const target = d.drag;
-    d.drag = null;
-    if (cancelled) return;
-    if (!wasDrag) { // a tap
-      if (d.sel && TD.canBuild(d.s, d.sel.c, d.sel.r)) {
-        if (TD.build(d.s, type, d.sel.c, d.sel.r)) note('');
-        else note(`A ${TD.TOWERS[type].name} costs ${TD.TOWERS[type].cost} coins.`);
-      } else note(`Drag the ${TD.TOWERS[type].name} onto a square beside the track.`);
-      tdPaint(d);
-      return;
-    }
-    if (target && target.c !== null) {
-      if (target.ok && TD.build(d.s, type, target.c, target.r)) { d.sel = { c: target.c, r: target.r }; note(''); }
-      else if (d.s.coins < TD.TOWERS[type].cost) note(`Not enough coins for a ${TD.TOWERS[type].name} (${TD.TOWERS[type].cost}).`);
-      else note(TD.onPath(target.c, target.r) ? "Towers can't go on the track." : 'That square is taken.');
-    }
-    tdPaint(d);
-  };
-  item.addEventListener('pointerup', e => end(e, false));
-  item.addEventListener('pointercancel', e => end(e, true));
+}
+
+function tdDragMove(d, drag, e) {
+  if (e.pointerId !== drag.id) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+  e.preventDefault();
+  const def = TD.TOWERS[drag.type];
+  if (!drag.moved) {
+    drag.moved = true;
+    d.placing = null;
+    if (d.s.coins < def.cost) d.ui.trayNote.textContent = `A ${def.name} costs ${def.cost} coins. Answer cards to earn more.`;
+    drag.ghost = h('div', { className: 'td-ghost' }, tdTowerIcon(drag.type, d.accent, 44));
+    document.body.append(drag.ghost);
+  }
+  const x = e.clientX, y = e.clientY - drag.lift;
+  drag.ghost.style.transform = `translate(${x - 22}px, ${y - 22}px)`;
+  const map = d.ui.map.getBoundingClientRect();
+  const inside = x >= map.left && x < map.right && y >= map.top && y < map.bottom;
+  const c = inside ? Math.floor(((x - map.left) / map.width) * TD.COLS) : null;
+  const r = inside ? Math.floor(((y - map.top) / map.height) * TD.ROWS) : null;
+  d.drag = { type: drag.type, c, r, ok: inside && TD.canBuild(d.s, c, r) && d.s.coins >= def.cost };
+}
+
+// Finish (drop = true) or abandon the drag in progress. The dragged icon always goes away.
+function tdDragEnd(d, drop) {
+  const drag = d.dragging;
+  document.querySelectorAll('.td-ghost').forEach(g => g.remove());
+  if (!drag) return;
+  d.dragging = null;
+  window.removeEventListener('pointermove', drag.move);
+  window.removeEventListener('pointerup', drag.up);
+  window.removeEventListener('pointercancel', drag.up);
+  const target = d.drag;
+  d.drag = null;
+  if (!drop || !d.ui) { if (d.ui) tdPaint(d); return; }
+  if (!drag.moved) { tdPick(d, drag.type); return; } // a tap: show its stats, then tap the map
+  if (target && target.c !== null) {
+    d.placing = drag.type;
+    tdPlace(d, target.c, target.r);
+    d.placing = null;
+  }
+  tdPaint(d);
 }
 
 function tdSelect(d, c, r) {
+  d.placing = null;
   if (c === null || c === undefined || !(c >= 0 && c < TD.COLS && r >= 0 && r < TD.ROWS)) d.sel = null;
-  else if (TD.onPath(c, r)) d.sel = null;
+  else if (d.s.map.onPath(c, r)) d.sel = null;
   else if (d.sel && d.sel.c === c && d.sel.r === r) d.sel = null;
   else d.sel = { c, r };
   tdPaint(d);
@@ -655,6 +906,7 @@ function tdSelect(d, c, r) {
 function tdSetPaused(d, paused) {
   if (d.ending) return;
   d.paused = paused;
+  if (paused) { tdDragEnd(d); d.placing = null; d.drag = null; }
   tdPaint(d);
 }
 
@@ -716,7 +968,7 @@ function tdStartLoop(d) {
   d.running = true;
   let last = null;
   const frame = ts => {
-    if (!tdAlive(d)) { d.running = false; return; } // left the screen: the game waits
+    if (!tdAlive(d)) { d.running = false; tdDragEnd(d); return; } // left the screen: the game waits
     const dt = last === null ? 0 : Math.min(0.1, (ts - last) / 1000);
     last = ts;
     if (!d.paused && !d.ending) {
@@ -732,20 +984,29 @@ function tdStartLoop(d) {
 
 function tdEnd(d) {
   d.ending = true;
+  tdDragEnd(d);
+  d.placing = null;
   d.cardsOpen = false;
   tdPaint(d);
   const s = d.s, won = s.phase === 'won';
+  if (won) tdSaveWin(s.level, s.lives);
+  const next = won && s.level + 1 < TD.LEVELS.length ? s.level + 1 : null;
   setTimeout(() => {
     if (!game || game.data !== d || game.results) return;
     d.api.finish({
-      title: won ? 'You held the line!' : 'Overrun!',
+      seed: { level: s.level },
+      actions: [
+        next !== null ? { label: `Next level: ${TD.LEVELS[next].name}`, primary: true, run: () => tdContinue(next, false) } : null,
+        { label: 'Choose a level', run: () => tdContinue(s.level, true) },
+      ].filter(Boolean),
+      title: won ? (next === null && s.level === TD.LEVELS.length - 1 ? 'Every level cleared!' : `Level ${s.level + 1} cleared!`) : 'Overrun!',
       outcome: won ? 'win' : 'lose',
       right: d.right,
       wrong: d.wrong,
       missedIds: d.missed.slice(),
       note: (won
-        ? `All ${TD.WAVES.length} waves defended with ${s.lives} ${s.lives === 1 ? 'life' : 'lives'} left.`
-        : `The enemies broke through on wave ${s.wave} of ${TD.WAVES.length}.`)
+        ? `All ${TD.waves(s)} waves defended with ${s.lives} ${s.lives === 1 ? 'life' : 'lives'} left.`
+        : `The enemies broke through on wave ${s.wave} of ${TD.waves(s)} on level ${s.level + 1}, ${s.def.name}.`)
         + ` ${s.built} ${s.built === 1 ? 'tower' : 'towers'} built.`,
     });
   }, 1500);
@@ -768,7 +1029,7 @@ document.addEventListener('keydown', e => {
     else if (key === 'escape') { e.preventDefault(); tdSetCards(d, false); }
   } else if (!d.paused) {
     if (key === ' ') { e.preventDefault(); if (!e.repeat) tdSetCards(d, true); }
-    else if (key === 'escape') { e.preventDefault(); tdSelect(d, null); }
+    else if (key === 'escape') { e.preventDefault(); if (d.placing) tdPick(d, null); else tdSelect(d, null); }
   }
 });
 
