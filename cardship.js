@@ -661,6 +661,7 @@ function csEnd(d, winner) {
     if (d.mode === 'bot') {
       d.api.finish({
         title: winner === 0 ? 'You win!' : 'You lost',
+        outcome: winner === 0 ? 'win' : 'lose',
         right: a.right,
         wrong: a.wrong,
         missedIds: a.missed.slice(),
@@ -669,6 +670,7 @@ function csEnd(d, winner) {
     } else {
       d.api.finish({
         title: `${csName(d, winner)} wins!`,
+        outcome: 'win', // someone at the device won
         right: a.right + b.right,
         wrong: a.wrong + b.wrong,
         missedIds: [...new Set([...a.missed, ...b.missed])],

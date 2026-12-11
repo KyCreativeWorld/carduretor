@@ -1690,12 +1690,79 @@ button.td-tower:disabled {
   color: var(--muted);
 }
 
-.defense > button.td-cards-btn {
+/* Tower tray and the cards button, pinned to the bottom of the screen. */
+.td-dock {
   position: sticky;
-  bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  bottom: 0;
   z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0 -0.25rem;
+  padding: 0.5rem 0.25rem calc(0.75rem + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, transparent, var(--bg) 0.6rem);
+}
+
+.td-tray {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--gap);
+}
+
+button.td-tray-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.35em 0.2em 0.3em;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+button.td-tray-item.poor > * {
+  opacity: 0.45;
+}
+
+.td-tray-name {
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.td-tray-cost {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #ffd166;
+}
+
+.td-tray-cost::after {
+  content: " coins";
+  font-weight: 400;
+}
+
+.td-tray-note {
+  margin: 0;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.td-tray-note:empty {
+  display: none;
+}
+
+.td-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 70;
+  pointer-events: none;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.5));
+}
+
+.td-dock button.td-cards-btn {
   width: 100%;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 
 /* The card sheet covers most of the screen; the X shows the map. */
@@ -1816,4 +1883,117 @@ button.td-close {
 
 @media (prefers-reduced-motion: reduce) {
   .td-gain { animation-duration: 0.01s; }
+}
+
+/* ---------- Victory / defeat animations (results screen) ---------- */
+
+.outcome-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.confetti {
+  position: absolute;
+  left: var(--x);
+  bottom: -20px;
+  border-radius: 2px;
+  opacity: 0;
+  animation: confetti var(--dur) cubic-bezier(0.2, 0.7, 0.4, 1) var(--delay) forwards;
+}
+
+@keyframes confetti {
+  0% { opacity: 1; transform: translate(0, 0) rotate(0); }
+  45% { opacity: 1; transform: translate(calc(var(--dx) * 0.6), calc(var(--up) * -1)) rotate(calc(var(--spin) * 0.5)); }
+  100% { opacity: 0; transform: translate(var(--dx), calc(var(--up) * -1 + 70vh)) rotate(var(--spin)); }
+}
+
+.defeat-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 35%, rgba(255, 60, 60, 0.45) 100%);
+  opacity: 0;
+  animation: defeat-vignette 2.8s ease-out forwards;
+}
+
+@keyframes defeat-vignette {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.ash {
+  position: absolute;
+  top: -12px;
+  left: var(--x);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 250, 250, 0.35);
+  opacity: 0;
+  animation: ash var(--dur) linear var(--delay) forwards;
+}
+
+@keyframes ash {
+  0% { opacity: 0; transform: translate(0, 0); }
+  15% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx), 70vh); }
+}
+
+/* the heading and stats on the results screen */
+#app.outcome-win > h2 {
+  transform-origin: left center;
+  animation: win-title 0.9s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+#app.outcome-win .stats {
+  animation: rise-in 0.6s ease-out 0.35s both;
+}
+
+@keyframes win-title {
+  0% { opacity: 0; transform: scale(0.4); text-shadow: none; }
+  60% { opacity: 1; transform: scale(1.15); text-shadow: 0 0 24px #ffd166; }
+  100% { transform: scale(1); text-shadow: 0 0 0 transparent; }
+}
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+
+#app.outcome-lose {
+  animation: defeat-shake 0.55s ease-in-out;
+}
+
+#app.outcome-lose > h2 {
+  animation: lose-title 1.2s ease-out both;
+}
+
+#app.outcome-lose .stats {
+  animation: rise-in 0.6s ease-out 0.6s both;
+}
+
+@keyframes defeat-shake {
+  0%, 100% { transform: none; }
+  15% { transform: translateX(-10px); }
+  30% { transform: translateX(9px); }
+  45% { transform: translateX(-7px); }
+  60% { transform: translateX(5px); }
+  75% { transform: translateX(-3px); }
+}
+
+@keyframes lose-title {
+  0% { opacity: 0; transform: translateY(-30px); color: var(--bad); }
+  40% { opacity: 1; transform: translateY(4px); color: var(--bad); }
+  55% { transform: translateY(0); }
+  100% { color: inherit; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #app.outcome-win > h2, #app.outcome-lose > h2, #app.outcome-lose,
+  #app.outcome-win .stats, #app.outcome-lose .stats {
+    animation: none;
+  }
 }

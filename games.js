@@ -17,8 +17,9 @@
 //   rerender(),          draw the game again after its state changed
 //   mark(id, status),    record an answer on the real card: 1 = Right, 0 = Wrong.
 //                        Does nothing if the player turned "Update my statuses" off.
-//   finish({right, wrong, missedIds, note, title}),  end the round and show the results
-//                        (title, e.g. 'You win!', is optional; the default is 'Done')
+//   finish({right, wrong, missedIds, note, title, outcome}),  end the round and show the results
+//                        (title, e.g. 'You win!', is optional; the default is 'Done';
+//                        outcome 'win' or 'lose' plays a victory or defeat animation)
 // }
 
 const GAMES = [];
@@ -181,7 +182,7 @@ function renderGame() {
 }
 
 function renderGameResults() {
-  const { right, wrong, missedIds, note, title: heading } = game.results;
+  const { right, wrong, missedIds, note, title: heading, outcome } = game.results;
   const byId = new Map(game.cards.map(c => [c.id, c]));
   const misses = missedIds.map(id => byId.get(id)).filter(Boolean);
   show(
@@ -199,4 +200,53 @@ function renderGameResults() {
       h('button', { className: 'secondary', onclick: leaveGame }, 'Close'),
     ),
   );
+  if (outcome && !game.results.celebrated) { // once, not again on Back / Forward
+    game.results.celebrated = true;
+    playOutcome(outcome);
+  }
+}
+
+// ---------- Victory / defeat animations ----------
+
+const OUTCOME_MS = 3200;
+
+function playOutcome(outcome) {
+  const app = document.getElementById('app');
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  app.classList.remove('outcome-win', 'outcome-lose');
+  void app.offsetWidth; // restart the animations
+  app.classList.add(outcome === 'win' ? 'outcome-win' : 'outcome-lose');
+  setTimeout(() => app.classList.remove('outcome-win', 'outcome-lose'), OUTCOME_MS);
+  if (reduced) return;
+
+  const layer = h('div', { className: `outcome-layer ${outcome}`, 'aria-hidden': 'true' });
+  if (outcome === 'win') {
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#FFFAFA';
+    const colors = [accent, '#ffd166', '#6fd99a', '#8fd3ff', '#ff8fb1', '#FFFAFA'];
+    for (let i = 0; i < 90; i++) {
+      const bit = h('i', { className: 'confetti' });
+      const fromLeft = i % 2 === 0;
+      bit.style.cssText = [
+        `--x:${fromLeft ? 4 + Math.random() * 18 : 78 + Math.random() * 18}vw`,
+        `--dx:${(fromLeft ? 1 : -1) * (10 + Math.random() * 40)}vw`,
+        `--up:${30 + Math.random() * 45}vh`,
+        `--spin:${(Math.random() < 0.5 ? -1 : 1) * (360 + Math.random() * 720)}deg`,
+        `--delay:${Math.random() * 0.35}s`,
+        `--dur:${1.9 + Math.random() * 1.1}s`,
+        `background:${colors[i % colors.length]}`,
+        `width:${6 + Math.random() * 6}px`,
+        `height:${8 + Math.random() * 8}px`,
+      ].join(';');
+      layer.append(bit);
+    }
+  } else {
+    layer.append(h('div', { className: 'defeat-vignette' }));
+    for (let i = 0; i < 26; i++) {
+      const ash = h('i', { className: 'ash' });
+      ash.style.cssText = `--x:${Math.random() * 100}vw;--delay:${Math.random() * 1.2}s;--dur:${2 + Math.random() * 1.2}s;--dx:${(Math.random() - 0.5) * 12}vw`;
+      layer.append(ash);
+    }
+  }
+  document.body.append(layer);
+  setTimeout(() => layer.remove(), OUTCOME_MS + 400);
 }

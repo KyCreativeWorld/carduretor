@@ -250,6 +250,56 @@ function tdSetText(el, text) {
 
 // ---- drawing the map ----
 
+// One tower in the tile at (c, r), in tile units. level 0 = no level pips.
+function tdDrawTower(ctx, type, c, r, angle, level, accent) {
+  const x = c + 0.5, y = r + 0.5, color = tdTowerColor(type, accent);
+  ctx.fillStyle = '#2a2628';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(c + 0.1, r + 0.1, 0.8, 0.8, 0.18); else ctx.rect(c + 0.1, r + 0.1, 0.8, 0.8);
+  ctx.fill();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  if (type === 'frost') {
+    ctx.lineWidth = 0.08;
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.moveTo(x - Math.cos(a) * 0.28, y - Math.sin(a) * 0.28);
+      ctx.lineTo(x + Math.cos(a) * 0.28, y + Math.sin(a) * 0.28);
+      ctx.stroke();
+    }
+  } else {
+    const barrel = type === 'sniper' ? 0.42 : type === 'cannon' ? 0.3 : 0.34;
+    ctx.lineWidth = type === 'cannon' ? 0.2 : type === 'sniper' ? 0.07 : 0.11;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(angle) * barrel, y + Math.sin(angle) * barrel);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, type === 'cannon' ? 0.24 : 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (level) {
+    ctx.fillStyle = 'rgba(255,250,250,0.85)';
+    for (let i = 0; i < level; i++) {
+      ctx.beginPath(); ctx.arc(x + (i - (level - 1) / 2) * 0.16, r + 0.8, 0.05, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+// A tower icon on its own small canvas (the tray and the dragged copy).
+function tdTowerIcon(type, accent, px) {
+  const cv = h('canvas', { className: 'td-icon', 'aria-hidden': 'true' });
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = cv.height = Math.round(px * dpr);
+  cv.style.width = cv.style.height = `${px}px`;
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(cv.width, 0, 0, cv.height, 0, 0);
+  tdDrawTower(ctx, type, 0, 0, -Math.PI / 4, 0, accent);
+  return cv;
+}
+
 function tdDraw(canvas, d, mini) {
   const w = canvas.clientWidth, hgt = canvas.clientHeight;
   if (!w || !hgt) return;
@@ -292,40 +342,23 @@ function tdDraw(canvas, d, mini) {
   }
 
   // towers
-  for (const t of s.towers) {
-    const x = t.c + 0.5, y = t.r + 0.5, color = tdTowerColor(t.type, accent);
-    ctx.fillStyle = '#2a2628';
-    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(t.c + 0.1, t.r + 0.1, 0.8, 0.8, 0.18) : ctx.rect(t.c + 0.1, t.r + 0.1, 0.8, 0.8); ctx.fill();
-    ctx.fillStyle = color;
-    ctx.strokeStyle = color;
-    if (t.type === 'frost') {
-      ctx.lineWidth = 0.08;
-      ctx.lineCap = 'round';
-      for (let i = 0; i < 3; i++) {
-        const a = (i * Math.PI) / 3;
-        ctx.beginPath();
-        ctx.moveTo(x - Math.cos(a) * 0.28, y - Math.sin(a) * 0.28);
-        ctx.lineTo(x + Math.cos(a) * 0.28, y + Math.sin(a) * 0.28);
-        ctx.stroke();
-      }
-    } else {
-      const barrel = t.type === 'sniper' ? 0.42 : t.type === 'cannon' ? 0.3 : 0.34;
-      ctx.lineWidth = t.type === 'cannon' ? 0.2 : t.type === 'sniper' ? 0.07 : 0.11;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + Math.cos(t.angle) * barrel, y + Math.sin(t.angle) * barrel);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(x, y, t.type === 'cannon' ? 0.24 : 0.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (!mini) { // level pips
-      ctx.fillStyle = 'rgba(255,250,250,0.85)';
-      for (let i = 0; i < t.level; i++) {
-        ctx.beginPath(); ctx.arc(t.c + 0.5 + (i - (t.level - 1) / 2) * 0.16, t.r + 0.8, 0.05, 0, Math.PI * 2); ctx.fill();
-      }
-    }
+  for (const t of s.towers) tdDrawTower(ctx, t.type, t.c, t.r, t.angle, mini ? 0 : t.level, accent);
+
+  // a tower being dragged from the tray: where it would go, and its reach
+  if (!mini && d.drag && d.drag.c !== null) {
+    const { type, c, r, ok } = d.drag;
+    ctx.fillStyle = ok ? 'rgba(111,217,154,0.28)' : 'rgba(255,107,107,0.35)';
+    ctx.fillRect(c, r, 1, 1);
+    ctx.beginPath();
+    ctx.arc(c + 0.5, r + 0.5, TD.TOWERS[type].range, 0, Math.PI * 2);
+    ctx.fillStyle = ok ? 'rgba(255,250,250,0.08)' : 'rgba(255,107,107,0.08)';
+    ctx.fill();
+    ctx.lineWidth = 0.03;
+    ctx.strokeStyle = ok ? 'rgba(255,250,250,0.8)' : 'rgba(255,107,107,0.8)';
+    ctx.stroke();
+    ctx.globalAlpha = 0.75;
+    tdDrawTower(ctx, type, c, r, -Math.PI / 2, 0, accent);
+    ctx.globalAlpha = 1;
   }
 
   // enemies
@@ -377,7 +410,7 @@ function tdRender(box, api) {
   const d = api.data;
   if (!d.s) {
     Object.assign(d, {
-      s: TD.newGame(), cardsOpen: true, paused: false, sel: null,
+      s: TD.newGame(), cardsOpen: false, paused: false, sel: null, drag: null,
       deck: [], lastCard: null, card: null, flipped: false, answering: false,
       right: 0, wrong: 0, missed: [], running: false, ending: false,
     });
@@ -418,6 +451,20 @@ function tdBuild(box, d) {
   // what you tapped
   ui.panel = h('div', { className: 'td-panel' });
 
+  // the tower tray: drag a tower onto the map (or tap one to build on the selected square)
+  ui.tray = TD.TOWER_ORDER.map(type => {
+    const def = TD.TOWERS[type];
+    const item = h('button', { type: 'button', className: 'td-tray-item', 'aria-label': `${def.name}, ${def.cost} coins. Drag onto the map.` },
+      tdTowerIcon(type, d.accent, 34),
+      h('span', { className: 'td-tray-name' }, def.name),
+      h('span', { className: 'td-tray-cost' }, def.cost));
+    item.dataset.type = type;
+    tdTrayDrag(d, item, type);
+    return item;
+  });
+  ui.trayNote = h('p', { className: 'hint td-tray-note', role: 'status' });
+  const tray = h('div', { className: 'td-tray' }, ui.tray);
+
   ui.cardsBtn = h('button', { type: 'button', className: 'primary td-cards-btn', onclick: () => tdSetCards(d, true) },
     `Answer cards (+${TD.CARD_COINS} coins each)`, h('kbd', {}, 'Space'));
 
@@ -452,7 +499,7 @@ function tdBuild(box, d) {
 
   d.ui = ui;
   d.uiKey = {}; // what the panel was last drawn for
-  box.append(hud, mapWrap, ui.panel, ui.cardsBtn, ui.sheet);
+  box.append(hud, mapWrap, ui.panel, h('div', { className: 'td-dock' }, ui.trayNote, tray, ui.cardsBtn), ui.sheet);
   if (!d.card) d.card = csDraw(d);
   tdPaintCard(d);
   tdPaint(d);
@@ -492,6 +539,7 @@ function tdPaint(d) {
   tdSetText(ui.pauseBtn, d.paused ? 'Resume' : 'Pause');
   ui.pausedCover.hidden = !d.paused;
   ui.cardsBtn.disabled = d.paused || d.ending;
+  for (const item of ui.tray) item.classList.toggle('poor', s.coins < TD.TOWERS[item.dataset.type].cost);
 
   // the build panel only needs redrawing when something it shows changed
   const t = d.sel && TD.towerAt(s, d.sel.c, d.sel.r);
@@ -539,6 +587,61 @@ function tdPaintPanel(d) {
     })),
     s.coins < TD.TOWERS.basic.cost ? h('p', { className: 'hint' }, 'Not enough coins yet. Answer cards to earn more.') : '',
   );
+}
+
+// Drag a tower from the tray onto the map. Touch drags show the tower above your finger.
+function tdTrayDrag(d, item, type) {
+  let drag = null;
+  const note = text => { if (d.ui) d.ui.trayNote.textContent = text; };
+  item.addEventListener('pointerdown', e => {
+    if (d.paused || d.ending || e.button > 0) return;
+    e.preventDefault();
+    note('');
+    item.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false, lift: e.pointerType === 'touch' ? 56 : 0, ghost: null };
+  });
+  item.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      if (d.s.coins < TD.TOWERS[type].cost) note(`A ${TD.TOWERS[type].name} costs ${TD.TOWERS[type].cost} coins. Answer cards to earn more.`);
+      drag.ghost = h('div', { className: 'td-ghost' }, tdTowerIcon(type, d.accent, 44));
+      document.body.append(drag.ghost);
+    }
+    const x = e.clientX, y = e.clientY - drag.lift;
+    drag.ghost.style.transform = `translate(${x - 22}px, ${y - 22}px)`;
+    const map = d.ui.map.getBoundingClientRect();
+    const inside = x >= map.left && x < map.right && y >= map.top && y < map.bottom;
+    const c = inside ? Math.floor(((x - map.left) / map.width) * TD.COLS) : null;
+    const r = inside ? Math.floor(((y - map.top) / map.height) * TD.ROWS) : null;
+    d.drag = { type, c, r, ok: inside && TD.canBuild(d.s, c, r) && d.s.coins >= TD.TOWERS[type].cost };
+  });
+  const end = (e, cancelled) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const wasDrag = drag.moved;
+    if (drag.ghost) drag.ghost.remove();
+    drag = null;
+    const target = d.drag;
+    d.drag = null;
+    if (cancelled) return;
+    if (!wasDrag) { // a tap
+      if (d.sel && TD.canBuild(d.s, d.sel.c, d.sel.r)) {
+        if (TD.build(d.s, type, d.sel.c, d.sel.r)) note('');
+        else note(`A ${TD.TOWERS[type].name} costs ${TD.TOWERS[type].cost} coins.`);
+      } else note(`Drag the ${TD.TOWERS[type].name} onto a square beside the track.`);
+      tdPaint(d);
+      return;
+    }
+    if (target && target.c !== null) {
+      if (target.ok && TD.build(d.s, type, target.c, target.r)) { d.sel = { c: target.c, r: target.r }; note(''); }
+      else if (d.s.coins < TD.TOWERS[type].cost) note(`Not enough coins for a ${TD.TOWERS[type].name} (${TD.TOWERS[type].cost}).`);
+      else note(TD.onPath(target.c, target.r) ? "Towers can't go on the track." : 'That square is taken.');
+    }
+    tdPaint(d);
+  };
+  item.addEventListener('pointerup', e => end(e, false));
+  item.addEventListener('pointercancel', e => end(e, true));
 }
 
 function tdSelect(d, c, r) {
@@ -636,6 +739,7 @@ function tdEnd(d) {
     if (!game || game.data !== d || game.results) return;
     d.api.finish({
       title: won ? 'You held the line!' : 'Overrun!',
+      outcome: won ? 'win' : 'lose',
       right: d.right,
       wrong: d.wrong,
       missedIds: d.missed.slice(),
