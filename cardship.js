@@ -32,7 +32,21 @@ const Cardship = (() => {
   function newBoard() {
     const grid = [], shots = [];
     for (let r = 0; r < SIZE; r++) { grid.push(Array(SIZE).fill(null)); shots.push(Array(SIZE).fill(0)); }
-    return { grid, shots, ships: [] };
+    return { grid, shots, ships: [], cleared: [] };
+  }
+
+  // After a ship goes down, the squares around it (even diagonally) can't hold a ship.
+  // They are only marked for the attacker; they don't count as shots.
+  function clearAround(board, ship) {
+    if (!board.cleared) board.cleared = [];
+    for (const [r, c] of ship.cells) {
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const rr = r + dr, cc = c + dc;
+          if (inBounds(rr, cc) && !board.shots[rr][cc] && !board.grid[rr][cc] && !board.cleared.some(([a, b]) => a === rr && b === cc)) board.cleared.push([rr, cc]);
+        }
+      }
+    }
   }
 
   // The squares a ship of `len` would cover starting at (r, c) going right (horiz) or down,
@@ -160,7 +174,7 @@ const Cardship = (() => {
     return pick(candidates, rng);
   }
 
-  return { SIZE, FLEET, RANGE, LETTERS, label, inBounds, newBoard, fits, addShip, removeShip, randomFleet, fire, isSunk, allSunk, shipsLeft, botPick };
+  return { SIZE, FLEET, RANGE, LETTERS, label, inBounds, newBoard, clearAround, fits, addShip, removeShip, randomFleet, fire, isSunk, allSunk, shipsLeft, botPick };
 })();
 
 // =====================================================================
@@ -446,10 +460,21 @@ function csBuildBattle(box, d) {
   const counts = h('p', { className: 'cs-counts' });
   const attack = csGrid({ labeled: true, onCell: (r, c) => csAttack(d, r, c) });
   const own = csGrid({ small: true });
+  const defend = csGrid({ labeled: true }); // your own waters, shown large while the bot shoots
+  const fleetLabel = h('span', { className: 'cs-fleet-title' });
+  const fleetRow = h('div', { className: 'cs-fleet' });
+  const fleetBar = h('div', { className: 'cs-fleet-bar' }, fleetLabel, fleetRow);
+  const attackLayer = h('div', { className: 'cs-layer' }, attack.el);
+  const defendLayer = h('div', { className: 'cs-layer' }, defend.el);
+  const stack = h('div', { className: 'cs cs-stack' }, attackLayer, defendLayer);
   const pass = h('button', { type: 'button', className: 'primary cs-pass', onclick: () => csPass(d) });
 
   function paintCells(board, grid, isOwn) {
     const recent = new Set(d.lastShots[isOwn ? me : foe].map(([r, c]) => `${r},${c}`));
+    const lastShots = d.lastShots[isOwn ? me : foe];
+    const lastBot = isOwn ? lastShots[lastShots.length - 1] : null;
+    const cleared = new Set(isOwn ? [] : (board.cleared || []).map(([r, c]) => `${r},${c}`));
+    const fresh = new Set(!isOwn && d.justSunk ? d.justSunk.map(([r, c]) => `${r},${c}`) : []);
     for (let r = 0; r < Cardship.SIZE; r++) {
       for (let c = 0; c < Cardship.SIZE; c++) {
         const shot = board.shots[r][c], ship = board.grid[r][c];
@@ -457,9 +482,11 @@ function csBuildBattle(box, d) {
         if (isOwn && ship) cls += ' ship';
         if (shot === 1) cls += ' miss';
         if (shot === 2) cls += Cardship.isSunk(board, ship) ? ' hit sunk' : ' hit';
+        if (!shot && cleared.has(`${r},${c}`)) cls += ' cleared';
+        if (fresh.has(`${r},${c}`)) cls += ' just-sunk';
         if (!isOwn && d.target && d.target[0] === r && d.target[1] === c) cls += ' target';
-        if (isOwn && recent.has(`${r},${c}`)) cls += ' last';
-        if (!isOwn && (d.stage !== 'aim' || d.turn !== me || shot)) cls += ' locked';
+        if (isOwn && recent.has(`${r},${c}`)) cls += d.stage === 'bot' && lastBot && lastBot[0] === r && lastBot[1] === c ? ' last incoming' : ' last';
+        if (!isOwn && (d.stage !== 'aim' || d.turn !== me || shot || cleared.has(`${r},${c}`))) cls += ' locked';
         grid.cells[r][c].className = cls;
       }
     }
@@ -467,6 +494,17 @@ function csBuildBattle(box, d) {
   function paint() {
     paintCells(d.boards[foe], attack, false);
     paintCells(d.boards[me], own, true);
+    paintCells(d.boards[me], defend, true);
+    const incoming = d.stage === 'bot';
+    attackLayer.classList.toggle('away', incoming);
+    defendLayer.classList.toggle('away', !incoming);
+    const shown = d.boards[incoming ? me : foe];
+    fleetLabel.textContent = incoming ? (d.mode === 'bot' ? 'Your fleet' : `${csName(d, me)}’s fleet`) : (d.mode === 'bot' ? 'Enemy fleet' : `${csName(d, foe)}’s fleet`);
+    fleetRow.replaceChildren(...[...shown.ships].sort((a, b) => b.len - a.len).map(ship => {
+      const down = Cardship.isSunk(shown, ship);
+      return h('span', { className: `fleet-ship${down ? ' down' : ''}`, 'aria-label': `${ship.len}-long ship${down ? ', sunk' : ''}` },
+        Array.from({ length: ship.len }, () => h('i')));
+    }));
     status.textContent = d.msg;
     status.classList.toggle('bot-turn', d.stage === 'bot');
     counts.textContent = d.mode === 'bot'
@@ -479,9 +517,10 @@ function csBuildBattle(box, d) {
   d.ui = { paint };
   box.append(
     d.mode === 'friend' ? h('p', { className: 'cs-whose' }, `${csName(d, me)}’s turn`) : '',
+    fleetBar,
     status,
     pass,
-    h('div', { className: 'cs' }, attack.el),
+    stack,
     counts,
     h('label', { className: 'field-label cs-fleet-label' }, d.mode === 'bot' ? 'Your fleet' : `${csName(d, me)}’s fleet`),
     own.el,
@@ -494,6 +533,7 @@ function csBuildBattle(box, d) {
 async function csAttack(d, r, c) {
   const t = d.turn, foeBoard = d.boards[1 - t], pl = d.players[t];
   if (d.over || d.cover || d.stage !== 'aim' || d.busy || foeBoard.shots[r][c]) return;
+  if ((foeBoard.cleared || []).some(([a, b]) => a === r && b === c)) return; // can't hold a ship
   if (d.mode === 'bot' && t !== 0) return;
   const where = Cardship.label(r, c);
   d.busy = true;
@@ -516,8 +556,10 @@ async function csAttack(d, r, c) {
     return;
   }
   pl.right++;
+  d.justSunk = null;
   const shot = Cardship.fire(foeBoard, r, c);
   d.lastShots[1 - t].push([r, c]);
+  if (shot.kind === 'sunk') { Cardship.clearAround(foeBoard, shot.ship); d.justSunk = shot.ship.cells; }
   const subject = d.mode === 'bot' ? 'You' : csName(d, t);
   if (shot.kind === 'miss') {
     d.log.push(`missed ${where}`);
@@ -527,7 +569,7 @@ async function csAttack(d, r, c) {
     csEnd(d, t);
   } else {
     d.log.push(shot.kind === 'sunk' ? `sank a ${shot.ship.len}-ship at ${where}` : `hit ${where}`);
-    d.msg = `${shot.kind === 'sunk' ? `You sank a ${shot.ship.len}-ship` : 'Hit'} at ${where}! Shoot again.`;
+    d.msg = `${shot.kind === 'sunk' ? `Ship sunk! You took out a ${shot.ship.len}-ship` : 'Hit'} at ${where}. ${shot.kind === 'sunk' ? 'The squares around it are marked clear. ' : ''}Shoot again.`;
     d.ui.paint();
   }
 }
@@ -544,6 +586,7 @@ function csPass(d) {
   if (d.stage !== 'pass' || d.over) return;
   const from = d.turn, to = 1 - from;
   const report = d.log.length ? `${csName(d, from)} ${csJoin(d.log)}. ` : '';
+  d.justSunk = null;
   d.turn = to;
   d.stage = 'aim';
   d.cover = true;
@@ -583,11 +626,15 @@ function csBotStep(d) {
   const where = Cardship.label(r, c);
   d.lastShots[0].push([r, c]);
   if (shot.kind === 'miss') {
+    d.justSunk = null;
     d.msg = `Bot fired at ${where}: miss. Your turn!`;
-    d.turn = 0;
-    d.stage = 'aim';
-    d.lastShots[1] = [];
-    d.botRunning = false;
+    setTimeout(() => { // linger on your waters for a moment, then hand the turn back
+      d.turn = 0;
+      d.stage = 'aim';
+      d.lastShots[1] = [];
+      d.botRunning = false;
+      if (d.ui && d.ui.paint && !d.over) d.ui.paint();
+    }, CS_BOT_DELAY.ms);
   } else if (Cardship.allSunk(board)) {
     d.botRunning = false;
     d.msg = `Bot sank your last ship at ${where}.`;

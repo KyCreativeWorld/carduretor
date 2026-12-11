@@ -936,7 +936,7 @@ button.cell.ship {
 }
 
 button.cell.preview-ok {
-  background: color-mix(in srgb, var(--good) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
 button.cell.preview-bad {
@@ -974,6 +974,28 @@ button.cell.hit::after {
 button.cell.hit.sunk {
   background: color-mix(in srgb, var(--bad) 40%, var(--bg));
   box-shadow: inset 0 0 0 2px var(--bad);
+}
+
+button.cell.cleared::after {
+  content: "";
+  position: absolute;
+  inset: 42%;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.45;
+}
+
+button.cell.just-sunk {
+  animation: cs-sunk 0.9s ease-out 2;
+}
+
+@keyframes cs-sunk {
+  0%, 100% { filter: none; }
+  50% { filter: brightness(1.8); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.cell.just-sunk { animation: none; }
 }
 
 button.cell.target {
@@ -1072,6 +1094,78 @@ button.ship-pick.used {
 
 .cardship > button.primary {
   width: 100%;
+}
+
+/* The enemy fleet, ship by ship; a sunk ship turns red. */
+.cs-fleet-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0 0 0.6rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius);
+  background: var(--primary);
+}
+
+.cs-fleet-title {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.cs-fleet {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.55rem;
+}
+
+.fleet-ship {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.fleet-ship i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: rgba(255, 250, 250, 0.75);
+  transition: background 0.4s;
+}
+
+.fleet-ship.down i {
+  background: var(--bad);
+}
+
+/* Attack board and your own board sit on top of each other and cross-fade. */
+.cs-stack {
+  display: grid;
+}
+
+.cs-layer {
+  grid-area: 1 / 1;
+  transition: opacity 0.5s ease, visibility 0.5s;
+}
+
+.cs-layer.away {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+button.cell.incoming {
+  animation: cs-incoming 0.7s ease-out;
+}
+
+@keyframes cs-incoming {
+  0% { transform: scale(1.7); box-shadow: 0 0 0 6px var(--bad); }
+  100% { transform: scale(1); box-shadow: 0 0 0 1px var(--text); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-layer { transition: none; }
+  button.cell.incoming { animation: none; }
 }
 
 .cardship > button.cs-pass {
