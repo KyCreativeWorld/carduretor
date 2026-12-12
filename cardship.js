@@ -196,64 +196,13 @@ function csDraw(d) {
   return card;
 }
 
-// The card pop-up. Resolves 1 (Right), 0 (Wrong) or null (closed; the card is kept for
-// the next square). Space flips, A = Wrong, D = Right, Escape closes.
+// The card pop-up (see askCard). Resolves 1 (Right), 0 (Wrong) or null (closed; the card
+// is kept for the next square).
 function csAskCard(card, title) {
-  return new Promise(resolve => {
-    let flipped = false, done = false;
-    const side = h('span', { className: 'side' }, 'Front');
-    const face = h('span', { className: 'face' }, card.front);
-    const hint = h('span', { className: 'hint' }, 'Tap to flip');
-    const cardEl = h('button', { className: 'flashcard', onclick: () => flip(), 'aria-label': 'Flip card' }, side, face, hint);
-    const slot = h('div', {});
-    const flipRow = h('div', { className: 'answer one' }, h('button', { onclick: () => flip() }, 'Flip', h('kbd', {}, 'Space')));
-    const answerRow = h('div', { className: 'answer' },
-      h('button', { className: 'wrong', onclick: () => answer(0) }, icon('x'), 'Wrong', h('kbd', {}, 'A')),
-      h('button', { className: 'right', onclick: () => answer(1) }, icon('check'), 'Right', h('kbd', {}, 'D')));
-    slot.append(flipRow);
-
-    function flip() {
-      if (done) return;
-      flipped = !flipped;
-      side.textContent = flipped ? 'Back' : 'Front';
-      face.textContent = flipped ? card.back : card.front;
-      hint.textContent = flipped ? '' : 'Tap to flip';
-      slot.replaceChildren(flipped ? answerRow : flipRow);
-    }
-    function close(value) {
-      document.removeEventListener('keydown', onKey, true);
-      overlay.remove();
-      resolve(value);
-    }
-    function answer(status) {
-      if (done || !flipped) return;
-      done = true;
-      cardEl.classList.add(status === 1 ? 'flash-right' : 'flash-wrong');
-      answerRow.querySelectorAll('button').forEach(b => { b.disabled = true; });
-      setTimeout(() => close(status), FLASH_MS);
-    }
-    function onKey(e) {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (key === 'escape') { e.preventDefault(); e.stopPropagation(); if (!done) close(null); }
-      else if (key === ' ') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) flip(); }
-      else if ((key === 'a' || key === 'd') && !e.repeat) { e.preventDefault(); e.stopPropagation(); answer(key === 'd' ? 1 : 0); }
-    }
-
-    const overlay = h('div', { className: 'overlay' },
-      h('div', { className: 'dialog card-ask', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        h('h3', { className: 'dialog-title' }, title),
-        h('p', { className: 'dialog-message' }, 'Answer right to fire. Answer wrong and your turn is skipped.'),
-        cardEl,
-        slot,
-        h('div', { className: 'dialog-buttons' },
-          h('button', { className: 'small secondary', onclick: () => { if (!done) close(null); } }, 'Pick another square'),
-        ),
-      ));
-    overlay.addEventListener('mousedown', e => { if (e.target === overlay && !done) close(null); });
-    document.addEventListener('keydown', onKey, true);
-    document.body.append(overlay);
-    cardEl.focus();
+  return askCard({
+    card, title,
+    message: 'Answer right to fire. Answer wrong and your turn is skipped.',
+    buttons: [{ label: 'Pick another square', value: null }],
   });
 }
 
