@@ -171,6 +171,23 @@ const CD_COLORS = ['#e8a87c', '#9ad0a8', '#8fb8e8', '#d9a6e0', '#f2d57e', '#e88f
 const CD_PENALTY = 3; // right answers needed after testing an empty box
 const CD_HELP = { hint: 3, place: 5 }; // right answers a hint / a placed card costs
 const CD_HINT_MARKS = 3; // boxes a hint crosses out
+const CD_QUIZ_EVERY = 30; // seconds between pop quizzes, when they're on
+const CD_PREFS_KEY = 'carduretor.carddoku'; // { quiz: bool, best: { [size]: seconds } }
+
+function cdPrefs() {
+  try { return JSON.parse(localStorage.getItem(CD_PREFS_KEY)) || {}; } catch { return {}; }
+}
+function cdSavePrefs(change) {
+  try { localStorage.setItem(CD_PREFS_KEY, JSON.stringify({ ...cdPrefs(), ...change })); } catch { /* storage blocked */ }
+}
+const cdClock = secs => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`;
+
+// The "pop quiz" switch; onChange(on) when flipped. Remembered for next time.
+function cdQuizSwitch(on, onChange) {
+  const box = h('input', { type: 'checkbox', checked: on });
+  box.addEventListener('change', () => { cdSavePrefs({ quiz: box.checked }); onChange(box.checked); });
+  return h('label', { className: 'check-row cd-quiz-row' }, box, `Pop quiz: answer a card every ${CD_QUIZ_EVERY} seconds`);
+}
 const CD_LETTERS = 'ABCDEFGH';
 const cdLabel = (r, c) => `${CD_LETTERS[c]}${r + 1}`;
 const cdKey = (r, c) => `${r},${c}`;
@@ -180,12 +197,13 @@ function cdRender(box, api) {
   d.api = api;
   box.classList.add('carddoku');
   if (d.size === undefined) { cdBuildSizes(box, d); return; }
+  if (d.quiz === undefined) d.quiz = !!cdPrefs().quiz;
   if (!d.p) {
     const p = Carddoku.generate(d.size);
     Object.assign(d, {
       p, n: d.size, colors: shuffle(CD_COLORS).slice(0, d.size),
       marks: new Set(), revealed: new Map(), found: 0, wrongTests: 0, penalty: 0,
-      earn: null, hinted: new Set(), hints: 0, placed: 0,
+      earn: null, hinted: new Set(), hints: 0, placed: 0, elapsed: 0, quizClock: 0, quizzes: 0, ticker: null,
       deck: [], lastCard: null, pending: null, busy: false, over: false,
       right: 0, wrong: 0, missed: [], msg: 'Find the hidden cards. Tap a box once to mark it ✕, tap a ✕ to test it.',
     });
@@ -207,11 +225,12 @@ function cdSizeButtons(selected, onPick) {
 }
 
 function cdBuildSizes(box, d) {
-  let size = d.pickSize || 6;
+  let size = d.pickSize || 6, quiz = !!cdPrefs().quiz;
   box.append(
     h('p', { className: 'hint' }, 'Every row, every column and every color hides exactly one card, and no two cards touch, not even diagonally. Pick a grid size.'),
     h('div', { className: 'presets cd-sizes' }, cdSizeButtons(size, n => { size = n; d.pickSize = n; })),
-    h('button', { type: 'button', className: 'primary cd-start', onclick: () => { d.size = size; d.api.rerender(); } }, 'Start'),
+    cdQuizSwitch(quiz, on => { quiz = on; }),
+    h('button', { type: 'button', className: 'primary cd-start', onclick: () => { d.size = size; d.quiz = quiz; d.api.rerender(); } }, 'Start'),
   );
 }
 
@@ -219,6 +238,8 @@ function cdBuildBoard(box, d) {
   const { n, p } = d;
   const status = h('p', { className: 'cd-status', role: 'status' });
   const counts = h('p', { className: 'cd-counts' });
+  const timer = h('span', { className: 'cd-timer' });
+  const quizNote = h('span', { className: 'cd-quiz-note' });
   const grid = h('div', { className: 'cd-grid', style: `--n:${n}` });
   const cells = [];
   for (let r = 0; r < n; r++) {
@@ -226,7 +247,8 @@ function cdBuildBoard(box, d) {
       const k = p.region[r][c];
       const edge = (rr, cc) => (rr < 0 || rr >= n || cc < 0 || cc >= n || p.region[rr][cc] !== k);
       const cell = h('button', {
-        type: 'button', className: 'cd-cell', onclick: () => cdTap(d, r, c),
+        type: 'button', className: 'cd-cell',
+        onclick: e => { if (e.detail === 0) cdTap(d, r, c); }, // keyboard (Enter / Space); taps go through cdStroke
         style: [
           `background:${d.colors[k]}`,
           `border-top-width:${edge(r - 1, c) ? 3 : 1}px`,
@@ -239,6 +261,7 @@ function cdBuildBoard(box, d) {
       grid.append(cell);
     }
   }
+  cdStroke(d, grid, cells);
   const penaltyBtn = h('button', { type: 'button', className: 'primary cd-penalty', onclick: () => cdPenalty(d) });
   const clearBtn = h('button', { type: 'button', className: 'small', onclick: () => { d.marks.clear(); paint(); } }, 'Clear ✕ marks');
   const hintBtn = h('button', { type: 'button', className: 'small cd-hint', onclick: () => cdEarn(d, 'hint') });
@@ -272,16 +295,112 @@ function cdBuildBoard(box, d) {
     placeBtn.disabled = d.over || d.penalty > 0;
   }
 
-  d.ui = { paint };
+  const paintClock = () => {
+    tdSetText(timer, `⏱ ${cdClock(d.elapsed)}`);
+    tdSetText(quizNote, d.quiz && !d.over ? `Pop quiz in ${Math.max(0, Math.ceil(CD_QUIZ_EVERY - d.quizClock))}s` : '');
+  };
+  d.ui = { paint, paintClock };
   box.append(
+    h('div', { className: 'cd-clock' }, timer, quizNote),
     status,
     penaltyBtn,
     h('div', { className: 'cd-board' }, grid),
     counts,
     h('div', { className: 'toolbar cd-tools' }, hintBtn, placeBtn, clearBtn),
-    h('p', { className: 'hint cd-rules' }, 'One card in every row, column and color. Cards never touch, not even diagonally. Tap once to mark ✕, tap a ✕ to test it with a flashcard.'),
+    h('p', { className: 'hint cd-rules' }, 'One card in every row, column and color. Cards never touch, not even diagonally. Tap once to mark ✕ (or drag across boxes to cross out many), tap a ✕ to test it with a flashcard.'),
   );
   paint();
+  paintClock();
+  cdStartClock(d);
+}
+
+// The puzzle clock: counts while you're on the screen. With pop quizzes on, a card pops
+// up every CD_QUIZ_EVERY seconds; that countdown waits while another card is open.
+function cdStartClock(d) {
+  if (d.ticker) return;
+  let last = performance.now();
+  d.ticker = setInterval(() => {
+    const now = performance.now(), dt = Math.min(1, (now - last) / 1000);
+    last = now;
+    if (!game || game.data !== d || state.view !== 'game' || game.results || d.over) { // left (or done): stop
+      clearInterval(d.ticker);
+      d.ticker = null;
+      return;
+    }
+    d.elapsed += dt;
+    if (d.quiz && !d.busy && !(d.penalty > 0)) {
+      d.quizClock += dt * CD_QUIZ_SPEED.x;
+      if (d.quizClock >= CD_QUIZ_EVERY) { d.quizClock = 0; cdQuiz(d); }
+    }
+    if (d.ui) d.ui.paintClock();
+  }, 250);
+}
+
+const CD_QUIZ_SPEED = { x: 1 }; // the tests speed it up
+
+// A pop quiz: one card that has to be answered (closing it brings it back).
+async function cdQuiz(d) {
+  if (d.busy || d.over) return;
+  d.busy = true;
+  const card = d.pending || csDraw(d);
+  d.pending = card;
+  let answer = null;
+  while (answer === null && !d.over && game && game.data === d && state.view === 'game') {
+    answer = await askCard({ card, title: 'Pop quiz!', message: `Answer this card to get back to the puzzle. Quizzes come every ${CD_QUIZ_EVERY} seconds.` });
+  }
+  d.busy = false;
+  if (answer === null) return; // left the screen: the card waits for later
+  d.pending = null;
+  d.quizzes++;
+  d.api.mark(card.id, answer);
+  if (answer === 1) d.right++;
+  else { d.wrong++; if (!d.missed.includes(card.id)) d.missed.push(card.id); }
+  if (d.ui) d.ui.paint();
+}
+
+// Press and drag across boxes to cross them all out (or, starting on a ✕, to erase).
+// A press that stays on one box is a tap. Moves and the release are watched on the
+// whole page, and the box under the finger is looked up, since touch keeps sending
+// events to the box the press started on.
+function cdStroke(d, grid, cells) {
+  const at = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    const i = el ? cells.indexOf(el.closest('.cd-cell')) : -1;
+    return i < 0 ? null : [Math.floor(i / d.n), i % d.n];
+  };
+  grid.addEventListener('pointerdown', e => {
+    if (e.button > 0 || d.over || d.busy) return;
+    const start = at(e.clientX, e.clientY);
+    if (!start) return;
+    e.preventDefault();
+    const stroke = { id: e.pointerId, start, dragging: false, erase: d.marks.has(cdKey(...start)), last: start.join() };
+    const paintOne = ([r, c]) => {
+      const key = cdKey(r, c);
+      if (d.revealed.has(key)) return;
+      if (stroke.erase) d.marks.delete(key); else d.marks.add(key);
+    };
+    const move = ev => {
+      if (ev.pointerId !== stroke.id) return;
+      const here = at(ev.clientX, ev.clientY);
+      if (!here || here.join() === stroke.last) return;
+      if (d.penalty > 0) return; // crossing out waits until the penalty is answered
+      ev.preventDefault();
+      if (!stroke.dragging) { stroke.dragging = true; paintOne(stroke.start); }
+      stroke.last = here.join();
+      paintOne(here);
+      d.ui.paint();
+    };
+    const up = ev => {
+      if (ev.pointerId !== stroke.id) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (ev.type === 'pointerup' && !stroke.dragging) cdTap(d, ...stroke.start);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
 }
 
 // Tap a box: blank -> ✕; ✕ -> test it.
@@ -315,7 +434,8 @@ async function cdTest(d, r, c) {
   if (answer === 0) {
     d.wrong++;
     if (!d.missed.includes(card.id)) d.missed.push(card.id);
-    d.msg = `Wrong answer, so ${where} stays hidden. Tap it again to try another card.`;
+    d.marks.delete(key); // a wrong answer doesn't leave a ✕ behind
+    d.msg = `Wrong answer, so ${where} stays hidden. Tap it twice to try another card.`;
     d.ui.paint();
     return;
   }
@@ -445,6 +565,9 @@ function cdPlaceCard(d) {
 
 function cdEnd(d) {
   d.over = true;
+  const secs = Math.round(d.elapsed), best = (cdPrefs().best || {})[d.n];
+  const record = best === undefined || secs < best;
+  if (record) cdSavePrefs({ best: { ...(cdPrefs().best || {}), [d.n]: secs } });
   d.msg = `Card found! That's all ${d.n}.`;
   d.ui.paint();
   setTimeout(() => {
@@ -457,21 +580,23 @@ function cdEnd(d) {
       wrong: d.wrong,
       missedIds: d.missed.slice(),
       note: `You found all ${d.n} cards on the ${d.n} × ${d.n} grid ${tests ? `with ${plural(tests, 'wrong test', 'wrong tests')}` : 'without a single wrong test'}`
-        + `${d.hints || d.placed ? ` (${[d.hints ? plural(d.hints, 'hint', 'hints') : '', d.placed ? `${d.placed} placed for you` : ''].filter(Boolean).join(', ')})` : ''}.`,
-      seed: { size: d.n }, // Play again: a new puzzle, same size
-      actions: [{ label: 'Choose a size', run: () => cdContinue(d.n) }],
+        + `${d.hints || d.placed ? ` (${[d.hints ? plural(d.hints, 'hint', 'hints') : '', d.placed ? `${d.placed} placed for you` : ''].filter(Boolean).join(', ')})` : ''}.`
+        + ` Time: ${cdClock(secs)}${record ? (best === undefined ? '' : ' (a new best!)') : ` (best ${cdClock(best)})`}.`
+        + (d.quizzes ? ` ${plural(d.quizzes, 'pop quiz', 'pop quizzes')} answered.` : ''),
+      seed: { size: d.n, quiz: d.quiz }, // Play again: a new puzzle, same size and quiz setting
+      actions: [{ label: 'Choose a size', run: () => cdContinue(d.n, d.quiz) }],
     });
   }, 1200);
 }
 
 // After a puzzle: pick a size and which cards, then play a new puzzle.
-async function cdContinue(size) {
+async function cdContinue(size, quizOn) {
   const cards = nextCardsPicker();
-  let picked = size;
+  let picked = size, quiz = quizOn;
   const choice = await openModal({
     title: 'New puzzle',
     className: 'play cd-continue',
-    content: [h('div', { className: 'presets cd-sizes' }, cdSizeButtons(size, n => { picked = n; })), cards.el],
+    content: [h('div', { className: 'presets cd-sizes' }, cdSizeButtons(size, n => { picked = n; })), cdQuizSwitch(quiz, on => { quiz = on; }), cards.el],
     buttons: [
       { label: 'Cancel', value: null, secondary: true },
       { label: 'Play', primary: true, value: () => picked },
@@ -479,7 +604,7 @@ async function cdContinue(size) {
   });
   if (choice === null) return;
   const chosen = await cards.pick();
-  if (chosen) restartGame(chosen, { size: choice });
+  if (chosen) restartGame(chosen, { size: choice, quiz });
 }
 
 GAMES.push({

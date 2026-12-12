@@ -2074,6 +2074,27 @@ button.td-close {
   margin-bottom: 0.75rem;
 }
 
+.cd-clock {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.3rem;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cd-timer {
+  font-weight: 700;
+}
+
+.cd-quiz-note {
+  color: var(--muted);
+}
+
+.cd-quiz-row {
+  margin: 0.25rem 0 1rem;
+}
+
 .cd-status {
   min-height: 2.9em;
   margin: 0 0 0.5rem;
@@ -2090,6 +2111,9 @@ button.td-close {
 }
 
 .cd-grid {
+  touch-action: none; /* dragging crosses boxes out instead of scrolling */
+  user-select: none;
+  -webkit-user-select: none;
   display: grid;
   grid-template-columns: repeat(var(--n), minmax(0, 1fr));
   grid-auto-rows: 1fr;
