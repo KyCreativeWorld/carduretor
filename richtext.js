@@ -119,10 +119,18 @@ function rtIsStruck(el, inherited) {
 function htmlToMarkup(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('script, style, head, template').forEach(n => n.remove());
+  // BRK = "start a new line here unless one just started". Docs and Word make every line its own
+  // paragraph, so paragraphs only break the line; a blank line in the document (an empty
+  // paragraph or a <br> between them) is what becomes a blank line.
+  const BRK = '\u0002';
+  const isBlock = n => n && n.nodeType === 1 && (RT_BLOCKS.has(n.tagName) || /^(UL|OL|LI|TR|TD|TH|TBODY|THEAD)$/.test(n.tagName));
 
   function walk(node, ctx) {
     if (node.nodeType === 3) {
-      const t = ctx.pre ? node.nodeValue : node.nodeValue.replace(/\s+/g, ' ');
+      // Indentation between tags in the HTML source isn't text.
+      if (/^[ \t\r\n]*$/.test(node.nodeValue) && (isBlock(node.previousSibling) || isBlock(node.nextSibling)
+        || (isBlock(node.parentNode) && (!node.previousSibling || !node.nextSibling)))) return '';
+      const t = ctx.pre ? node.nodeValue : node.nodeValue.replace(/[ \t\r\n]+/g, ' ');
       return t ? (ctx.code ? t : rtEscape(t)) : '';
     }
     if (node.nodeType !== 1) return '';
@@ -140,15 +148,14 @@ function htmlToMarkup(html) {
     if (tag === 'PRE') c.pre = true;
     if (tag === 'UL' || tag === 'OL') { c.depth = (ctx.depth ?? -1) + 1; c.counter = { n: Number(node.getAttribute('start') || 1), ordered: tag === 'OL' }; }
 
-    let inner;
     if (tag === 'LI') {
       const depth = Math.max(ctx.depth ?? 0, 0);
       const marker = ctx.counter && ctx.counter.ordered ? `${ctx.counter.n++}. ` : '- ';
-      const body = [...node.childNodes].map(ch => walk(ch, c)).join('').replace(/^\n+|\n+$/g, '');
-      return `\n${'  '.repeat(depth)}${marker}${body.replace(/^\s+/, '')}`;
+      const body = [...node.childNodes].map(ch => walk(ch, c)).join('').replace(/^[\s\u0002]+|[\s\u0002]+$/g, '');
+      return `${BRK}${'\u0003'.repeat(depth)}${marker}${body}${BRK}`; // \u0003 = one level of indent
     }
-    inner = [...node.childNodes].map(ch => walk(ch, c)).join('');
-    if (tag === 'TD' || tag === 'TH') return inner.trim() + '\t';
+    let inner = [...node.childNodes].map(ch => walk(ch, c)).join('');
+    if (tag === 'TD' || tag === 'TH') return inner.replace(/\u0002/g, ' ').trim() + '\t';
 
     // Only mark what changed here, so nested bold-in-bold doesn't double up.
     if (c.code && !ctx.code) inner = rtWrap(inner, '`');
@@ -157,20 +164,27 @@ function htmlToMarkup(html) {
       if (c.italic && !wasItalic) inner = rtWrap(inner, '*');
       if (c.bold && !wasBold) inner = rtWrap(inner, '**');
     }
-    if (tag === 'TR') inner = '\n' + inner.replace(/\t$/, ''); // rows are single lines
-    if ((tag === 'UL' || tag === 'OL') && ctx.depth === undefined) inner += '\n'; // items bring their own leading newline
-    if (RT_BLOCKS.has(tag)) inner = `\n${inner}\n`;
+    if (tag === 'TR') return BRK + inner.replace(/\t$/, '') + BRK; // rows are single lines
+    // An empty paragraph (Docs: <p><br></p>, Word: <p>&nbsp;</p>) is a blank line.
+    if ((tag === 'P' || tag === 'DIV') && /^[\s\u00a0\u0002]*$/.test(inner)) return BRK + '\n' + BRK;
+    if (tag === 'UL' || tag === 'OL' || RT_BLOCKS.has(tag)) return BRK + inner + BRK;
     return inner;
   }
 
-  const out = walk(doc.body, {});
+  // Resolve the breaks: one is dropped at the start of a line, and spaces next to it are dropped.
+  let out = '', pending = false;
+  for (const ch of walk(doc.body, {}).replace(/ /g, ' ')) {
+    if (ch === BRK) { if (out && !out.endsWith('\n')) pending = true; continue; }
+    if (pending && (ch === ' ' || ch === '\t')) continue;
+    if (pending) { out += '\n'; pending = false; if (ch === ' ') continue; }
+    out += ch;
+  }
   return out
+    .replace(/\u0003/g, '  ')
     .replace(/(\S) {2,}/g, '$1 ')  // doubled spaces where formatting met a space
-    .replace(/[ \t]+\n/g, '\n')   // spaces left at line ends
-    .replace(/\n{2,}(?=[ ]*(?:- |\d+\. ))/g, '\n') // a list hugs the line above it
-    .replace(/\n{3,}/g, '\n\n')   // at most one blank line
-    .replace(/^\s*\n|\s+$/g, '')  // blank lines at the edges
-    .replace(/ /g, ' ');
+    .replace(/[ \t]+\n/g, '\n')    // spaces left at line ends
+    .replace(/\n{3,}/g, '\n\n')    // at most one blank line
+    .replace(/^\s*\n|\s+$/g, '');  // blank lines at the edges
 }
 
 // Does this clipboard HTML carry anything beyond plain text worth converting?

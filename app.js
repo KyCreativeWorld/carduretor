@@ -914,41 +914,45 @@ function renderSet(cards) {
   };
 
   const modeSelect = h('select', { className: 'dialog-select', 'aria-label': 'How the cards are split up' },
-    h('option', { value: 'lines' }, 'one per line'), h('option', { value: 'blocks' }, 'separated by blank lines'));
+    h('option', { value: 'notes' }, 'from notes'),
+    h('option', { value: 'lines' }, 'one per line'),
+    h('option', { value: 'blocks' }, 'separated by blank lines'));
   modeSelect.value = loadBulkMode();
   const sepSelect = h('select', { className: 'dialog-select', 'aria-label': 'Separator between front and back' },
-    h('option', { value: 'comma' }, 'Comma ( , )'), h('option', { value: 'colon' }, 'Colon ( : )'));
+    h('option', { value: 'comma' }, 'Comma ( , )'), h('option', { value: 'colon' }, 'Colon ( : )'), h('option', { value: 'either' }, 'Colon or comma'));
   sepSelect.value = loadSeparator();
   const sepLabel = h('label', { className: 'bulk-sep' }, 'Front and back are split by a', sepSelect);
-  const sepWord = () => (sepSelect.value === 'colon' ? 'colon' : 'comma');
-  const bulk = richPaste(h('textarea', { rows: 6 }));
+  const bulk = richPaste(h('textarea', { rows: 8 }));
+  const preview = h('p', { className: 'bulk-preview', 'aria-live': 'polite' });
+  const paintPreview = () => {
+    if (!bulk.value.trim()) { preview.textContent = ''; return; }
+    const { cards: found, skipped } = parseBulk(bulk.value, modeSelect.value, sepSelect.value);
+    const fronts = found.slice(0, 6).map(c => c[0].replace(/[*_~`\\]/g, '')).join(' · ');
+    preview.textContent = (found.length ? `${plural(found.length, 'card', 'cards')}: ${fronts}${found.length > 6 ? ` and ${found.length - 6} more` : ''}` : 'No cards found yet.')
+      + (skipped.length ? ` (Skipping ${skipped.join(' and ')}.)` : '');
+  };
   const paintBulkHint = () => {
     const ch = sepSelect.value === 'colon' ? ':' : ',';
-    const blocks = modeSelect.value === 'blocks';
-    sepLabel.hidden = blocks;
-    bulk.placeholder = blocks
+    const word = SEP_WORDS[sepSelect.value];
+    const mode = modeSelect.value;
+    sepLabel.hidden = mode === 'blocks';
+    bulk.placeholder = mode === 'blocks'
       ? 'Leave a blank line between cards. The first line is the front, everything under it is the back:\n\nParts of a cell\n- nucleus\n- membrane\n\nMitosis\n- prophase\n- metaphase'
-      : `One card per line:\nfront${ch} back\n(the first ${sepWord()} splits; use a tab instead if the front has one. Type \\n inside a line for a new line, like bullets.)`;
+      : mode === 'notes'
+        ? `Paste or type your notes. A bold line, or a line with a ${word}, starts a card; the lines under it are the back:\n\n**Wordsworth:**\nAuthor of *Book 1*\n- Blah blah\n\nMary Shelley${ch} Author of *Frankenstein*\n- Blah blah`
+        : `One card per line:\nfront${ch} back\n(the first ${word} splits; use a tab instead if the front has one. Type \\n inside a line for a new line, like bullets.)`;
+    paintPreview();
   };
   paintBulkHint();
   modeSelect.addEventListener('change', () => { saveBulkMode(modeSelect.value); paintBulkHint(); });
   sepSelect.addEventListener('change', () => { saveSeparator(sepSelect.value); paintBulkHint(); });
+  bulk.addEventListener('input', paintPreview);
   const addBulk = async () => {
-    const blocks = modeSelect.value === 'blocks';
-    const entries = blocks ? splitBlocks(bulk.value) : bulk.value.split('\n').filter(l => l.trim());
-    let added = 0;
-    let skipped = 0;
-    for (const entry of entries) {
-      const pair = blocks ? parseBlock(entry, sepSelect.value) : parseBulkLine(entry, sepSelect.value);
-      if (!pair) { skipped++; continue; }
-      await DB.add({ cls: state.cls, set: state.set, front: pair[0], back: pair[1], classFolder, setFolder, classColor });
-      added++;
+    const { cards: found, skipped } = parseBulk(bulk.value, modeSelect.value, sepSelect.value);
+    for (const [f, b] of found) {
+      await DB.add({ cls: state.cls, set: state.set, front: f, back: b, classFolder, setFolder, classColor });
     }
-    if (skipped) {
-      await notify(blocks
-        ? `Added ${added} cards. Skipped ${plural(skipped, 'block', 'blocks')} with only one line (a front needs a back under it, or a ${sepWord()} or tab).`
-        : `Added ${added} cards. Skipped ${skipped} lines with no ${sepWord()} or tab.`, 'Bulk add');
-    }
+    if (skipped.length) await notify(`Added ${plural(found.length, 'card', 'cards')}. Skipped ${skipped.join(' and ')}.`, 'Bulk add');
     await render();
   };
 
@@ -966,7 +970,7 @@ function renderSet(cards) {
     h('p', { className: 'format-tip' }, 'Formatting: *italic*  **bold**  ~~crossed out~~  `code`. Start a line with - for a bullet or 1. for a numbered list. Pasting from Docs, Word or a web page keeps its formatting.'),
     h('details', { className: 'panel' },
       h('summary', {}, 'Bulk add'),
-      h('div', { className: 'bulk' }, h('label', { className: 'bulk-sep' }, 'Cards are', modeSelect), sepLabel, bulk, h('button', { onclick: addBulk }, 'Add all')),
+      h('div', { className: 'bulk' }, h('label', { className: 'bulk-sep' }, 'Cards are', modeSelect), sepLabel, bulk, preview, h('button', { onclick: addBulk }, 'Add all')),
     ),
     h('div', { className: 'section-row' },
       section(`Cards · ${setCards.length}`),
@@ -985,22 +989,55 @@ function renderSet(cards) {
   );
 }
 
-// Which character splits front from back in bulk add: 'comma' (default) or 'colon'. Remembered on this device.
+// ---------- Bulk add: reading pasted or typed text into cards ----------
+
+// What splits front from back: 'comma' (default), 'colon' or 'either'. Remembered on this device.
 const SEP_KEY = 'carduretor_bulk_separator';
+const SEP_WORDS = { comma: 'comma', colon: 'colon', either: 'colon or comma' };
 function loadSeparator() {
-  return localStorage.getItem(SEP_KEY) === 'colon' ? 'colon' : 'comma';
+  const v = localStorage.getItem(SEP_KEY);
+  return v in SEP_WORDS ? v : 'comma';
 }
 function saveSeparator(v) {
-  localStorage.setItem(SEP_KEY, v === 'colon' ? 'colon' : 'comma');
+  localStorage.setItem(SEP_KEY, v in SEP_WORDS ? v : 'comma');
 }
 
-// Which way bulk add reads the box: 'lines' (one card per line, the default) or 'blocks' (blank lines between cards).
+// How the box is read: 'notes' (default), 'lines' (one card per line) or 'blocks' (blank lines between cards).
 const BULK_MODE_KEY = 'carduretor_bulk_mode';
+const BULK_MODES = ['notes', 'lines', 'blocks'];
 function loadBulkMode() {
-  return localStorage.getItem(BULK_MODE_KEY) === 'blocks' ? 'blocks' : 'lines';
+  const v = localStorage.getItem(BULK_MODE_KEY);
+  return BULK_MODES.includes(v) ? v : 'notes';
 }
 function saveBulkMode(v) {
-  localStorage.setItem(BULK_MODE_KEY, v === 'blocks' ? 'blocks' : 'lines');
+  localStorage.setItem(BULK_MODE_KEY, BULK_MODES.includes(v) ? v : 'notes');
+}
+
+// Where front and back split in a line: a tab if there is one, else the first separator.
+// Colons and commas between digits (10:30, 1,000) and in links (https://) don't count. -1 = none.
+function sepIndex(line, sep = 'comma') {
+  const tab = line.indexOf('\t');
+  if (tab >= 0) return tab;
+  const chars = sep === 'colon' ? ':' : sep === 'either' ? ':,' : ',';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (!chars.includes(ch)) continue;
+    if (/\d/.test(line[i - 1] || '') && /\d/.test(line[i + 1] || '')) continue;
+    if (ch === ':' && line.startsWith('//', i + 1)) continue;
+    return i;
+  }
+  return -1;
+}
+
+const unescapeBulk = s => s.replace(/\\n/g, '\n'); // a typed \n is a new line on the card
+
+// "front, back", "front: back" or "front<TAB>back" -> [front, back]; null if there is no separator.
+function parseBulkLine(line, sep = 'comma') {
+  const i = sepIndex(line, sep);
+  if (i < 0) return null;
+  const front = unescapeBulk(line.slice(0, i).trim());
+  const back = unescapeBulk(line.slice(i + 1).trim());
+  return front || back ? [front, back] : null;
 }
 
 // Text -> blocks of lines, split at blank lines (spaces-only lines count as blank).
@@ -1008,26 +1045,97 @@ function splitBlocks(text) {
   return text.replace(/\r/g, '').split(/\n[ \t]*\n/).map(b => b.replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, '')).filter(b => b.trim());
 }
 
-// One block: first line is the front, the lines under it are the back (bullets and indents kept).
-// A block that is a single line can still be "front, back" / "front: back" / "front<TAB>back".
+// One block (the text between blank lines) is one card. Its first line is read like a front line
+// in notes: all bold -> the front; with a separator -> before it is the front, after it starts the
+// back; otherwise the whole line is the front. The lines under it are the back (bullets and indents kept).
 function parseBlock(block, sep = 'comma') {
   const lines = block.split('\n');
-  if (lines.length === 1) return parseBulkLine(lines[0], sep);
-  const front = lines[0].trim();
-  const back = lines.slice(1).join('\n').replace(/^\s*\n/, '').trimEnd().replace(/^[ \t]+/, '');
-  return front || back ? [front, back] : null;
+  const head = frontLine(lines[0].trim(), sep);
+  const first = head ? head.front : plainFront(lines[0].trim());
+  const back = [head && head.rest ? head.rest : null, ...lines.slice(1)].filter(l => l !== null)
+    .join('\n').replace(/^(?:[ \t]*\n)+/, '').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/^[ \t]+/, '');
+  if (!back.trim()) return null; // a front with nothing to go on the back (one line, no separator)
+  return first ? [first, unescapeBulk(back)] : null;
 }
 
-// "front, back", "front: back" or "front<TAB>back" -> [front, back]; null if there is no separator.
-// A tab always works. A typed \n inside a line becomes a new line on the card.
-function parseBulkLine(line, sep = 'comma') {
-  let i = line.indexOf('\t');
-  if (i < 0) i = line.indexOf(sep === 'colon' ? ':' : ',');
-  if (i < 0) return null;
-  const unescape = s => s.trim().replace(/\\n/g, '\n');
-  const front = unescape(line.slice(0, i));
-  const back = unescape(line.slice(i + 1));
-  return front || back ? [front, back] : null;
+const BULLET_LINE = /^\s*(?:[-*•+]|\d+[.)])\s+/;
+
+// A line that is all bold ("**Wordsworth:**", "**Wordsworth**:") -> what's inside; else null.
+function boldLineText(t) {
+  const m = /^(\*\*|__)(.+?)\1\s*[:,]?$/.exec(t);
+  return m && !m[2].includes(m[1]) ? m[2] : null;
+}
+
+// A front as plain text: no bold or italic marks, no trailing colon or comma.
+function plainFront(s) {
+  s = s.replace(/\*\*|__/g, '').trim();
+  const m = /^([*_])(.+)\1$/.exec(s);
+  if (m) s = m[2].trim();
+  return unescapeBulk(s.replace(/\s*[:,]\s*$/, '').trim());
+}
+
+// A line that starts a card -> {front, rest}: all bold ("**Wordsworth:**") -> front, nothing after;
+// with a separator ("Shelley: Frankenstein") -> what's before it, and what's after it. Else null.
+function frontLine(t, sep) {
+  const bold = boldLineText(t);
+  if (bold !== null && plainFront(bold)) return { front: plainFront(bold), rest: '' };
+  const i = sepIndex(t, sep);
+  if (i <= 0) return null;
+  const head = t.slice(0, i);
+  let rest = t.slice(i + 1);
+  // A mark opened before the separator closes after it ("**Wordsworth:** Author of"): drop the closer.
+  if ((head.match(/\*\*/g) || []).length % 2) rest = rest.replace(/^\s*\*\*/, '');
+  if ((head.match(/__/g) || []).length % 2) rest = rest.replace(/^\s*__/, '');
+  if ((head.replace(/\*\*/g, '').match(/\*/g) || []).length % 2) rest = rest.replace(/^\s*\*(?!\*)/, '');
+  const front = plainFront(head);
+  return front ? { front, rest: unescapeBulk(rest.trim()) } : null;
+}
+
+// Notes: a line that is all bold, or that has a separator, starts a card (bullets and indented
+// lines never do). Bold line: the line is the front, the lines under it the back. Separator line:
+// before it is the front, after it (plus the lines under it) the back. A back runs to the next front.
+function parseNotes(text, sep = 'comma') {
+  const cards = [];
+  let cur = null, lead = 0, empty = 0;
+  const finish = () => {
+    if (!cur) return;
+    const back = cur.back.join('\n').replace(/^(?:[ \t]*\n)+/, '').replace(/\n{3,}/g, '\n\n').trimEnd();
+    if (back.trim()) cards.push([cur.front, back]); else empty++;
+    cur = null;
+  };
+  for (const line of text.replace(/\r/g, '').split('\n')) {
+    const t = line.trim();
+    const head = t && !BULLET_LINE.test(line) && !/^\s/.test(line) ? frontLine(t, sep) : null;
+    if (head) {
+      finish();
+      cur = { front: head.front, back: head.rest ? [head.rest] : [] };
+      continue;
+    }
+    if (cur) cur.back.push(unescapeBulk(line));
+    else if (t) lead++;
+  }
+  finish();
+  const skipped = [];
+  if (lead) skipped.push(`${plural(lead, 'line', 'lines')} before the first front`);
+  if (empty) skipped.push(`${plural(empty, 'front', 'fronts')} with nothing under ${empty === 1 ? 'it' : 'them'}`);
+  return { cards, skipped };
+}
+
+// The box -> {cards: [[front, back]], skipped: ['3 lines with no comma or tab', …]}.
+function parseBulk(text, mode, sep) {
+  if (mode === 'notes') return parseNotes(text, sep);
+  const blocks = mode === 'blocks';
+  const entries = blocks ? splitBlocks(text) : text.split('\n').filter(l => l.trim());
+  const cards = [];
+  let bad = 0;
+  for (const e of entries) {
+    const pair = blocks ? parseBlock(e, sep) : parseBulkLine(e, sep);
+    if (pair) cards.push(pair); else bad++;
+  }
+  const skipped = !bad ? []
+    : blocks ? [`${plural(bad, 'block', 'blocks')} with only one line (a front needs a back under it, or a ${SEP_WORDS[sep]} or tab)`]
+      : [`${plural(bad, 'line', 'lines')} with no ${SEP_WORDS[sep]} or tab`];
+  return { cards, skipped };
 }
 
 const STATUS_LABEL = { 0: 'Missed', 1: 'Right', 2: 'New' };

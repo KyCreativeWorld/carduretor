@@ -708,6 +708,16 @@ input[type="color"]::-moz-color-swatch {
   color: var(--muted);
 }
 
+.bulk-preview {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.bulk-preview:empty {
+  display: none;
+}
+
 .bulk-sep[hidden] {
   display: none;
 }
