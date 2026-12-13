@@ -1,7 +1,12 @@
 // Sync with the Google Sheet through the Apps Script web app.
 // Each sync: send queued operations, receive the sheet's full card list, merge it in.
 // Works offline: nothing is lost if a sync fails, operations stay queued.
-// The URL and token are stored on this device only (localStorage), never in the repo.
+// Everyone links to the same sheet with the same passcode; each person's cards live in
+// their own tab, picked by the name they type. The passcode (token) and name are stored
+// on this device only (localStorage), never in the repo.
+
+// The Apps Script web app the app links to. Not a secret: without the passcode it does nothing.
+const SHEET_URL = 'https://script.google.com/macros/s/AKfycbzB_Wtnd_ya9KUimyGrjwg9iAVwSVikyAuUsZfsFt6xkMHqtXZBsq__kO_tcIn4bHc75w/exec';
 
 const Sync = (() => {
   const KEY = 'carduretor_sync';
@@ -40,8 +45,7 @@ const Sync = (() => {
 
   // Tapping the sync icon: the full status, and a button to sync right away.
   async function showDetails() {
-    const { url, token } = config();
-    const ready = url && token;
+    const ready = isReady(config());
     const choice = await openModal({
       title: 'Sync',
       message: statusEl.textContent || 'Not synced yet',
@@ -49,7 +53,7 @@ const Sync = (() => {
         { label: 'Close', value: null, secondary: true },
         ready
           ? { label: 'Sync now', primary: true, value: 'sync' }
-          : { label: 'Set up sync', primary: true, value: 'setup' },
+          : { label: 'Link to the sheet', primary: true, value: 'setup' },
       ],
     });
     if (choice === 'sync') sync();
@@ -57,31 +61,79 @@ const Sync = (() => {
   }
 
   // ---- settings ----
+  // Saved settings: {url, token, name, skipped}. url falls back to the built-in SHEET_URL.
   function config() {
-    try { return JSON.parse(localStorage.getItem(KEY)) || {}; }
-    catch { return {}; }
+    let c;
+    try { c = JSON.parse(localStorage.getItem(KEY)) || {}; }
+    catch { c = {}; }
+    return { ...c, url: c.url || SHEET_URL };
   }
 
-  async function configure() {
+  function save(c) {
+    const { url, ...rest } = c;
+    localStorage.setItem(KEY, JSON.stringify(url && url !== SHEET_URL ? c : rest));
+  }
+
+  const isReady = c => !!(c.url && c.token && c.name);
+  const sameName = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+
+  // Name + passcode (and the web app URL, tucked away when it's built in).
+  // first: shown on its own when the app opens unlinked; "Not now" stops it asking again.
+  async function configure(first = false) {
     const c = config();
-    const url = h('input', {
-      type: 'text', className: 'dialog-input', value: c.url || '',
-      placeholder: 'https://script.google.com/macros/s/…/exec',
-      autocapitalize: 'off', autocomplete: 'off', spellcheck: false,
+    const input = (props) => h('input', { className: 'dialog-input', autocomplete: 'off', ...props });
+    const name = input({ type: 'text', value: c.name || '', placeholder: 'Your name', autocapitalize: 'words', maxLength: 30 });
+    const token = input({ type: 'password', value: c.token || '', placeholder: 'Passcode' });
+    const url = input({
+      type: 'text', value: c.url === SHEET_URL ? '' : c.url, placeholder: SHEET_URL || 'https://script.google.com/macros/s/…/exec',
+      autocapitalize: 'off', spellcheck: false,
     });
-    const token = h('input', { type: 'password', className: 'dialog-input', value: c.token || '', placeholder: 'Token', autocomplete: 'off' });
+    const error = h('p', { className: 'sync-error', role: 'alert' });
+    const urlField = [h('label', { className: 'field-label' }, 'Web app URL'), url];
+    const content = [
+      h('label', { className: 'field-label' }, 'Name'), name,
+      h('label', { className: 'field-label' }, 'Passcode'), token,
+      SHEET_URL ? h('details', { className: 'sync-advanced' }, h('summary', {}, 'Advanced'), ...urlField) : urlField,
+      error,
+    ].flat();
     const saved = await openModal({
-      title: 'Sync settings',
-      message: 'Paste your Apps Script web app URL (it ends in /exec) and your token. They are saved on this device only.',
-      content: [h('label', { className: 'field-label' }, 'Web app URL'), url, h('label', { className: 'field-label' }, 'Token'), token],
-      focus: url,
+      title: first ? 'Link to the Google Sheet' : 'Sync settings',
+      message: 'Enter your name and the passcode to back up your cards and sync them across your devices. '
+        + 'Each person\'s cards are kept separately under their name. Both are saved on this device only.',
+      content,
+      focus: c.name ? token : name,
       buttons: [
-        { label: 'Cancel', value: null, secondary: true },
-        { label: 'Save', primary: true, value: () => ({ url: url.value.trim(), token: token.value.trim() }) },
+        { label: first ? 'Not now' : 'Cancel', value: null, secondary: true },
+        {
+          label: first ? 'Link' : 'Save', primary: true, value: () => {
+            const v = { name: name.value.trim().replace(/\s+/g, ' '), token: token.value.trim(), url: url.value.trim() || SHEET_URL };
+            const missing = !v.name ? name : !v.token ? token : !v.url ? url : null;
+            if (!missing) return v;
+            error.textContent = `Enter ${missing === name ? 'your name' : missing === token ? 'the passcode' : 'the web app URL'}.`;
+            if (missing === url && SHEET_URL) url.closest('details').open = true;
+            missing.focus();
+          },
+        },
       ],
     });
-    if (!saved) return;
-    localStorage.setItem(KEY, JSON.stringify(saved));
+    if (!saved) {
+      if (first) save({ ...c, skipped: true });
+      return;
+    }
+    // A different person on this device: their cards replace the ones here.
+    if (c.name && !sameName(c.name, saved.name) && (await DB.all()).length) {
+      const n = await DB.pendingCount();
+      const ok = await confirmDialog({
+        title: `Switch to ${saved.name}?`,
+        message: `This device will show ${saved.name}'s cards from the sheet instead of ${c.name}'s.`
+          + (n ? ` ${plural(n, 'change', 'changes')} not synced yet will be lost.` : ''),
+        confirmText: 'Switch', danger: true,
+      });
+      if (!ok) return;
+      await DB.clearAll();
+      refreshView();
+    }
+    save(saved);
     sync();
   }
 
@@ -117,8 +169,8 @@ const Sync = (() => {
 
   // ---- sync ----
   async function sync() {
-    const { url, token } = config();
-    if (!url || !token) { await showStatus('Sync not set up. Tap the gear to add your Google Sheet.', true); return; }
+    const { url, token, name } = config();
+    if (!url || !token || !name) { await showStatus('Not linked to the Google Sheet. Tap the gear to link.', true); return; }
     if (!navigator.onLine) { await showStatus('Offline', true); return; }
     if (running) { again = true; return; }
     running = true;
@@ -127,7 +179,7 @@ const Sync = (() => {
         again = false;
         await showStatus('Syncing…');
         const ops = await DB.pendingOps();
-        const data = await post(url, { token, ops });
+        const data = await post(url, { token, name, ops });
         await DB.applySync(ops.map(o => o.seq), data.cards);
         oldScript = !(data.version >= 3);
       } while (again);
@@ -153,6 +205,9 @@ const Sync = (() => {
   window.addEventListener('online', () => sync());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
   sync();
+  // Opened without a link: ask once (the gear asks again any time).
+  const c0 = config();
+  if (!isReady(c0) && c0.url && !c0.skipped) configure(true);
 
   return { sync, configure };
 })();

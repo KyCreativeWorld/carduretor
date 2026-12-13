@@ -1,7 +1,10 @@
 /**
  * Carduretor sync endpoint (Google Apps Script web app, bound to the sheet).
  *
- * Sheet tab "Cards" columns:
+ * Each person has their own tab, "Cards - <name>", made the first time they sync.
+ * The app sends the name the person typed in its sync settings, plus the shared passcode.
+ *
+ * Tab columns:
  *   id | class | set | front | back | status | updated_at | status_updated_at | deleted | class_folder | set_folder | class_color
  *   status: 0 = wrong, 1 = right, 2 = not tested / reset
  *   class_folder / set_folder: optional folder names ('' = no folder)
@@ -11,13 +14,18 @@
  * and each carries the time it happened on the device. An operation only
  * applies if it is newer than what the sheet already has for that card.
  *
- * SETUP: change TOKEN below to a long random string, then deploy as a web app
- * (Execute as: Me, Who has access: Anyone). Do NOT commit your real token.
+ * SETUP: change TOKEN below to a long random string (this is the passcode people
+ * type in the app), then deploy as a web app (Execute as: Me, Who has access: Anyone).
+ * Do NOT commit your real token.
+ *
+ * Upgrading from the single "Cards" tab: rename that tab to "Cards - <your name>"
+ * (the name you'll type in the app) so your cards stay yours.
  */
 
 const TOKEN = 'CHANGE-ME';
 const API_VERSION = 3; // 2 = folders, 3 = class colors
-const SHEET_NAME = 'Cards';
+const TAB_PREFIX = 'Cards - '; // + the person's name
+const MAX_NAME = 30;
 const HEADERS = ['id', 'class', 'set', 'front', 'back', 'status', 'updated_at', 'status_updated_at', 'deleted', 'class_folder', 'set_folder', 'class_color'];
 const EDITABLE_FIELDS = ['class', 'set', 'front', 'back', 'class_folder', 'set_folder', 'class_color'];
 const TEXT_COLUMNS = [1, 7, 8]; // kept as plain text so Sheets never turns timestamps into dates
@@ -58,6 +66,16 @@ function cleanTs_(ts, nowIso) {
   if (!/^\d{4}-\d\d-\d\dT/.test(ts) || isNaN(Date.parse(ts))) return nowIso;
   const maxIso = new Date(Date.parse(nowIso) + MAX_FUTURE_MS).toISOString();
   return ts > maxIso ? nowIso : ts;
+}
+
+// A person's name as typed in the app, made safe for a tab name: letters, numbers,
+// spaces and . _ ' - only, extra spaces squeezed out, at most MAX_NAME long. '' = no name.
+function personName_(v) {
+  return str_(v).replace(/[^\p{L}\p{N} ._'-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME).trim();
+}
+
+function tabName_(name) {
+  return TAB_PREFIX + name;
 }
 
 function isBlankRow_(r) {
@@ -207,10 +225,12 @@ function dirtyBlocks_(cards, values, firstRow) {
 // Apps Script glue
 // ====================================================================
 
-function getSheet_() {
+// The person's tab (names match whatever the capitals: "Sam" and "sam" are the same person).
+function getSheet_(name) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sh = ss.getSheetByName(SHEET_NAME);
-  if (!sh) sh = ss.insertSheet(SHEET_NAME);
+  const want = tabName_(name).toLowerCase();
+  let sh = ss.getSheets().find(t => t.getName().toLowerCase() === want);
+  if (!sh) sh = ss.insertSheet(tabName_(name));
   const header = sh.getRange(1, 1, 1, HEADERS.length).getValues()[0];
   if (header.some(v => v === '')) {
     // New sheet, or an older one missing the newer columns: fill in only the blank headers.
@@ -223,11 +243,11 @@ function getSheet_() {
   return sh;
 }
 
-function sync_(ops) {
+function sync_(ops, name) {
   const lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try {
-    const sh = getSheet_();
+    const sh = getSheet_(name);
     const now = new Date().toISOString();
     const last = sh.getLastRow();
     const values = last >= 2 ? sh.getRange(2, 1, last - 1, HEADERS.length).getValues() : [];
@@ -254,22 +274,25 @@ function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-function handle_(token, ops) {
+function handle_(token, name, ops) {
   if (TOKEN === 'CHANGE-ME') return json_({ ok: false, error: 'Set TOKEN in the script first.' });
-  if (token !== TOKEN) return json_({ ok: false, error: 'Bad token.' });
+  if (token !== TOKEN) return json_({ ok: false, error: 'Wrong passcode.' });
+  name = personName_(name);
+  if (!name) return json_({ ok: false, error: 'Add your name in the sync settings (update the app if there is no name box).' });
   try {
-    return json_(sync_(ops));
+    return json_(sync_(ops, name));
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }
 }
 
-// Read-only check: open <web app URL>?token=YOUR_TOKEN in a browser.
+// Read-only check: open <web app URL>?token=YOUR_TOKEN&name=YOUR_NAME in a browser.
 function doGet(e) {
-  return handle_(e && e.parameter && e.parameter.token, []);
+  const p = (e && e.parameter) || {};
+  return handle_(p.token, p.name, []);
 }
 
-// The app posts text/plain JSON ({token, ops}) so the browser sends no CORS preflight.
+// The app posts text/plain JSON ({token, name, ops}) so the browser sends no CORS preflight.
 function doPost(e) {
   let body;
   try {
@@ -277,14 +300,14 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: 'Bad request.' });
   }
-  return handle_(body.token, Array.isArray(body.ops) ? body.ops : []);
+  return handle_(body.token, body.name, Array.isArray(body.ops) ? body.ops : []);
 }
 
 // Simple trigger: runs automatically on manual edits in the sheet.
 function onEdit(e) {
   if (!e || !e.range) return;
   const sh = e.range.getSheet();
-  if (sh.getName() !== SHEET_NAME) return;
+  if (!sh.getName().startsWith(TAB_PREFIX)) return;
   const r0 = Math.max(e.range.getRow(), 2);
   const r1 = e.range.getLastRow();
   if (r1 < r0) return;

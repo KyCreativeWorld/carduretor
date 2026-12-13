@@ -281,6 +281,11 @@ const DB = (() => {
     });
   }
 
-  const api = { all, get, add, update, updateMany, setStatus, remove, removeMany, importCards, pendingOps, pendingCount, applySync, onChange: null };
+  // Forget every card and unsent change on this device (switching to another person's cards).
+  function clearAll() {
+    return withTx('readwrite', (cards, outbox) => { cards.clear(); outbox.clear(); });
+  }
+
+  const api = { all, get, add, update, updateMany, setStatus, remove, removeMany, importCards, pendingOps, pendingCount, applySync, clearAll, onChange: null };
   return api;
 })();

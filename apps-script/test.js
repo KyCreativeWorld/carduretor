@@ -8,7 +8,7 @@ const code = fs.readFileSync(path.join(__dirname, 'Code.gs'), 'utf8');
 const ctx = vm.createContext({});
 vm.runInContext(code, ctx);
 const api = vm.runInContext(
-  '({cardsFromRows_, applyOps_, touchRow_, cleanTs_, toStatus_, rowToCard_, cardToRow_, dirtyBlocks_, publicCard_, color_})', ctx);
+  '({cardsFromRows_, applyOps_, touchRow_, cleanTs_, toStatus_, rowToCard_, cardToRow_, dirtyBlocks_, publicCard_, color_, personName_, tabName_})', ctx);
 
 let n = 0;
 const newId = () => 'gen-' + (++n);
@@ -244,6 +244,16 @@ test('class color: round-trips, only valid #rrggbb accepted, edits follow the us
   api.applyOps_(cards, [{ type: 'edit', id: 'b', fields: { class_color: 'not a color' }, ts: T(8) }], NOW, newId);
   assert.strictEqual(by(cards, 'b').class_color, '');            // junk clears it, never stored
   assert.strictEqual(by(load([[...row('c', 'z', 1, T(1), T(1)), '', '']]), 'c').class_color, ''); // old 11-column row
+});
+
+test('names are cleaned into safe, per-person tab names', () => {
+  assert.strictEqual(api.personName_('  Sam   Lee '), 'Sam Lee');
+  assert.strictEqual(api.personName_("O'Brien-Núñez"), "O'Brien-Núñez");
+  assert.strictEqual(api.personName_('a/b:c*[d]?'), 'abcd');
+  assert.strictEqual(api.personName_('   '), '');
+  assert.strictEqual(api.personName_(undefined), '');
+  assert.strictEqual(api.personName_('x'.repeat(50)).length, 30);
+  assert.strictEqual(api.tabName_('Sam'), 'Cards - Sam');
 });
 
 let failed = 0;
