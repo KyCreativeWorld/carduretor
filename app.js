@@ -913,28 +913,42 @@ function renderSet(cards) {
     app.querySelector('textarea')?.focus();
   };
 
+  const modeSelect = h('select', { className: 'dialog-select', 'aria-label': 'How the cards are split up' },
+    h('option', { value: 'lines' }, 'one per line'), h('option', { value: 'blocks' }, 'separated by blank lines'));
+  modeSelect.value = loadBulkMode();
   const sepSelect = h('select', { className: 'dialog-select', 'aria-label': 'Separator between front and back' },
     h('option', { value: 'comma' }, 'Comma ( , )'), h('option', { value: 'colon' }, 'Colon ( : )'));
   sepSelect.value = loadSeparator();
+  const sepLabel = h('label', { className: 'bulk-sep' }, 'Front and back are split by a', sepSelect);
   const sepWord = () => (sepSelect.value === 'colon' ? 'colon' : 'comma');
   const bulk = richPaste(h('textarea', { rows: 6 }));
   const paintBulkHint = () => {
     const ch = sepSelect.value === 'colon' ? ':' : ',';
-    bulk.placeholder = `One card per line:\nfront${ch} back\n(the first ${sepWord()} splits; use a tab instead if the front has one. Type \\n inside a line for a new line, like bullets.)`;
+    const blocks = modeSelect.value === 'blocks';
+    sepLabel.hidden = blocks;
+    bulk.placeholder = blocks
+      ? 'Leave a blank line between cards. The first line is the front, everything under it is the back:\n\nParts of a cell\n- nucleus\n- membrane\n\nMitosis\n- prophase\n- metaphase'
+      : `One card per line:\nfront${ch} back\n(the first ${sepWord()} splits; use a tab instead if the front has one. Type \\n inside a line for a new line, like bullets.)`;
   };
   paintBulkHint();
+  modeSelect.addEventListener('change', () => { saveBulkMode(modeSelect.value); paintBulkHint(); });
   sepSelect.addEventListener('change', () => { saveSeparator(sepSelect.value); paintBulkHint(); });
   const addBulk = async () => {
+    const blocks = modeSelect.value === 'blocks';
+    const entries = blocks ? splitBlocks(bulk.value) : bulk.value.split('\n').filter(l => l.trim());
     let added = 0;
     let skipped = 0;
-    for (const line of bulk.value.split('\n')) {
-      if (!line.trim()) continue;
-      const pair = parseBulkLine(line, sepSelect.value);
+    for (const entry of entries) {
+      const pair = blocks ? parseBlock(entry, sepSelect.value) : parseBulkLine(entry, sepSelect.value);
       if (!pair) { skipped++; continue; }
       await DB.add({ cls: state.cls, set: state.set, front: pair[0], back: pair[1], classFolder, setFolder, classColor });
       added++;
     }
-    if (skipped) await notify(`Added ${added} cards. Skipped ${skipped} lines with no ${sepWord()} or tab.`, 'Bulk add');
+    if (skipped) {
+      await notify(blocks
+        ? `Added ${added} cards. Skipped ${plural(skipped, 'block', 'blocks')} with only one line (a front needs a back under it, or a ${sepWord()} or tab).`
+        : `Added ${added} cards. Skipped ${skipped} lines with no ${sepWord()} or tab.`, 'Bulk add');
+    }
     await render();
   };
 
@@ -952,7 +966,7 @@ function renderSet(cards) {
     h('p', { className: 'format-tip' }, 'Formatting: *italic*  **bold**  ~~crossed out~~  `code`. Start a line with - for a bullet or 1. for a numbered list. Pasting from Docs, Word or a web page keeps its formatting.'),
     h('details', { className: 'panel' },
       h('summary', {}, 'Bulk add'),
-      h('div', { className: 'bulk' }, h('label', { className: 'bulk-sep' }, 'Front and back are split by a', sepSelect), bulk, h('button', { onclick: addBulk }, 'Add all')),
+      h('div', { className: 'bulk' }, h('label', { className: 'bulk-sep' }, 'Cards are', modeSelect), sepLabel, bulk, h('button', { onclick: addBulk }, 'Add all')),
     ),
     h('div', { className: 'section-row' },
       section(`Cards · ${setCards.length}`),
@@ -978,6 +992,30 @@ function loadSeparator() {
 }
 function saveSeparator(v) {
   localStorage.setItem(SEP_KEY, v === 'colon' ? 'colon' : 'comma');
+}
+
+// Which way bulk add reads the box: 'lines' (one card per line, the default) or 'blocks' (blank lines between cards).
+const BULK_MODE_KEY = 'carduretor_bulk_mode';
+function loadBulkMode() {
+  return localStorage.getItem(BULK_MODE_KEY) === 'blocks' ? 'blocks' : 'lines';
+}
+function saveBulkMode(v) {
+  localStorage.setItem(BULK_MODE_KEY, v === 'blocks' ? 'blocks' : 'lines');
+}
+
+// Text -> blocks of lines, split at blank lines (spaces-only lines count as blank).
+function splitBlocks(text) {
+  return text.replace(/\r/g, '').split(/\n[ \t]*\n/).map(b => b.replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, '')).filter(b => b.trim());
+}
+
+// One block: first line is the front, the lines under it are the back (bullets and indents kept).
+// A block that is a single line can still be "front, back" / "front: back" / "front<TAB>back".
+function parseBlock(block, sep = 'comma') {
+  const lines = block.split('\n');
+  if (lines.length === 1) return parseBulkLine(lines[0], sep);
+  const front = lines[0].trim();
+  const back = lines.slice(1).join('\n').replace(/^\s*\n/, '').trimEnd().replace(/^[ \t]+/, '');
+  return front || back ? [front, back] : null;
 }
 
 // "front, back", "front: back" or "front<TAB>back" -> [front, back]; null if there is no separator.

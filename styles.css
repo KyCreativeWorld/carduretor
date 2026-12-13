@@ -708,6 +708,10 @@ input[type="color"]::-moz-color-swatch {
   color: var(--muted);
 }
 
+.bulk-sep[hidden] {
+  display: none;
+}
+
 .bulk-sep .dialog-select {
   width: auto;
   margin: 0;
