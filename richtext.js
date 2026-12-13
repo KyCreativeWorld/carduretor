@@ -73,3 +73,119 @@ function richText(text) {
 function setRich(el, text) {
   el.replaceChildren(...richText(text));
 }
+
+// ---- pasting ----
+// Copying from Docs, Word, Notes, a web page or a spreadsheet puts formatted text on the
+// clipboard. A plain text box would drop it; this turns it into the marks above instead.
+
+const RT_BLOCKS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'ARTICLE', 'BLOCKQUOTE', 'PRE', 'TABLE']);
+
+// Marks around `text`, kept off any spaces at its edges (** bold ** wouldn't count as bold).
+function rtWrap(text, mark) {
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+  return m[2] ? m[1] + mark + m[2] + mark + m[3] : text;
+}
+
+// Characters in pasted text that would turn into formatting get a backslash.
+function rtEscape(text) {
+  return text
+    .replace(/[\\*`~]/g, '\\$&')
+    .replace(/(^|[^\w])_|_(?=[^\w]|$)/g, m => m.replace('_', '\\_'));
+}
+
+function rtIsBold(el, inherited) {
+  const w = el.style && el.style.fontWeight;
+  if (w) return w === 'bold' || w === 'bolder' || Number(w) >= 600; // Docs wraps everything in <b style="font-weight:normal">
+  return inherited || /^(B|STRONG|TH|H[1-6])$/.test(el.tagName);
+}
+
+function rtIsItalic(el, inherited) {
+  const s = el.style && el.style.fontStyle;
+  if (s) return s === 'italic' || s === 'oblique';
+  return inherited || /^(I|EM|CITE)$/.test(el.tagName);
+}
+
+function rtIsStruck(el, inherited) {
+  const d = (el.style && (el.style.textDecoration || el.style.textDecorationLine)) || '';
+  return inherited || /^(S|STRIKE|DEL)$/.test(el.tagName) || d.includes('line-through');
+}
+
+// Formatted clipboard HTML -> text with our marks. Never inserts the HTML anywhere.
+function htmlToMarkup(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script, style, head, template').forEach(n => n.remove());
+
+  function walk(node, ctx) {
+    if (node.nodeType === 3) {
+      const t = ctx.pre ? node.nodeValue : node.nodeValue.replace(/\s+/g, ' ');
+      return t ? (ctx.code ? t : rtEscape(t)) : '';
+    }
+    if (node.nodeType !== 1) return '';
+    const tag = node.tagName;
+    if (tag === 'BR') return '\n';
+    if (tag === 'IMG' || tag === 'SVG') return '';
+
+    const c = { ...ctx };
+    const wasBold = c.bold, wasItalic = c.italic, wasStruck = c.struck;
+    c.bold = rtIsBold(node, ctx.bold);
+    c.italic = rtIsItalic(node, ctx.italic);
+    c.struck = rtIsStruck(node, ctx.struck);
+    const mono = /^(CODE|TT|KBD|SAMP|PRE)$/.test(tag) || /mono|courier|consolas/i.test((node.style && node.style.fontFamily) || '');
+    if (mono && !ctx.code) c.code = true;
+    if (tag === 'PRE') c.pre = true;
+    if (tag === 'UL' || tag === 'OL') { c.depth = (ctx.depth ?? -1) + 1; c.counter = { n: Number(node.getAttribute('start') || 1), ordered: tag === 'OL' }; }
+
+    let inner;
+    if (tag === 'LI') {
+      const depth = Math.max(ctx.depth ?? 0, 0);
+      const marker = ctx.counter && ctx.counter.ordered ? `${ctx.counter.n++}. ` : '- ';
+      const body = [...node.childNodes].map(ch => walk(ch, c)).join('').replace(/^\n+|\n+$/g, '');
+      return `\n${'  '.repeat(depth)}${marker}${body.replace(/^\s+/, '')}`;
+    }
+    inner = [...node.childNodes].map(ch => walk(ch, c)).join('');
+    if (tag === 'TD' || tag === 'TH') return inner.trim() + '\t';
+
+    // Only mark what changed here, so nested bold-in-bold doesn't double up.
+    if (c.code && !ctx.code) inner = rtWrap(inner, '`');
+    else if (!ctx.code) {
+      if (c.struck && !wasStruck) inner = rtWrap(inner, '~~');
+      if (c.italic && !wasItalic) inner = rtWrap(inner, '*');
+      if (c.bold && !wasBold) inner = rtWrap(inner, '**');
+    }
+    if (tag === 'TR') inner = '\n' + inner.replace(/\t$/, ''); // rows are single lines
+    if ((tag === 'UL' || tag === 'OL') && ctx.depth === undefined) inner += '\n'; // items bring their own leading newline
+    if (RT_BLOCKS.has(tag)) inner = `\n${inner}\n`;
+    return inner;
+  }
+
+  const out = walk(doc.body, {});
+  return out
+    .replace(/(\S) {2,}/g, '$1 ')  // doubled spaces where formatting met a space
+    .replace(/[ \t]+\n/g, '\n')   // spaces left at line ends
+    .replace(/\n{2,}(?=[ ]*(?:- |\d+\. ))/g, '\n') // a list hugs the line above it
+    .replace(/\n{3,}/g, '\n\n')   // at most one blank line
+    .replace(/^\s*\n|\s+$/g, '')  // blank lines at the edges
+    .replace(/ /g, ' ');
+}
+
+// Does this clipboard HTML carry anything beyond plain text worth converting?
+function rtHasFormatting(html) {
+  return /<(b|strong|i|em|s|strike|del|code|ul|ol|li|tr|td|br|h[1-6]|p|div)\b|font-weight|font-style|line-through/i.test(html);
+}
+
+// Make a textarea turn formatted pastes into marks (plain pastes are left alone).
+function richPaste(box) {
+  box.addEventListener('paste', e => {
+    const html = e.clipboardData && e.clipboardData.getData('text/html');
+    if (!html || !rtHasFormatting(html)) return;
+    const text = htmlToMarkup(html);
+    if (!text) return;
+    e.preventDefault();
+    box.focus();
+    if (!document.execCommand('insertText', false, text)) { // keeps undo working where supported
+      box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  return box;
+}

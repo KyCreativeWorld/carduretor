@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.7.2';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -904,8 +904,8 @@ function renderSet(cards) {
   const classColor = inClass.length ? commonValue(inClass, 'class_color') : state.pendingColor;
   const setFolder = setCards.length ? commonValue(setCards, 'set_folder') : (state.setFolder || '');
 
-  const front = h('textarea', { rows: 2, placeholder: 'Front' });
-  const back = h('textarea', { rows: 2, placeholder: 'Back' });
+  const front = richPaste(h('textarea', { rows: 2, placeholder: 'Front' }));
+  const back = richPaste(h('textarea', { rows: 2, placeholder: 'Back' }));
   const addCard = async () => {
     if (!front.value.trim() && !back.value.trim()) return;
     await DB.add({ cls: state.cls, set: state.set, front: front.value.trim(), back: back.value.trim(), classFolder, setFolder, classColor });
@@ -917,7 +917,7 @@ function renderSet(cards) {
     h('option', { value: 'comma' }, 'Comma ( , )'), h('option', { value: 'colon' }, 'Colon ( : )'));
   sepSelect.value = loadSeparator();
   const sepWord = () => (sepSelect.value === 'colon' ? 'colon' : 'comma');
-  const bulk = h('textarea', { rows: 6 });
+  const bulk = richPaste(h('textarea', { rows: 6 }));
   const paintBulkHint = () => {
     const ch = sepSelect.value === 'colon' ? ':' : ',';
     bulk.placeholder = `One card per line:\nfront${ch} back\n(the first ${sepWord()} splits; use a tab instead if the front has one. Type \\n inside a line for a new line, like bullets.)`;
@@ -949,7 +949,7 @@ function renderSet(cards) {
     ),
     section('Add card'),
     h('div', { className: 'add-form' }, front, back, h('button', { className: 'primary', onclick: addCard }, 'Add')),
-    h('p', { className: 'format-tip' }, 'Formatting: *italic*  **bold**  ~~crossed out~~  `code`. Start a line with - for a bullet or 1. for a numbered list.'),
+    h('p', { className: 'format-tip' }, 'Formatting: *italic*  **bold**  ~~crossed out~~  `code`. Start a line with - for a bullet or 1. for a numbered list. Pasting from Docs, Word or a web page keeps its formatting.'),
     h('details', { className: 'panel' },
       h('summary', {}, 'Bulk add'),
       h('div', { className: 'bulk' }, h('label', { className: 'bulk-sep' }, 'Front and back are split by a', sepSelect), bulk, h('button', { onclick: addBulk }, 'Add all')),
@@ -1010,8 +1010,8 @@ function cardRow(card) {
 
 // Edit pop-up for one card: change the front and back, or delete it.
 async function editCard(card) {
-  const front = h('textarea', { className: 'dialog-input', rows: 3, value: card.front, 'aria-label': 'Front' });
-  const back = h('textarea', { className: 'dialog-input', rows: 3, value: card.back, 'aria-label': 'Back' });
+  const front = richPaste(h('textarea', { className: 'dialog-input', rows: 3, value: card.front, 'aria-label': 'Front' }));
+  const back = richPaste(h('textarea', { className: 'dialog-input', rows: 3, value: card.back, 'aria-label': 'Back' }));
   const result = await openModal({
     title: 'Edit card',
     className: 'edit-card',
