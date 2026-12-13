@@ -8,13 +8,16 @@
 
 const RT_ESCAPABLE = '\\*_~`-+';
 const RT_PRIVATE = 0xE000; // escaped characters are parked in the private-use area while parsing
+// Each rule: group 1 is the character just before the mark (kept as plain text; this stands in for
+// lookbehind, which older iPhones can't parse), group 2 is what's inside the marks. Marked text
+// never starts or ends with a space, and * or _ inside a word (2*3*4, snake_case) isn't a mark.
 const RT_INLINE = [
-  { tag: 'code', re: /`([^`]+)`/, raw: true },
-  { tag: 'strong', re: /\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*/ },
-  { tag: 'strong', re: /(?<![_\w])__(?=\S)([\s\S]+?)(?<=\S)__(?![_\w])/ },
-  { tag: 's', re: /~~(?=\S)([\s\S]+?)(?<=\S)~~/ },
-  { tag: 'em', re: /(?<![*\w])\*(?=[^\s*])([\s\S]+?)(?<=[^\s*])\*(?![*\w])/ },
-  { tag: 'em', re: /(?<![_\w])_(?=[^\s_])([\s\S]+?)(?<=[^\s_])_(?![_\w])/ },
+  { tag: 'code', re: /()`([^`]+)`/, raw: true },
+  { tag: 'strong', re: /()\*\*(\S(?:[\s\S]*?\S)?)\*\*/ },
+  { tag: 'strong', re: /(^|[^_\w])__(\S(?:[\s\S]*?\S)?)__(?![_\w])/ },
+  { tag: 's', re: /()~~(\S(?:[\s\S]*?\S)?)~~/ },
+  { tag: 'em', re: /(^|[^*\w])\*([^\s*](?:[\s\S]*?[^\s*])?)\*(?![*\w])/ },
+  { tag: 'em', re: /(^|[^_\w])_([^\s_](?:[\s\S]*?[^\s_])?)_(?![_\w])/ },
 ];
 
 function rtUnpark(text) {
@@ -28,13 +31,15 @@ function rtInline(text) {
     let best = null;
     for (const rule of RT_INLINE) {
       const m = rule.re.exec(text);
-      if (m && (!best || m.index < best.m.index)) best = { rule, m };
+      if (!m) continue;
+      const at = m.index + m[1].length; // where the mark itself starts
+      if (!best || at < best.at) best = { rule, m, at };
     }
     if (!best) { out.push(rtUnpark(text)); break; }
-    const { rule, m } = best;
-    if (m.index) out.push(rtUnpark(text.slice(0, m.index)));
+    const { rule, m, at } = best;
+    if (at) out.push(rtUnpark(text.slice(0, at)));
     const el = document.createElement(rule.tag);
-    el.append(...(rule.raw ? [rtUnpark(m[1])] : rtInline(m[1])));
+    el.append(...(rule.raw ? [rtUnpark(m[2])] : rtInline(m[2])));
     out.push(el);
     text = text.slice(m.index + m[0].length);
   }
