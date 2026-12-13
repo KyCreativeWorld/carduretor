@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -913,18 +913,28 @@ function renderSet(cards) {
     app.querySelector('textarea')?.focus();
   };
 
-  const bulk = h('textarea', { rows: 6, placeholder: 'One card per line:\nfront, back\n(first comma splits; use a tab instead if the front has commas)' });
+  const sepSelect = h('select', { className: 'dialog-select', 'aria-label': 'Separator between front and back' },
+    h('option', { value: 'comma' }, 'Comma ( , )'), h('option', { value: 'colon' }, 'Colon ( : )'));
+  sepSelect.value = loadSeparator();
+  const sepWord = () => (sepSelect.value === 'colon' ? 'colon' : 'comma');
+  const bulk = h('textarea', { rows: 6 });
+  const paintBulkHint = () => {
+    const ch = sepSelect.value === 'colon' ? ':' : ',';
+    bulk.placeholder = `One card per line:\nfront${ch} back\n(the first ${sepWord()} splits; use a tab instead if the front has one. Type \\n inside a line for a new line, like bullets.)`;
+  };
+  paintBulkHint();
+  sepSelect.addEventListener('change', () => { saveSeparator(sepSelect.value); paintBulkHint(); });
   const addBulk = async () => {
     let added = 0;
     let skipped = 0;
     for (const line of bulk.value.split('\n')) {
       if (!line.trim()) continue;
-      const pair = parseBulkLine(line);
+      const pair = parseBulkLine(line, sepSelect.value);
       if (!pair) { skipped++; continue; }
       await DB.add({ cls: state.cls, set: state.set, front: pair[0], back: pair[1], classFolder, setFolder, classColor });
       added++;
     }
-    if (skipped) await notify(`Added ${added} cards. Skipped ${skipped} lines with no comma or tab.`, 'Bulk add');
+    if (skipped) await notify(`Added ${added} cards. Skipped ${skipped} lines with no ${sepWord()} or tab.`, 'Bulk add');
     await render();
   };
 
@@ -939,9 +949,10 @@ function renderSet(cards) {
     ),
     section('Add card'),
     h('div', { className: 'add-form' }, front, back, h('button', { className: 'primary', onclick: addCard }, 'Add')),
+    h('p', { className: 'format-tip' }, 'Formatting: *italic*  **bold**  ~~crossed out~~  `code`. Start a line with - for a bullet or 1. for a numbered list.'),
     h('details', { className: 'panel' },
       h('summary', {}, 'Bulk add'),
-      h('div', { className: 'bulk' }, bulk, h('button', { onclick: addBulk }, 'Add all')),
+      h('div', { className: 'bulk' }, h('label', { className: 'bulk-sep' }, 'Front and back are split by a', sepSelect), bulk, h('button', { onclick: addBulk }, 'Add all')),
     ),
     h('div', { className: 'section-row' },
       section(`Cards · ${setCards.length}`),
@@ -960,13 +971,24 @@ function renderSet(cards) {
   );
 }
 
-// "front, back" or "front<TAB>back" -> [front, back]; null if there is no separator.
-function parseBulkLine(line) {
+// Which character splits front from back in bulk add: 'comma' (default) or 'colon'. Remembered on this device.
+const SEP_KEY = 'carduretor_bulk_separator';
+function loadSeparator() {
+  return localStorage.getItem(SEP_KEY) === 'colon' ? 'colon' : 'comma';
+}
+function saveSeparator(v) {
+  localStorage.setItem(SEP_KEY, v === 'colon' ? 'colon' : 'comma');
+}
+
+// "front, back", "front: back" or "front<TAB>back" -> [front, back]; null if there is no separator.
+// A tab always works. A typed \n inside a line becomes a new line on the card.
+function parseBulkLine(line, sep = 'comma') {
   let i = line.indexOf('\t');
-  if (i < 0) i = line.indexOf(',');
+  if (i < 0) i = line.indexOf(sep === 'colon' ? ':' : ',');
   if (i < 0) return null;
-  const front = line.slice(0, i).trim();
-  const back = line.slice(i + 1).trim();
+  const unescape = s => s.trim().replace(/\\n/g, '\n');
+  const front = unescape(line.slice(0, i));
+  const back = unescape(line.slice(i + 1));
   return front || back ? [front, back] : null;
 }
 
@@ -978,8 +1000,8 @@ function cardRow(card) {
   return h('li', {},
     h('button', { className: 'card-tile', onclick: () => editCard(card), 'aria-label': `Edit card: ${card.front}` },
       h('span', { className: 'card-text' },
-        h('span', { className: 'card-front' }, card.front || '—'),
-        h('span', { className: 'card-back' }, card.back || '—'),
+        h('span', { className: 'card-front' }, card.front.trim() ? richText(card.front) : '—'),
+        h('span', { className: 'card-back' }, card.back.trim() ? richText(card.back) : '—'),
       ),
       h('span', { className: `pill status-${status}` }, STATUS_LABEL[status]),
     ),
@@ -1141,7 +1163,7 @@ function renderStudy() {
   };
   const cardEl = h('button', { className: 'flashcard', onclick: flip, 'aria-label': 'Flip card' },
     h('span', { className: 'side' }, study.flipped ? 'Back' : 'Front'),
-    h('span', { className: 'face' }, study.flipped ? card.back : card.front),
+    h('span', { className: 'face' }, richText(study.flipped ? card.back : card.front)),
     h('span', { className: 'hint' }, study.flipped ? '' : 'Tap to flip', study.flipped ? null : h('span', { className: 'kbd-hint' }, ' (or press Space)')),
   );
 

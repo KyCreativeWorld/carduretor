@@ -306,7 +306,7 @@ function askCard({ card, title, message = '', buttons = [] }) {
   return new Promise(resolve => {
     let flipped = false, done = false;
     const side = h('span', { className: 'side' }, 'Front');
-    const face = h('span', { className: 'face' }, card.front);
+    const face = h('span', { className: 'face' }, ...richText(card.front));
     const hint = h('span', { className: 'hint' }, 'Tap to flip');
     const cardEl = h('button', { className: 'flashcard', onclick: () => flip(), 'aria-label': 'Flip card' }, side, face, hint);
     const slot = h('div', {});
@@ -320,7 +320,7 @@ function askCard({ card, title, message = '', buttons = [] }) {
       if (done) return;
       flipped = !flipped;
       side.textContent = flipped ? 'Back' : 'Front';
-      face.textContent = flipped ? card.back : card.front;
+      setRich(face, flipped ? card.back : card.front);
       hint.textContent = flipped ? '' : 'Tap to flip';
       slot.replaceChildren(flipped ? answerRow : flipRow);
     }

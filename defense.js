@@ -923,7 +923,7 @@ function tdPaintCard(d) {
   const ui = d.ui, card = d.card;
   if (!ui || !card) return;
   ui.side.textContent = d.flipped ? 'Back' : 'Front';
-  ui.face.textContent = d.flipped ? card.back : card.front;
+  setRich(ui.face, d.flipped ? card.back : card.front);
   ui.hint.textContent = d.flipped ? '' : 'Tap to flip';
   ui.card.classList.remove('flash-right', 'flash-wrong');
   ui.answerRow.querySelectorAll('button').forEach(b => { b.disabled = false; });
