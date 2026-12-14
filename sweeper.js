@@ -9,50 +9,50 @@
 // =====================================================================
 
 const Sweeper = (() => {
-  // Neighbors of (r, c) on an n × n board, as [r, c] pairs.
-  function around(n, r, c) {
+  // Neighbors of (r, c) on a board `rows` tall and `cols` wide, as [r, c] pairs.
+  function around(rows, cols, r, c) {
     const out = [];
     for (let dr = -1; dr <= 1; dr++) {
       for (let dc = -1; dc <= 1; dc++) {
         const rr = r + dr, cc = c + dc;
-        if ((dr || dc) && rr >= 0 && rr < n && cc >= 0 && cc < n) out.push([rr, cc]);
+        if ((dr || dc) && rr >= 0 && rr < rows && cc >= 0 && cc < cols) out.push([rr, cc]);
       }
     }
     return out;
   }
 
   // A board with `mines` mines, none on (sr, sc) or next to it, so the first break always opens an area.
-  // -> { n, mines, mine: bool[r][c], count: number[r][c] }
-  function generate(n, mines, sr, sc) {
-    const safe = new Set([sr * n + sc, ...around(n, sr, sc).map(([r, c]) => r * n + c)]);
+  // -> { rows, cols, mines, mine: bool[r][c], count: number[r][c] }
+  function generate(rows, cols, mines, sr, sc) {
+    const safe = new Set([sr * cols + sc, ...around(rows, cols, sr, sc).map(([r, c]) => r * cols + c)]);
     const spots = [];
-    for (let i = 0; i < n * n; i++) if (!safe.has(i)) spots.push(i);
+    for (let i = 0; i < rows * cols; i++) if (!safe.has(i)) spots.push(i);
     for (let i = spots.length - 1; i > 0; i--) { // shuffle
       const j = Math.floor(Math.random() * (i + 1));
       [spots[i], spots[j]] = [spots[j], spots[i]];
     }
-    const mine = Array.from({ length: n }, () => Array(n).fill(false));
-    spots.slice(0, Math.min(mines, spots.length)).forEach(i => { mine[Math.floor(i / n)][i % n] = true; });
-    const count = mine.map((row, r) => row.map((_, c) => around(n, r, c).filter(([rr, cc]) => mine[rr][cc]).length));
-    return { n, mines: Math.min(mines, spots.length), mine, count };
+    const mine = Array.from({ length: rows }, () => Array(cols).fill(false));
+    spots.slice(0, Math.min(mines, spots.length)).forEach(i => { mine[Math.floor(i / cols)][i % cols] = true; });
+    const count = mine.map((row, r) => row.map((_, c) => around(rows, cols, r, c).filter(([rr, cc]) => mine[rr][cc]).length));
+    return { rows, cols, mines: Math.min(mines, spots.length), mine, count };
   }
 
   // Break (r, c) on a board with `open` (Set of keys) and `flags` (Set of keys). Returns the
   // keys newly opened, in the order they spread (a zero opens its neighbors, and so on), each
   // with its distance from the break: [{ key, r, c, depth }]. Flags and opened boxes are left alone.
   function reveal(p, open, flags, r, c) {
-    const n = p.n, out = [];
+    const { rows, cols } = p, out = [];
     const queue = [[r, c, 0]];
-    const seen = new Set([r * n + c]);
+    const seen = new Set([r * cols + c]);
     while (queue.length) {
       const [rr, cc, depth] = queue.shift();
-      const key = rr * n + cc;
+      const key = rr * cols + cc;
       if (open.has(key) || flags.has(key) || p.mine[rr][cc]) continue;
       open.add(key);
       out.push({ key, r: rr, c: cc, depth });
       if (p.count[rr][cc] === 0) {
-        for (const [ar, ac] of around(n, rr, cc)) {
-          const k = ar * n + ac;
+        for (const [ar, ac] of around(rows, cols, rr, cc)) {
+          const k = ar * cols + ac;
           if (!seen.has(k)) { seen.add(k); queue.push([ar, ac, depth + 1]); }
         }
       }
@@ -61,7 +61,7 @@ const Sweeper = (() => {
   }
 
   // Every box without a mine is open.
-  const cleared = (p, open) => open.size === p.n * p.n - p.mines;
+  const cleared = (p, open) => open.size === p.rows * p.cols - p.mines;
 
   return { around, generate, reveal, cleared };
 })();
@@ -71,9 +71,10 @@ const Sweeper = (() => {
 // =====================================================================
 
 const SW_SIZES = [
-  { id: 'easy', name: 'Easy', n: 8, mines: 10 },
-  { id: 'medium', name: 'Medium', n: 10, mines: 18 },
-  { id: 'hard', name: 'Hard', n: 12, mines: 30 },
+  { id: 'easy', name: 'Easy', rows: 8, cols: 8, mines: 10 },
+  { id: 'medium', name: 'Medium', rows: 10, cols: 10, mines: 18 },
+  { id: 'hard', name: 'Hard', rows: 12, cols: 12, mines: 30 },
+  { id: 'expert', name: 'Expert', rows: 14, cols: 18, mines: 40 },
 ];
 const SW_QUIZ_EVERY = 15;   // clicks (breaks and flag changes) between quiz cards
 const SW_MINE_CARDS = 3;    // cards asked when a mine is broken...
@@ -145,7 +146,7 @@ function swRender(box, api) {
   if (!d.season) {
     const size = swSize(d.size);
     Object.assign(d, {
-      n: size.n, mines: size.mines,
+      rows: size.rows, cols: size.cols, mines: size.mines,
       season: swNextSeason(),
       flagColor: swFlagColor(api.cards),
       p: null, open: new Set(), flags: new Set(), defused: new Set(), exploded: null,
@@ -162,7 +163,7 @@ function swRender(box, api) {
 function swSizeButtons(selected, onPick) {
   const buttons = SW_SIZES.map(s => h('button', { type: 'button', className: 'preset', onclick: () => pick(s.id) },
     h('span', { className: 'preset-name' }, `${s.name}`),
-    h('span', { className: 'preset-note' }, `${s.n} × ${s.n} · ${s.mines} mines`)));
+    h('span', { className: 'preset-note' }, `${s.cols} × ${s.rows} · ${s.mines} mines`)));
   function pick(id) {
     buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(SW_SIZES[i].id === id)));
     onPick(id);
@@ -189,31 +190,31 @@ function swBuildSizes(box, d) {
   );
 }
 
-const swKey = (d, r, c) => r * d.n + c;
+const swKey = (d, r, c) => r * d.cols + c;
 
 // Spring: a few small flowers dot the unbroken blocks. Each is {color, corner}; breaking its block removes it.
 function swPlantSprouts(d) {
   d.flowers = new Map();
   if (d.season !== 'spring') return;
-  const keys = shuffle([...Array(d.n * d.n).keys()]).slice(0, Math.max(3, Math.round(d.n * d.n * 0.1)));
+  const keys = shuffle([...Array(d.rows * d.cols).keys()]).slice(0, Math.max(3, Math.round(d.rows * d.cols * 0.1)));
   for (const key of keys) {
     d.flowers.set(key, { color: SW_FLOWER_COLORS[Math.floor(Math.random() * SW_FLOWER_COLORS.length)], corner: Math.floor(Math.random() * 4) });
   }
 }
 
 function swBuildBoard(box, d) {
-  const { n } = d;
+  const { rows, cols } = d;
   const season = SW_SEASONS[d.season];
   if (!d.flowers || d.flowers.season !== d.season) { swPlantSprouts(d); d.flowers.season = d.season; }
   const timer = h('span', { className: 'sw-timer' });
   const quizNote = h('span', { className: 'sw-quiz-note' });
   const mineNote = h('span', { className: 'sw-mine-note' });
   const status = h('p', { className: 'sw-status', role: 'status' });
-  const grid = h('div', { className: `sw-grid season-${d.season}`, style: `--n:${n}`, role: 'grid', 'aria-label': `${season.name} field, ${n} by ${n}` });
+  const grid = h('div', { className: `sw-grid season-${d.season}`, style: `--rows:${rows};--cols:${cols}`, role: 'grid', 'aria-label': `${season.name} field, ${cols} wide by ${rows} tall` });
   const fx = h('div', { className: 'sw-fx', 'aria-hidden': 'true' });
   const cells = [];
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
       const alt = (r + c) % 2;
       const cell = h('button', {
         type: 'button', className: 'sw-cell',
@@ -226,15 +227,15 @@ function swBuildBoard(box, d) {
       grid.append(cell);
     }
   }
-  const board = h('div', { className: 'sw-board' });
+  const board = h('div', { className: 'sw-board', style: `--rows:${rows};--cols:${cols}` });
   const menu = swMakeMenu(d, board, grid);
   board.append(grid, fx, menu.el);
   swGestures(d, grid, menu);
 
   function paint(fresh = []) {
     const delay = new Map(fresh.map(f => [f.key, f.depth]));
-    for (let r = 0; r < n; r++) {
-      for (let c = 0; c < n; c++) {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
         const key = swKey(d, r, c), cell = cells[key];
         const open = d.open.has(key), flagged = !d.won && (d.flags.has(key) || d.defused.has(key)); // a won board has popped its flags off
         const showMine = d.over && !d.won && d.p && d.p.mine[r][c] && !flagged;
@@ -246,7 +247,7 @@ function swBuildBoard(box, d) {
         cell.classList.toggle('exploded', d.exploded === key);
         cell.classList.toggle('wrong-flag', wrongFlag);
         // a darker edge on each side of an unbroken block that faces open ground, so the blocks read as one connected piece
-        const edge = (dr, dc) => !open && !d.won && r + dr >= 0 && r + dr < n && c + dc >= 0 && c + dc < n && d.open.has(swKey(d, r + dr, c + dc));
+        const edge = (dr, dc) => !open && !d.won && r + dr >= 0 && r + dr < rows && c + dc >= 0 && c + dc < cols && d.open.has(swKey(d, r + dr, c + dc));
         cell.classList.toggle('e-t', edge(-1, 0));
         cell.classList.toggle('e-b', edge(1, 0));
         cell.classList.toggle('e-l', edge(0, -1));
@@ -421,7 +422,7 @@ function swBreak(d, r, c) {
   const key = swKey(d, r, c);
   if (d.open.has(key) || d.flags.has(key) || d.defused.has(key)) return; // nothing to break
   if (!d.p) { // first break: lay the mines around it
-    d.p = Sweeper.generate(d.n, d.mines, r, c);
+    d.p = Sweeper.generate(d.rows, d.cols, d.mines, r, c);
     d.started = true;
     swStartClock(d);
   }
@@ -577,7 +578,7 @@ function swLose(d, key) {
   }
   setTimeout(() => {
     if (!game || game.data !== d || game.results) return;
-    const opened = d.open.size, total = d.n * d.n - d.mines;
+    const opened = d.open.size, total = d.rows * d.cols - d.mines;
     d.api.finish({
       title: 'Boom!',
       outcome: 'lose',
@@ -598,8 +599,8 @@ function swWin(d) {
   clearInterval(d.ticker);
   d.ticker = null;
   // Every mine left ends up flagged.
-  for (let r = 0; r < d.n; r++) for (let c = 0; c < d.n; c++) if (d.p.mine[r][c] && !d.defused.has(swKey(d, r, c))) d.flags.add(swKey(d, r, c));
-  for (const key of [...d.flags]) if (!d.p.mine[Math.floor(key / d.n)][key % d.n]) d.flags.delete(key);
+  for (let r = 0; r < d.rows; r++) for (let c = 0; c < d.cols; c++) if (d.p.mine[r][c] && !d.defused.has(swKey(d, r, c))) d.flags.add(swKey(d, r, c));
+  for (const key of [...d.flags]) if (!d.p.mine[Math.floor(key / d.cols)][key % d.cols]) d.flags.delete(key);
   const secs = Math.floor(d.elapsed); // the same number the clock shows
   d.ui.paintClock();
   const best = (swPrefs().best || {})[d.size];
@@ -617,7 +618,7 @@ function swWin(d) {
       right: d.right,
       wrong: d.wrong,
       missedIds: d.missed.slice(),
-      note: `You swept the ${size.name.toLowerCase()} ${SW_SEASONS[d.season].name.toLowerCase()} field (${size.n} × ${size.n}, ${size.mines} mines) in ${cdClock(secs)}`
+      note: `You swept the ${size.name.toLowerCase()} ${SW_SEASONS[d.season].name.toLowerCase()} field (${size.cols} × ${size.rows}, ${size.mines} mines) in ${cdClock(secs)}`
         + `${record ? (best === undefined ? '' : ', a new best!') : ` (best ${cdClock(best)})`}.`
         + `${d.defusedCount ? ` ${plural(d.defusedCount, 'mine', 'mines')} defused.` : ''}`
         + `${d.quizzes ? ` ${plural(d.quizzes, 'quiz', 'quizzes')} answered.` : ''}`,
@@ -636,10 +637,10 @@ function swSeasonWin(d, instant = false) {
   const { cells, grid, fx } = d.ui;
   const reduced = instant || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (reduced) grid.classList.add('settled');
-  const n = d.n;
+  const { rows, cols } = d;
   const openCells = [], blocks = [];
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
       const key = swKey(d, r, c);
       (d.open.has(key) ? openCells : blocks).push({ key, r, c, el: cells[key] });
     }
@@ -653,7 +654,7 @@ function swSeasonWin(d, instant = false) {
     for (const cell of openCells) { cell.el.style.setProperty('--wd', `${delayOf(cell)}ms`); cell.el.classList.add('watered'); }
     if (d.season === 'summer') {
       // About two thirds of the blocks touching the water turn to sand.
-      const touching = blocks.filter(b => Sweeper.around(n, b.r, b.c).some(([r, c]) => d.open.has(swKey(d, r, c))));
+      const touching = blocks.filter(b => Sweeper.around(rows, cols, b.r, b.c).some(([r, c]) => d.open.has(swKey(d, r, c))));
       const sand = shuffle(touching).slice(0, Math.round(touching.length * 2 / 3));
       for (const b of sand) { b.el.style.setProperty('--wd', `${reduced ? 0 : 600 + b.r * 90}ms`); b.el.classList.add('sand'); }
     } else {
@@ -689,9 +690,9 @@ function swSeasonWin(d, instant = false) {
     }
   } else {
     // Winter: the open spaces ice over, spreading out from the middle.
-    const mid = (n - 1) / 2;
+    const midR = (rows - 1) / 2, midC = (cols - 1) / 2;
     for (const cell of openCells) {
-      const dist = Math.hypot(cell.r - mid, cell.c - mid);
+      const dist = Math.hypot(cell.r - midR, cell.c - midC);
       cell.el.style.setProperty('--wd', `${reduced ? 0 : dist * 160 + Math.random() * 80}ms`);
       cell.el.classList.add('iced');
     }

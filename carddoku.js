@@ -166,8 +166,8 @@ const Carddoku = (() => {
 // The screen
 // =====================================================================
 
-const CD_SIZES = [[5, 'Easy'], [6, 'Medium'], [7, 'Hard'], [8, 'Expert']];
-const CD_COLORS = ['#e8a87c', '#9ad0a8', '#8fb8e8', '#d9a6e0', '#f2d57e', '#e88f9b', '#7fd3cf', '#c9c3a3'];
+const CD_SIZES = [[5, 'Easy'], [6, 'Medium'], [7, 'Hard'], [8, 'Expert'], [9, 'Master']]; // (10 × 10 takes too long to make on a phone)
+const CD_COLORS = ['#e8a87c', '#9ad0a8', '#8fb8e8', '#d9a6e0', '#f2d57e', '#e88f9b', '#7fd3cf', '#c9c3a3', '#a5d46a'];
 const CD_PENALTY = 3; // right answers needed after testing an empty box
 const CD_HELP = { hint: 3, place: 5 }; // right answers a hint / a placed card costs
 const CD_HINT_MARKS = 3; // boxes a hint crosses out
@@ -188,7 +188,7 @@ function cdQuizSwitch(on, onChange) {
   box.addEventListener('change', () => { cdSavePrefs({ quiz: box.checked }); onChange(box.checked); });
   return h('label', { className: 'check-row cd-quiz-row' }, box, `Pop quiz: answer a card every ${CD_QUIZ_EVERY} seconds`);
 }
-const CD_LETTERS = 'ABCDEFGH';
+const CD_LETTERS = 'ABCDEFGHI';
 const cdLabel = (r, c) => `${CD_LETTERS[c]}${r + 1}`;
 const cdKey = (r, c) => `${r},${c}`;
 
