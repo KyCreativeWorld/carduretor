@@ -18,13 +18,25 @@
  * type in the app), then deploy as a web app (Execute as: Me, Who has access: Anyone).
  * Do NOT commit your real token.
  *
+ * Cardency (the in-game currency) lives in a second tab per person, "Cardency - <name>":
+ *   class | device | earned | spent | updated_at | owned | finish | finish_at
+ * One row per class per device. The numbers only go up; the app and the sheet each keep
+ * the larger, so devices can earn offline at the same time. A class's balance is the sum
+ * of earned - spent over its rows.
+ *   owned: cosmetics bought on that device, comma-separated (only ever grows)
+ *   finish / finish_at: the color finish last chosen there and when (the latest wins)
+ *
  * Upgrading from the single "Cards" tab: rename that tab to "Cards - <your name>"
  * (the name you'll type in the app) so your cards stay yours.
  */
 
 const TOKEN = 'CHANGE-ME';
-const API_VERSION = 3; // 2 = folders, 3 = class colors
+const API_VERSION = 4; // 2 = folders, 3 = class colors, 4 = Cardency
 const TAB_PREFIX = 'Cards - '; // + the person's name
+const WALLET_PREFIX = 'Cardency - '; // + the person's name
+const WALLET_HEADERS = ['class', 'device', 'earned', 'spent', 'updated_at', 'owned', 'finish', 'finish_at'];
+const WALLET_TEXT_COLUMNS = [1, 2, 5, 6, 7, 8];
+const WALLET_LIMIT = 1e9;
 const MAX_NAME = 30;
 const HEADERS = ['id', 'class', 'set', 'front', 'back', 'status', 'updated_at', 'status_updated_at', 'deleted', 'class_folder', 'set_folder', 'class_color'];
 const EDITABLE_FIELDS = ['class', 'set', 'front', 'back', 'class_folder', 'set_folder', 'class_color'];
@@ -221,6 +233,87 @@ function dirtyBlocks_(cards, values, firstRow) {
   return [{ start, rows }];
 }
 
+// ---- Cardency ----
+
+function walletCount_(v) {
+  const n = Math.floor(Number(v));
+  return isFinite(n) && n > 0 ? Math.min(n, WALLET_LIMIT) : 0;
+}
+
+// Cosmetic ids: short lowercase words. A list arrives as an array or "a,b".
+function cosmeticId_(v) {
+  v = str_(v).trim();
+  return /^[a-z][a-z0-9-]{0,23}$/.test(v) ? v : '';
+}
+
+function cosmeticList_(v) {
+  const list = (Array.isArray(v) ? v : str_(v).split(',')).map(cosmeticId_).filter(Boolean);
+  return list.filter((x, i) => list.indexOf(x) === i).sort().slice(0, 50);
+}
+
+function walletKey_(cls, device) {
+  return JSON.stringify([cls, device]);
+}
+
+// Sheet rows -> wallet rows, each remembering its sheet row.
+function walletFromRows_(values, firstRow) {
+  const rows = [];
+  values.forEach((r, i) => {
+    const device = str_(r[1]).trim();
+    if (!device) return;
+    rows.push({
+      class: str_(r[0]), device, earned: walletCount_(r[2]), spent: walletCount_(r[3]), updated_at: toIso_(r[4]),
+      owned: cosmeticList_(r[5]), finish: cosmeticId_(r[6]), finish_at: toIso_(r[7]), _row: firstRow + i, _dirty: false,
+    });
+  });
+  return rows;
+}
+
+// Merge a device's rows in: each number becomes the larger of the two, owned cosmetics are
+// combined, and the newer finish choice wins. Bad rows are skipped.
+function mergeWallet_(rows, incoming, nowIso) {
+  const byKey = {};
+  rows.forEach(r => { byKey[walletKey_(r.class, r.device)] = r; });
+  (Array.isArray(incoming) ? incoming : []).forEach(n => {
+    if (!n || typeof n !== 'object') return;
+    const cls = str_(n.class).slice(0, 200);
+    const device = str_(n.device).trim().slice(0, 64);
+    if (!device) return;
+    const earned = walletCount_(n.earned);
+    const spent = walletCount_(n.spent);
+    const owned = cosmeticList_(n.owned);
+    const finishAt = str_(n.finish_at) ? cleanTs_(n.finish_at, nowIso) : '';
+    const finish = finishAt ? cosmeticId_(n.finish) : '';
+    const have = byKey[walletKey_(cls, device)];
+    if (!have) {
+      if (!earned && !spent && !owned.length && !finishAt) return;
+      const row = { class: cls, device, earned, spent, updated_at: nowIso, owned, finish, finish_at: finishAt, _row: null, _dirty: true };
+      rows.push(row);
+      byKey[walletKey_(cls, device)] = row;
+      return;
+    }
+    const allOwned = cosmeticList_(have.owned.concat(owned));
+    const newer = finishAt && finishAt > have.finish_at;
+    if (earned > have.earned || spent > have.spent || allOwned.length > have.owned.length || newer) {
+      have.earned = Math.max(have.earned, earned);
+      have.spent = Math.max(have.spent, spent);
+      have.owned = allOwned;
+      if (newer) { have.finish = finish; have.finish_at = finishAt; }
+      have.updated_at = nowIso;
+      have._dirty = true;
+    }
+  });
+  return rows;
+}
+
+function walletToRow_(r) {
+  return [r.class, r.device, r.earned, r.spent, r.updated_at, (r.owned || []).join(','), r.finish || '', r.finish_at || ''];
+}
+
+function publicWallet_(r) {
+  return { class: r.class, device: r.device, earned: r.earned, spent: r.spent, owned: r.owned || [], finish: r.finish || '', finish_at: r.finish_at || '' };
+}
+
 // ====================================================================
 // Apps Script glue
 // ====================================================================
@@ -243,7 +336,44 @@ function getSheet_(name) {
   return sh;
 }
 
-function sync_(ops, name) {
+// The person's Cardency tab; made only once there is something to put in it.
+function getWalletSheet_(name, create) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const want = (WALLET_PREFIX + name).toLowerCase();
+  let sh = ss.getSheets().find(t => t.getName().toLowerCase() === want);
+  if (!sh && !create) return null;
+  if (!sh) {
+    sh = ss.insertSheet(WALLET_PREFIX + name);
+    sh.setFrozenRows(1);
+  }
+  const header = sh.getRange(1, 1, 1, WALLET_HEADERS.length).getValues()[0];
+  if (header.some(v => v === '')) { // new, or from before cosmetics: fill in the missing headers
+    sh.getRange(1, 1, 1, WALLET_HEADERS.length).setValues([WALLET_HEADERS]);
+    WALLET_TEXT_COLUMNS.forEach(col => sh.getRange(1, col, sh.getMaxRows(), 1).setNumberFormat('@'));
+  }
+  return sh;
+}
+
+function syncWallet_(incoming, name, now) {
+  const hasAny = (Array.isArray(incoming) ? incoming : []).some(n => n && (walletCount_(n.earned) || walletCount_(n.spent) || cosmeticList_(n.owned).length || str_(n.finish_at)));
+  const sh = getWalletSheet_(name, hasAny);
+  if (!sh) return [];
+  const last = sh.getLastRow();
+  const values = last >= 2 ? sh.getRange(2, 1, last - 1, WALLET_HEADERS.length).getValues() : [];
+  const rows = mergeWallet_(walletFromRows_(values, 2), incoming, now);
+  rows.filter(r => r._dirty && r._row).forEach(r => {
+    sh.getRange(r._row, 1, 1, WALLET_HEADERS.length).setValues([walletToRow_(r)]);
+  });
+  const added = rows.filter(r => r._dirty && !r._row);
+  if (added.length) {
+    const start = Math.max(sh.getLastRow(), 1) + 1;
+    WALLET_TEXT_COLUMNS.forEach(col => sh.getRange(start, col, added.length, 1).setNumberFormat('@'));
+    sh.getRange(start, 1, added.length, WALLET_HEADERS.length).setValues(added.map(walletToRow_));
+  }
+  return rows.map(publicWallet_);
+}
+
+function sync_(ops, name, wallet) {
   const lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try {
@@ -264,7 +394,8 @@ function sync_(ops, name) {
       TEXT_COLUMNS.forEach(col => sh.getRange(start, col, added.length, 1).setNumberFormat('@'));
       sh.getRange(start, 1, added.length, HEADERS.length).setValues(added.map(cardToRow_));
     }
-    return { ok: true, version: API_VERSION, server_time: now, cards: cards.map(publicCard_) };
+    const walletRows = syncWallet_(wallet, name, now);
+    return { ok: true, version: API_VERSION, server_time: now, cards: cards.map(publicCard_), wallet: walletRows };
   } finally {
     lock.releaseLock();
   }
@@ -274,13 +405,13 @@ function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-function handle_(token, name, ops) {
+function handle_(token, name, ops, wallet) {
   if (TOKEN === 'CHANGE-ME') return json_({ ok: false, error: 'Set TOKEN in the script first.' });
   if (token !== TOKEN) return json_({ ok: false, error: 'Wrong passcode.' });
   name = personName_(name);
   if (!name) return json_({ ok: false, error: 'Add your name in the sync settings (update the app if there is no name box).' });
   try {
-    return json_(sync_(ops, name));
+    return json_(sync_(ops, name, wallet));
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }
@@ -292,7 +423,7 @@ function doGet(e) {
   return handle_(p.token, p.name, []);
 }
 
-// The app posts text/plain JSON ({token, name, ops}) so the browser sends no CORS preflight.
+// The app posts text/plain JSON ({token, name, ops, wallet}) so the browser sends no CORS preflight.
 function doPost(e) {
   let body;
   try {
@@ -300,7 +431,7 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: 'Bad request.' });
   }
-  return handle_(body.token, body.name, Array.isArray(body.ops) ? body.ops : []);
+  return handle_(body.token, body.name, Array.isArray(body.ops) ? body.ops : [], Array.isArray(body.wallet) ? body.wallet : []);
 }
 
 // Simple trigger: runs automatically on manual edits in the sheet.

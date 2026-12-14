@@ -22,7 +22,8 @@
 //                        title, e.g. 'You win!' (default 'Done');
 //                        outcome 'win' or 'lose' plays a victory or defeat animation;
 //                        seed, an object the next round's `data` starts with (Play again);
-//                        actions, extra buttons [{label, primary, run}] above Play again.
+//                        actions, extra buttons [{label, primary, run}] above Play again;
+//                        bonus: false skips the Cardency win bonus (e.g. pass and play).
 //                        nextCardsPicker() and pickOtherCards() help an action choose cards.
 // }
 
@@ -138,9 +139,25 @@ function startGame({ def, cards, updateStatus }) {
   go({ view: 'game' });
 }
 
+// Cardency earned in a game round goes to the card's class; the round keeps a total.
+function gameEarn(cls, amount) {
+  const got = Cardency.earn(cls, amount);
+  game.earned = (game.earned || 0) + got;
+  if (got && !game.results) Cardency.float(got); // (the win bonus floats on the results screen)
+  return got;
+}
+
+// The class most of `cards` belong to.
+function mainClass(cards) {
+  const n = new Map();
+  for (const c of cards) n.set(c.class, (n.get(c.class) || 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+}
+
 function restartGame(cards, seed = {}) {
   clearOutcome();
   game.cards = cards;
+  game.earned = 0;
   game.results = null;
   game.data = { ...seed };
   render();
@@ -171,8 +188,20 @@ function renderGame() {
     cards: game.cards,
     data: game.data,
     rerender: render,
-    mark: (id, status) => (game.updateStatus ? DB.setStatus(id, status) : Promise.resolve()),
-    finish: summary => { game.results = { right: 0, wrong: 0, missedIds: [], ...summary }; render(); },
+    mark: (id, status) => {
+      const card = game.cards.find(c => c.id === id);
+      if (card) gameEarn(card.class, status === 1 ? CARDENCY.gameRight : CARDENCY.gameWrong);
+      return game.updateStatus ? DB.setStatus(id, status) : Promise.resolve();
+    },
+    finish: summary => {
+      game.results = { right: 0, wrong: 0, missedIds: [], ...summary };
+      // Winning pays a small bonus into the wallet of the class most of the cards are from
+      // (not in pass-and-play, where the win may be the friend's).
+      if (summary.outcome === 'win' && summary.bonus !== false) {
+        game.results.winBonus = gameEarn(mainClass(game.cards), CARDENCY.winBonus);
+      }
+      render();
+    },
   };
   const box = h('div', { className: 'game', 'data-game': def.id });
   show(
@@ -198,6 +227,7 @@ function renderGameResults() {
       h('div', { className: 'stat' }, h('span', { className: 'num' }, right), h('span', {}, 'Right')),
       h('div', { className: 'stat' }, h('span', { className: 'num' }, wrong), h('span', {}, 'Missed')),
     ),
+    cardencyEarned(game.earned || 0, game.results.winBonus ? ` (including a ${game.results.winBonus} win bonus)` : ''),
     h('div', { className: 'done-actions' },
       actions.map(a => h('button', { className: a.primary ? 'primary' : '', onclick: () => a.run() }, a.icon ? icon(a.icon) : null, a.label)),
       h('button', { onclick: () => restartGame(game.cards, seed) }, icon('repeat'), 'Play again'),
@@ -209,6 +239,7 @@ function renderGameResults() {
   );
   if (outcome && !game.results.celebrated) { // once, not again on Back / Forward
     game.results.celebrated = true;
+    if (game.results.winBonus) Cardency.float(game.results.winBonus, null, 'win bonus');
     playOutcome(outcome);
   }
 }

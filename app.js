@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.8.6';
+const APP_VERSION = '1.9.0';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -140,6 +140,7 @@ function renderCrumbs() {
   setFolderSegs.forEach((seg, i) => parts.push(sep(),
     dropIf(link(seg, { view: 'sets', setFolder: setFolderSegs.slice(0, i + 1).join(SEP), set: null }), 'set', setFolderSegs.slice(0, i + 1).join(SEP))));
   if (state.set) parts.push(sep(), link(state.set, { view: 'set' }));
+  if (state.view === 'cosmetics') parts.push(sep(), h('span', {}, 'Cosmetics'));
   if (parts.length > 1) crumbs.append(...parts); // on the home screen it would just repeat the title
 }
 
@@ -156,6 +157,7 @@ async function render() {
   else if (state.view === 'set') renderSet(cards);
   else if (state.view === 'study') renderStudy();
   else if (state.view === 'game') renderGame();
+  else if (state.view === 'cosmetics') renderCosmetics(cards);
 }
 
 // ---------- Folders (shared by classes and sets) ----------
@@ -211,17 +213,20 @@ function applyAccent(cards) {
     root.style.removeProperty('--on-accent');
     root.classList.remove('accented');
   }
+  // The class's color finish (gloss, glass, glitter) on the bar, buttons and flash cards.
+  const finish = state.cls ? Cardency.finishOf(state.cls) : 'plain';
+  for (const f of FINISHES) root.classList.toggle(`finish-${f.id}`, f.id === finish && f.id !== 'plain');
   // The browser's own toolbar / phone status area follows the bar color too.
   document.querySelector('meta[name="theme-color"]').setAttribute('content', color || '#4d464a');
 }
 
 // One list row: a wide "open" button (name + details) and a ⋯ button that opens a pop-up
 // menu for the row. actions: [[label, fn], ...]
-// color: a class's accent color, shown as a small dot in front of its name.
+// color: a class's accent color, shown as a small dot in front of its name (finish: its color finish).
 // colorControl: {value, onChange} adds an accent color picker to the pop-up (classes).
 // drag: makes the row draggable (see drag.js). drop: {scope, path} lets things be dropped on it.
-function itemRow({ name, meta, lead = null, color = '', colorControl = null, onOpen, actions = [], drag = null, drop = null }) {
-  const swatch = color ? h('span', { className: 'swatch', style: `background:${color}`, 'aria-hidden': 'true' }) : null;
+function itemRow({ name, meta, lead = null, color = '', finish = 'plain', colorControl = null, onOpen, actions = [], drag = null, drop = null }) {
+  const swatch = color ? h('span', { className: `swatch fx-${finish}`, style: `background-color:${color}`, 'aria-hidden': 'true' }) : null;
   const li = h('li', { className: 'row' },
     h('button', { className: 'open', onclick: onOpen },
       h('span', { className: 'name' }, lead, swatch, name),
@@ -242,6 +247,78 @@ function itemRow({ name, meta, lead = null, color = '', colorControl = null, onO
 // Page heading; folder pages get a folder icon in front.
 function title(text, isFolder = false) {
   return h('h2', { className: 'title' }, isFolder ? icon('folder') : null, text);
+}
+
+// A page heading with the class's Cardency wallet beside it; tapping the wallet opens the
+// class's cosmetics (except on that screen).
+function titleWithWallet(heading, cls) {
+  const open = state.view === 'cosmetics' ? null : () => go({ view: 'cosmetics', cls });
+  return h('div', { className: 'title-row' }, heading, Cardency.badge(cls, { onclick: open }));
+}
+
+// ---------- Cosmetics (bought with a class's Cardency) ----------
+
+function renderCosmetics(cards) {
+  const cls = state.cls;
+  const inClass = cards.filter(c => c.class === cls);
+  const color = (inClass.length ? commonValue(inClass, 'class_color') : '') || '#4d464a';
+  const owned = Cardency.owned(cls);
+  const using = Cardency.finishOf(cls);
+  const wallet = Cardency.balance(cls);
+
+  const tile = f => {
+    const have = owned.has(f.id);
+    const short = f.price - wallet;
+    const preview = h('div', {
+      className: `finish-preview fx-${f.id}`, 'aria-hidden': 'true',
+      style: `--fx-color:${color};--fx-text:${readableOn(color)}`,
+    },
+    h('div', { className: 'fp-surface fp-bar' }, cls),
+    h('div', { className: 'fp-row' },
+      h('div', { className: 'fp-surface fp-btn' }, 'Play'),
+      h('div', { className: 'fp-surface fp-dot' })),
+    h('div', { className: 'fp-surface fp-card' }, 'Flash card'));
+    let action;
+    if (f.id === using) action = h('span', { className: 'finish-using' }, icon('check'), 'Using');
+    else if (have) action = h('button', { className: 'small', onclick: () => { Cardency.choose(cls, f.id); render(); } }, 'Use');
+    else {
+      action = h('button', {
+        className: 'small finish-buy', disabled: short > 0,
+        onclick: () => buyFinish(cls, f),
+      }, 'Buy ', Cardency.coin(), ` ${f.price.toLocaleString()}`);
+    }
+    return h('li', { className: `finish-tile${f.id === using ? ' using' : ''}` },
+      preview,
+      h('div', { className: 'finish-info' },
+        h('span', { className: 'finish-name' }, f.name),
+        h('span', { className: 'finish-note' }, !have && short > 0 ? `${f.note} ${short.toLocaleString()} more Cardency to go.` : f.note)),
+      action);
+  };
+
+  show(
+    titleWithWallet(title('Cosmetics'), cls),
+    h('p', { className: 'hint' }, `Spend ${cls}'s Cardency on looks for ${cls}. Study its cards to earn more.`),
+    section('Color finish'),
+    h('p', { className: 'hint finish-hint' }, 'A finish on the class color: the top bar, the color dot, the class\'s buttons and its flash cards.'),
+    h('ul', { className: 'finish-list' }, FINISHES.map(tile)),
+  );
+}
+
+async function buyFinish(cls, f) {
+  const ok = await confirmDialog({
+    title: `Buy ${f.name}?`,
+    message: `${f.name} costs ${f.price.toLocaleString()} Cardency from ${cls}'s wallet (${Cardency.balance(cls).toLocaleString()} now). ${cls} starts using it right away.`,
+    confirmText: 'Buy',
+  });
+  if (!ok) return;
+  if (!Cardency.buy(cls, f.id)) await notify(`${cls} doesn't have enough Cardency for ${f.name} yet.`);
+  render();
+}
+
+// "You earned 12 Cardency" under a round's results (nothing if none was earned).
+function cardencyEarned(amount, extra = '') {
+  if (!amount) return null;
+  return h('p', { className: 'cardency-earned' }, Cardency.coin(), `You earned ${amount.toLocaleString()} Cardency`, extra);
 }
 
 // A toolbar button with a + icon.
@@ -589,11 +666,13 @@ function renderClasses(cards) {
   const classRows = shown.map(g => itemRow({
     name: g.name,
     color: g.color,
-    meta: countsText(g.cards),
+    finish: Cardency.finishOf(g.name),
+    meta: [Cardency.badge(g.name, { small: true }), countsText(g.cards)],
     onOpen: () => go({ view: 'sets', cls: g.name, setFolder: null, set: null, pendingColor: '' }),
     colorControl: { value: g.color, onChange: color => setClassColor(g.name, color) },
     actions: [
       ['Play a game…', () => playClass(g.name)],
+      ['Cosmetics', () => go({ view: 'cosmetics', cls: g.name, setFolder: null, set: null, pendingColor: '' })],
       ['Rename', () => renameGroup('class', g.name)],
       ['Move to folder', () => moveGroup('class', g.name, g.folder, folders)],
       ['Delete class', () => deleteGroup('class', g.name), { danger: true }],
@@ -692,7 +771,7 @@ function renderSets(cards) {
   }));
 
   show(
-    title(open ? lastSegment(open) : state.cls, !!open),
+    titleWithWallet(title(open ? lastSegment(open) : state.cls, !!open), state.cls),
     h('div', { className: 'toolbar' },
       addButton('New set', async () => {
         const name = await askText({ title: 'New set', placeholder: 'Set name', confirmText: 'Create' });
@@ -886,6 +965,7 @@ async function renameGroup(kind, oldName) {
   // A class's set folders that are still empty are remembered under the class's name.
   if (kind === 'class') {
     saveEmpty(loadEmpty().map(e => (e.scope === `set:${oldName}` ? { ...e, scope: `set:${name}` } : e)));
+    Cardency.transfer(oldName, name); // the class's Cardency goes with it
   }
   render();
 }
@@ -957,7 +1037,7 @@ function renderSet(cards) {
   };
 
   show(
-    title(state.set),
+    titleWithWallet(title(state.set), state.cls),
     h('div', { className: 'toolbar study-actions' },
       h('button', { onclick: () => startStudy(setCards, false), disabled: setCards.length === 0 }, `Study all (${setCards.length})`),
       h('button', { onclick: () => startStudy(missed, false), disabled: missed.length === 0 }, `Test missed (${missed.length})`),
@@ -1227,6 +1307,8 @@ function startStudy(cards, shuffled) {
     index: 0,
     flipped: false,
     results: {}, // card id -> 1 (Right) or 0 (Wrong) this round; changing your mind overwrites
+    paid: {}, // card id -> Cardency paid for it this round (going back to change an answer pays only the difference)
+    earned: 0,
     shuffled,
   };
   go({ view: 'study' });
@@ -1273,6 +1355,7 @@ function renderStudy() {
         h('div', { className: 'stat' }, h('span', { className: 'num' }, wrong), h('span', {}, 'Missed')),
         skipped ? h('div', { className: 'stat' }, h('span', { className: 'num' }, skipped), h('span', {}, 'Skipped')) : null,
       ),
+      cardencyEarned(study.earned),
       h('div', { className: 'done-actions' },
         h('button', { onclick: () => repeatStudy(study.source.map(c => c.id), study.shuffled) },
           icon('repeat'), `Repeat these ${plural(study.source.length, 'card', 'cards')}`),
@@ -1301,6 +1384,13 @@ function renderStudy() {
     answered = true;
     cardEl.classList.add(status === 1 ? 'flash-right' : 'flash-wrong');
     app.querySelectorAll('.answer button').forEach(b => { b.disabled = true; });
+    const worth = status === 1 ? CARDENCY.studyRight : CARDENCY.studyWrong;
+    const paid = study.paid[card.id] || 0;
+    if (worth > paid) {
+      study.paid[card.id] = worth;
+      study.earned += Cardency.earn(card.class, worth - paid);
+      Cardency.float(worth - paid, cardEl);
+    }
     await Promise.all([DB.setStatus(card.id, status), new Promise(r => setTimeout(r, FLASH_MS))]);
     study.results[card.id] = status;
     study.index++;

@@ -8,7 +8,7 @@ const code = fs.readFileSync(path.join(__dirname, 'Code.gs'), 'utf8');
 const ctx = vm.createContext({});
 vm.runInContext(code, ctx);
 const api = vm.runInContext(
-  '({cardsFromRows_, applyOps_, touchRow_, cleanTs_, toStatus_, rowToCard_, cardToRow_, dirtyBlocks_, publicCard_, color_, personName_, tabName_})', ctx);
+  '({cardsFromRows_, applyOps_, touchRow_, cleanTs_, toStatus_, rowToCard_, cardToRow_, dirtyBlocks_, publicCard_, color_, personName_, tabName_, walletFromRows_, mergeWallet_, walletToRow_})', ctx);
 
 let n = 0;
 const newId = () => 'gen-' + (++n);
@@ -254,6 +254,55 @@ test('names are cleaned into safe, per-person tab names', () => {
   assert.strictEqual(api.personName_(undefined), '');
   assert.strictEqual(api.personName_('x'.repeat(50)).length, 30);
   assert.strictEqual(api.tabName_('Sam'), 'Cards - Sam');
+});
+
+// ---- Cardency ----
+const W = (cls, device, earned, spent) => ({ class: cls, device, earned, spent });
+
+test('wallet: each number keeps the larger value (stale device totals never lower it)', () => {
+  const rows = api.walletFromRows_([['Bio', 'phone', 30, 0, T(1)]], 2);
+  api.mergeWallet_(rows, [W('Bio', 'phone', 12, 0)], NOW);
+  assert.strictEqual(rows[0].earned, 30);
+  assert.strictEqual(rows[0]._dirty, false, 'nothing to write');
+  api.mergeWallet_(rows, [W('Bio', 'phone', 41, 5)], NOW);
+  assert.deepStrictEqual([rows[0].earned, rows[0].spent, rows[0]._dirty, rows[0].updated_at], [41, 5, true, NOW]);
+});
+
+test('wallet: two devices earning offline both count', () => {
+  const rows = api.walletFromRows_([], 2);
+  api.mergeWallet_(rows, [W('Bio', 'phone', 10, 0)], NOW);
+  api.mergeWallet_(rows, [W('Bio', 'laptop', 7, 0), W('Chem', 'laptop', 3, 0)], NOW);
+  const bal = cls => rows.filter(r => r.class === cls).reduce((t, r) => t + r.earned - r.spent, 0);
+  assert.strictEqual(bal('Bio'), 17);
+  assert.strictEqual(bal('Chem'), 3);
+  // the same totals sent again (a retried sync) change nothing
+  api.mergeWallet_(rows, [W('Bio', 'phone', 10, 0), W('Bio', 'laptop', 7, 0)], NOW);
+  assert.strictEqual(bal('Bio'), 17);
+  assert.strictEqual(rows.length, 3);
+});
+
+test('wallet: bad rows are skipped, numbers cleaned', () => {
+  const rows = api.walletFromRows_([['Bio', '', 5, 0, ''], ['', '', '', '', '']], 2);
+  assert.strictEqual(rows.length, 0, 'rows without a device are ignored');
+  api.mergeWallet_(rows, [null, 'x', W('Bio', '', 5, 0), W('Bio', 'd', -4, 'abc'), W('Bio', 'e', 2.9, 1e12), W('Bio', 'f', 0, 0)], NOW);
+  assert.strictEqual(rows.length, 1);
+  assert.deepStrictEqual([rows[0].device, rows[0].earned, rows[0].spent], ['e', 2, 1e9]);
+  assert.strictEqual(JSON.stringify(api.walletToRow_(rows[0])), JSON.stringify(['Bio', 'e', 2, 1e9, NOW, '', '', '']));
+});
+
+test('wallet: cosmetics combine, and the newest finish choice wins', () => {
+  const rows = api.walletFromRows_([['Bio', 'phone', 500, 150, T(1), 'gloss', 'gloss', T(2)]], 2);
+  assert.strictEqual(JSON.stringify(rows[0].owned), '["gloss"]');
+  api.mergeWallet_(rows, [{ class: 'Bio', device: 'phone', earned: 500, spent: 550, owned: ['glass', 'gloss', 'BAD!', 'glass'], finish: 'glass', finish_at: T(4) }], NOW);
+  assert.strictEqual(JSON.stringify(rows[0].owned), '["glass","gloss"]');
+  assert.deepStrictEqual([rows[0].finish, rows[0].finish_at, rows[0].spent], ['glass', T(4), 550]);
+  // an older choice (a device that was offline) doesn't win; owned never shrinks
+  api.mergeWallet_(rows, [{ class: 'Bio', device: 'phone', earned: 500, spent: 550, owned: [], finish: 'gloss', finish_at: T(3) }], NOW);
+  assert.deepStrictEqual([rows[0].finish, rows[0].owned.length], ['glass', 2]);
+  // a choice alone (no Cardency yet) still makes a row
+  api.mergeWallet_(rows, [{ class: 'Chem', device: 'phone', earned: 0, spent: 0, owned: [], finish: 'plain', finish_at: T(5) }], NOW);
+  assert.strictEqual(rows.length, 2);
+  assert.strictEqual(api.walletToRow_(rows[0])[5], 'glass,gloss');
 });
 
 let failed = 0;

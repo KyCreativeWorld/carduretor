@@ -15,7 +15,7 @@ const Sync = (() => {
   let running = false;
   let again = false;
   let timer = null;
-  let oldScript = false;
+  let oldScript = ''; // what an older Apps Script can't sync yet ('' = up to date)
 
   // ---- tiny UI ----
   // Two icon buttons in the top bar. The sync icon spins while syncing and shows a dot
@@ -131,6 +131,7 @@ const Sync = (() => {
       });
       if (!ok) return;
       await DB.clearAll();
+      Cardency.reset();
       refreshView();
     }
     save(saved);
@@ -179,13 +180,14 @@ const Sync = (() => {
         again = false;
         await showStatus('Syncing…');
         const ops = await DB.pendingOps();
-        const data = await post(url, { token, name, ops });
+        const data = await post(url, { token, name, ops, wallet: Cardency.rows() });
         await DB.applySync(ops.map(o => o.seq), data.cards);
-        oldScript = !(data.version >= 3);
+        Cardency.applyServer(data.wallet);
+        oldScript = !(data.version >= 3) ? 'folders, colors and Cardency' : !(data.version >= 4) ? 'Cardency' : '';
       } while (again);
       running = false;
       await showStatus('Synced ' + new Date().toLocaleTimeString() +
-        (oldScript ? ' (update the Apps Script to sync folders and colors)' : ''));
+        (oldScript ? ` (update the Apps Script to sync ${oldScript})` : ''));
       refreshView();
     } catch (e) {
       running = false;
@@ -202,6 +204,7 @@ const Sync = (() => {
 
   // Sync soon after any local change, when the connection returns, when the app comes back to the screen, and on open.
   DB.onChange = () => { showStatus('Saved on this device'); schedule(); };
+  Cardency.onChange = schedule; // (studying also changes cards; a game's win bonus may not)
   window.addEventListener('online', () => sync());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
   sync();

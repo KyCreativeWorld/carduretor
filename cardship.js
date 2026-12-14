@@ -620,6 +620,7 @@ function csEnd(d, winner) {
       d.api.finish({
         title: `${csName(d, winner)} wins!`,
         outcome: 'win', // someone at the device won
+        bonus: false, // the winner may be the friend: no Cardency win bonus
         right: a.right + b.right,
         wrong: a.wrong + b.wrong,
         missedIds: [...new Set([...a.missed, ...b.missed])],
