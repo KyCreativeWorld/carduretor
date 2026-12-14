@@ -2565,7 +2565,7 @@ button.td-close {
 
 .sw-flag-falling {
   position: absolute;
-  animation: sw-flag-fall 1.5s cubic-bezier(0.35, 0, 0.75, 0.4) backwards;
+  animation: sw-flag-fall 1.5s cubic-bezier(0.35, 0, 0.75, 0.4) both; /* both: waits at the start, then stays off screen at the end (no snapping back) */
 }
 
 @keyframes sw-flag-fall {
@@ -2778,4 +2778,34 @@ button.td-close {
   .sw-flag,
   .sw-grid.boom,
   #app button.sw-cell.ticking { animation: none; }
+}
+
+/* ---------- Long flash cards scroll ---------- */
+
+/* The words on a card are never cut off: when they're too long for the space, the card's
+   text area scrolls (a soft shadow shows there's more above or below). */
+.flashcard .face {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  max-height: max(8rem, calc(100dvh - 26rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+  background:
+    linear-gradient(var(--primary) 30%, color-mix(in srgb, var(--primary) 0%, transparent)) center top / 100% 1.6rem no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--primary) 0%, transparent), var(--primary) 70%) center bottom / 100% 1.6rem no-repeat local,
+    radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.4), transparent) center top / 100% 0.6rem no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.4), transparent) center bottom / 100% 0.6rem no-repeat scroll;
+}
+
+/* In a pop-up the card shares the screen with the title and answer buttons. */
+.dialog.card-ask .flashcard .face {
+  max-height: max(5.5rem, calc(100dvh - 25rem));
+}
+
+/* In Card Defense's card sheet. */
+.td-card-area .flashcard .face {
+  max-height: max(6rem, calc(100dvh - 33rem));
 }

@@ -128,6 +128,15 @@ const swFlagSvg = color => {
   return svg;
 };
 
+// The seasons take turns, round after round: summer, fall, winter, spring, summer, … The last
+// one played is remembered, so it carries on across visits.
+const SW_SEASON_ORDER = ['summer', 'fall', 'winter', 'spring'];
+function swNextSeason() {
+  const next = SW_SEASON_ORDER[(SW_SEASON_ORDER.indexOf(swPrefs().season) + 1) % SW_SEASON_ORDER.length]; // not played yet: summer
+  swSavePrefs({ season: next });
+  return next;
+}
+
 function swRender(box, api) {
   const d = api.data;
   d.api = api;
@@ -137,7 +146,7 @@ function swRender(box, api) {
     const size = swSize(d.size);
     Object.assign(d, {
       n: size.n, mines: size.mines,
-      season: Object.keys(SW_SEASONS)[Math.floor(Math.random() * 4)],
+      season: swNextSeason(),
       flagColor: swFlagColor(api.cards),
       p: null, open: new Set(), flags: new Set(), defused: new Set(), exploded: null,
       clicks: 0, quizzes: 0, defusedCount: 0, elapsed: 0, started: false, ticker: null,
