@@ -1,6 +1,6 @@
 // Carddoku: find the hidden cards. An N×N grid is split into N colors; there is exactly
 // one card in every row, every column and every color, and no two cards touch (not even
-// diagonally). Tap a box once to mark it ✕, tap a ✕ to test it by answering a flashcard.
+// diagonally). Click or tap a box to add or remove a ✕; right click (or double tap) one to test it with a flashcard.
 // The puzzle logic (Carddoku) comes first and touches no page; the screen follows.
 
 const Carddoku = (() => {
@@ -205,7 +205,7 @@ function cdRender(box, api) {
       marks: new Set(), revealed: new Map(), found: 0, wrongTests: 0, penalty: 0,
       earn: null, hinted: new Set(), hints: 0, placed: 0, elapsed: 0, quizClock: 0, quizzes: 0, ticker: null,
       deck: [], lastCard: null, pending: null, busy: false, over: false,
-      right: 0, wrong: 0, missed: [], msg: 'Find the hidden cards. Tap a box once to mark it ✕, tap a ✕ to test it.',
+      right: 0, wrong: 0, missed: [], msg: 'Find the hidden cards. Click or tap a box to add or remove a ✕. Right click (or double tap) a box to test it.',
     });
   }
   cdBuildBoard(box, d);
@@ -307,7 +307,7 @@ function cdBuildBoard(box, d) {
     h('div', { className: 'cd-board' }, grid),
     counts,
     h('div', { className: 'toolbar cd-tools' }, hintBtn, placeBtn, clearBtn),
-    h('p', { className: 'hint cd-rules' }, 'One card in every row, column and color. Cards never touch, not even diagonally. Tap once to mark ✕ (or drag across boxes to cross out many), tap a ✕ to test it with a flashcard.'),
+    h('p', { className: 'hint cd-rules' }, 'One card in every row, column and color. Cards never touch, not even diagonally. Click or tap a box to add or remove a ✕ (or drag across boxes to cross out many). Right click, or double tap, a box to test it with a flashcard (T on a keyboard).'),
   );
   paint();
   paintClock();
@@ -363,12 +363,15 @@ async function cdQuiz(d) {
 // whole page, and the box under the finger is looked up, since touch keeps sending
 // events to the box the press started on.
 function cdStroke(d, grid, cells) {
+  let last = 'mouse';  // what the latest press was made with ('mouse', 'touch' or 'pen')
+  let prevTap = null;  // a finger's last tap: { key, was, at }, to spot a double tap
   const at = (x, y) => {
     const el = document.elementFromPoint(x, y);
     const i = el ? cells.indexOf(el.closest('.cd-cell')) : -1;
     return i < 0 ? null : [Math.floor(i / d.n), i % d.n];
   };
   grid.addEventListener('pointerdown', e => {
+    last = e.pointerType || 'mouse';
     if (e.button > 0 || d.over || d.busy) return;
     const start = at(e.clientX, e.clientY);
     if (!start) return;
@@ -395,20 +398,59 @@ function cdStroke(d, grid, cells) {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
-      if (ev.type === 'pointerup' && !stroke.dragging) cdTap(d, ...stroke.start);
+      if (ev.type === 'pointerup' && !stroke.dragging) {
+        if (ev.pointerType === 'mouse') { cdTap(d, ...stroke.start); return; }
+        // A finger: the first tap marks / unmarks at once. A second tap on the same box soon after
+        // is a double tap: put the first tap's change back and test the box instead.
+        const key = cdKey(...stroke.start), now = performance.now();
+        if (prevTap && prevTap.key === key && now - prevTap.at < CD_DOUBLE_MS && !d.busy && d.penalty === 0) {
+          if (prevTap.was) d.marks.add(key); else d.marks.delete(key);
+          prevTap = null;
+          d.ui.paint();
+          cdTest(d, ...stroke.start);
+          return;
+        }
+        const was = d.marks.has(key);
+        cdTap(d, ...stroke.start);
+        prevTap = d.marks.has(key) === was ? null : { key, was, at: now };
+      }
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
   });
+  // A right click tests the box. (A finger's long press does nothing.)
+  grid.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const box = at(e.clientX, e.clientY);
+    if (!box || last !== 'mouse' || d.over || d.busy) return;
+    cdTestBox(d, ...box);
+  });
+  grid.addEventListener('keydown', e => { // T tests the box that has the focus
+    if (e.key.toLowerCase() !== 't' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const i = cells.indexOf(e.target.closest('.cd-cell'));
+    if (i < 0) return;
+    e.preventDefault();
+    cdTestBox(d, Math.floor(i / d.n), i % d.n);
+  });
 }
 
-// Tap a box: blank -> ✕; ✕ -> test it.
+const CD_DOUBLE_MS = 350; // two taps this close together on one box are a double tap
+
+// Click or tap a box: add a ✕, or take it away again.
 function cdTap(d, r, c) {
   const key = cdKey(r, c);
   if (d.over || d.busy || d.revealed.has(key)) return;
   if (d.penalty > 0) { cdPenalty(d); return; }
-  if (!d.marks.has(key)) { d.marks.add(key); d.ui.paint(); return; }
+  if (d.marks.has(key)) d.marks.delete(key); else d.marks.add(key);
+  d.ui.paint();
+}
+
+// Right click, double tap or T: test a box with a flashcard.
+function cdTestBox(d, r, c) {
+  const key = cdKey(r, c);
+  if (d.over || d.busy || d.revealed.has(key)) return;
+  if (d.penalty > 0) { cdPenalty(d); return; }
   cdTest(d, r, c);
 }
 
@@ -420,7 +462,9 @@ async function cdTest(d, r, c) {
     card: d.pending,
     title: `Test ${where}`,
     message: 'Answer right to see if a card is hidden here. Answer wrong and nothing is revealed.',
-    buttons: [{ label: 'Keep the ✕', value: 'keep' }, { label: 'Clear the ✕', value: 'clear' }],
+    buttons: d.marks.has(key)
+      ? [{ label: 'Keep the ✕', value: 'keep' }, { label: 'Clear the ✕', value: 'clear' }]
+      : [{ label: 'Never mind', value: 'keep' }],
   });
   d.busy = false;
   if (answer === 'keep' || answer === 'clear' || answer === null) { // closed: the card waits for the next test
@@ -435,7 +479,7 @@ async function cdTest(d, r, c) {
     d.wrong++;
     if (!d.missed.includes(card.id)) d.missed.push(card.id);
     d.marks.delete(key); // a wrong answer doesn't leave a ✕ behind
-    d.msg = `Wrong answer, so ${where} stays hidden. Tap it twice to try another card.`;
+    d.msg = `Wrong answer, so ${where} stays hidden. Right click (or double tap) it to try another card.`;
     d.ui.paint();
     return;
   }
@@ -476,7 +520,7 @@ async function cdPenalty(d) {
     d.api.mark(card.id, answer);
     if (answer === 1) { d.right++; d.penalty--; }
     else { d.wrong++; if (!d.missed.includes(card.id)) d.missed.push(card.id); }
-    if (d.penalty === 0) d.msg = 'Back to the puzzle. Tap a box once to mark it ✕, tap a ✕ to test it.';
+    if (d.penalty === 0) d.msg = 'Back to the puzzle. Click or tap a box to add or remove a ✕. Right click (or double tap) a box to test it.';
     if (d.ui) d.ui.paint();
   }
   d.busy = false;

@@ -245,6 +245,12 @@ function swBuildBoard(box, d) {
         cell.classList.toggle('mine', showMine);
         cell.classList.toggle('exploded', d.exploded === key);
         cell.classList.toggle('wrong-flag', wrongFlag);
+        // a darker edge on each side of an unbroken block that faces open ground, so the blocks read as one connected piece
+        const edge = (dr, dc) => !open && !d.won && r + dr >= 0 && r + dr < n && c + dc >= 0 && c + dc < n && d.open.has(swKey(d, r + dr, c + dc));
+        cell.classList.toggle('e-t', edge(-1, 0));
+        cell.classList.toggle('e-b', edge(1, 0));
+        cell.classList.toggle('e-l', edge(0, -1));
+        cell.classList.toggle('e-r', edge(0, 1));
         if (delay.has(key)) {
           cell.classList.remove('just-open');
           void cell.offsetWidth;

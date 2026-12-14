@@ -65,6 +65,28 @@ const DB = (() => {
     return new Date().toISOString();
   }
 
+  // Card order. A card added here gets `seq`, a number that only goes up, so cards come back in
+  // the order they were added (a bulk add keeps the order it was typed in). Once a card has been
+  // through a sync, `pos` is where the sheet lists it (the sheet appends in the order cards were
+  // sent, so that is the same order). Cards with neither (made before this existed, never synced)
+  // come first: most recently practiced first, then the rest alphabetically by front.
+  let lastSeq = 0;
+  function nextSeq() {
+    lastSeq = Math.max(Date.now(), lastSeq + 1);
+    return lastSeq;
+  }
+  const rankOf = c => (typeof c.pos === 'number' ? 1 : typeof c.seq === 'number' ? 2 : 0);
+  function compareCards(a, b) {
+    const ra = rankOf(a), rb = rankOf(b);
+    if (ra !== rb) return ra - rb;
+    if (ra === 1) return a.pos - b.pos;
+    if (ra === 2) return a.seq - b.seq;
+    const pa = a.status !== 2, pb = b.status !== 2; // practiced (Right or Missed)
+    if (pa !== pb) return pa ? -1 : 1;
+    if (pa) return String(b.status_updated_at).localeCompare(String(a.status_updated_at)) || String(a.front).localeCompare(String(b.front));
+    return String(a.front).localeCompare(String(b.front)) || String(a.id).localeCompare(String(b.id));
+  }
+
   function changed() {
     if (api.onChange) api.onChange();
   }
@@ -91,7 +113,7 @@ const DB = (() => {
 
   async function all() {
     const cards = await withTx('readonly', (cards) => cards.getAll());
-    return cards.filter(c => !c.deleted);
+    return cards.filter(c => !c.deleted).sort(compareCards);
   }
 
   async function get(id) {
@@ -114,8 +136,9 @@ const DB = (() => {
       set_folder: setFolder,
       class_color: classColor,
     };
+    const seq = nextSeq();
     await withTx('readwrite', (cards, outbox) => {
-      cards.put(card);
+      cards.put({ ...card, seq });
       outbox.add({ type: 'add', card: { ...card } });
     });
     changed();
@@ -207,6 +230,7 @@ const DB = (() => {
           if (!c.updated_at) c.updated_at = now();
           if (!c.status_updated_at) c.status_updated_at = c.updated_at;
           have.add(c.id);
+          c.seq = nextSeq(); // keeps the order of the backup
           cards.put(c);
           outbox.add({ type: 'add', card: { ...c } });
           added++;
@@ -262,16 +286,17 @@ const DB = (() => {
         const pending = new Set(remaining.map(op => op.id ?? op.card?.id));
         const serverIds = new Set();
         const localById = new Map(local.map(c => [c.id, c]));
-        for (const s of serverCards) {
+        serverCards.forEach((s, index) => {
           serverIds.add(String(s.id));
-          if (pending.has(String(s.id))) continue;
+          if (pending.has(String(s.id))) return;
           const merged = cleanCard(s);
+          merged.pos = index; // where the sheet lists it
           // An Apps Script from before folders existed doesn't send these fields: keep ours.
           for (const k of ['class_folder', 'set_folder', 'class_color']) {
             if (s[k] === undefined) merged[k] = localById.get(merged.id)?.[k] ?? '';
           }
           cards.put(merged);
-        }
+        });
         for (const c of local) {
           if (!serverIds.has(c.id) && !pending.has(c.id)) cards.delete(c.id);
         }

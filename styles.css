@@ -138,7 +138,8 @@ footer {
   padding-top: env(safe-area-inset-top);
   background: var(--bar);
   color: var(--bar-text);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2), 0 6px 18px rgba(0, 0, 0, 0.12);
+  border-bottom: 1px solid color-mix(in srgb, var(--bar) 70%, #fff);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
   transition: background-color 0.2s ease;
 }
 
@@ -152,7 +153,8 @@ footer {
 
 .appbar h1 {
   margin: 0 auto 0 0;
-  font-size: 1.05rem;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 1.2rem;
   font-weight: 700;
   letter-spacing: 0.01em;
 }
@@ -2390,6 +2392,18 @@ button.td-close {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* darker edge where a block meets open ground (set per side by paint) */
+#app button.sw-cell {
+  --edge: color-mix(in srgb, var(--block) 55%, #000);
+  --ew: max(2px, calc(var(--cell) * 0.09));
+  --et: 0 0 0 0 transparent; --eb: 0 0 0 0 transparent; --el: 0 0 0 0 transparent; --er: 0 0 0 0 transparent;
+  box-shadow: var(--et), var(--eb), var(--el), var(--er);
+}
+#app button.sw-cell.e-t { --et: inset 0 var(--ew) 0 0 var(--edge); }
+#app button.sw-cell.e-b { --eb: inset 0 calc(var(--ew) * -1) 0 0 var(--edge); }
+#app button.sw-cell.e-l { --el: inset var(--ew) 0 0 0 var(--edge); }
+#app button.sw-cell.e-r { --er: inset calc(var(--ew) * -1) 0 0 0 var(--edge); }
+
 #app button.sw-cell:not(.open):not(:disabled):hover {
   filter: brightness(1.08);
 }
@@ -2788,7 +2802,7 @@ button.td-close {
   display: block;
   width: 100%;
   min-height: 0;
-  max-height: max(8rem, calc(100dvh - 26rem));
+  max-height: max(8rem, calc(100dvh - 28.5rem));
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
