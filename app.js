@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.7.4';
+const APP_VERSION = '1.8.0å';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -939,7 +939,7 @@ function renderSet(cards) {
     bulk.placeholder = mode === 'blocks'
       ? 'Leave a blank line between cards. The first line is the front, everything under it is the back:\n\nParts of a cell\n- nucleus\n- membrane\n\nMitosis\n- prophase\n- metaphase'
       : mode === 'notes'
-        ? `Paste or type your notes. A bold line, or a line with a ${word}, starts a card; the lines under it are the back:\n\n**Wordsworth:**\nAuthor of *Book 1*\n- Blah blah\n\nMary Shelley${ch} Author of *Frankenstein*\n- Blah blah`
+        ? `Paste or type your notes. A bold line, or a line with a ${word}, starts a card; the lines under it are the back:\n\n**Front:**\nBack of *the card*\n- Blah blah\n\nFront${ch} Back *again*\n- Blahidy\n- Blah\n- Blah`
         : `One card per line:\nfront${ch} back\n(the first ${word} splits; use a tab instead if the front has one. Type \\n inside a line for a new line, like bullets.)`;
     paintPreview();
   };
