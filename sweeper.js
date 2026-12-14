@@ -80,14 +80,14 @@ const SW_MINE_CARDS = 3;    // cards asked when a mine is broken...
 const SW_MINE_RIGHT = 2;    // ...and how many must be right to defuse it
 const SW_DEFAULT_FLAG = '#e53935';
 const SW_PREFS_KEY = 'carduretor.cardsweeper'; // { best: { [size id]: seconds } }
-const SW_TIMING = { tap: 200, hold: 450 }; // ms: wait for a second tap (touch only); press-and-hold to flag (tests shorten these)
+const SW_TIMING = { tap: 200, hold: 380 }; // ms: wait for a second tap (touch only); press-and-hold to flag (tests shorten these)
 
 // Block colors (checkered pairs) and the colors of opened ground for each season.
 const SW_SEASONS = {
   summer: { name: 'Summer', block: ['#6aaa4b', '#5a9440'], open: ['#dcc596', '#d1b886'] },
   fall: { name: 'Fall', block: ['#ec8a3c', '#d3722a'], open: ['#b88a5f', '#ad7f54'] },
   winter: { name: 'Winter', block: ['#f5f7fa', '#dfe4ea'], open: ['#a9bccf', '#9db1c5'] },
-  spring: { name: 'Spring', block: ['#6fe04a', '#f7e043'], open: ['#cfae80', '#c4a273'] },
+  spring: { name: 'Spring', block: ['#6fe04a', '#55bc33'], open: ['#e5af64', '#a87b3d'] },
 };
 const SW_NUMBER_COLORS = ['', '#1e5bd8', '#2e8b3a', '#d62f2f', '#3b2a8f', '#8a2b1d', '#1f8a8a', '#222', '#555'];
 
@@ -163,17 +163,17 @@ function swSizeButtons(selected, onPick) {
 // Touch screens only (a mouse click always breaks at once; right click flags). With double tap
 // on, a tap waits a moment in case a second tap follows. Off: taps break at once, and press
 // and hold flags. Remembered for next time.
-const swDoubleTap = () => swPrefs().doubleTap !== false;
+const swDoubleTap = () => swPrefs().doubleTap === true;
 function swDoubleTapSwitch() {
   const box = h('input', { type: 'checkbox', checked: swDoubleTap() });
   box.addEventListener('change', () => swSavePrefs({ doubleTap: box.checked }));
-  return h('label', { className: 'check-row sw-dbl-row' }, box, 'Double tap to flag on touch screens (turn off for instant taps; press and hold still flags)');
+  return h('label', { className: 'check-row sw-dbl-row' }, box, 'Double tap to flag on touch screens (slows every tap a little: it waits to see if a second tap comes)');
 }
 
 function swBuildSizes(box, d) {
   let size = d.pickSize || 'medium';
   box.append(
-    h('p', { className: 'hint' }, `Clear every block that isn't hiding a mine. A number tells how many mines touch that box. Tap to break a block; double tap, press and hold, or right click to flag one. Every ${SW_QUIZ_EVERY} clicks you answer a card.`),
+    h('p', { className: 'hint' }, `Clear every block that isn't hiding a mine. A number tells how many mines touch that box. Tap to break a block; press and hold (or right click) to flag one. Every ${SW_QUIZ_EVERY} clicks you answer a card.`),
     h('div', { className: 'presets sw-sizes' }, swSizeButtons(size, id => { size = id; d.pickSize = id; })),
     swDoubleTapSwitch(),
     h('button', { type: 'button', className: 'primary sw-start', onclick: () => { d.size = size; d.api.rerender(); } }, 'Start'),
@@ -182,9 +182,20 @@ function swBuildSizes(box, d) {
 
 const swKey = (d, r, c) => r * d.n + c;
 
+// Spring: a few small flowers dot the unbroken blocks. Each is {color, corner}; breaking its block removes it.
+function swPlantSprouts(d) {
+  d.flowers = new Map();
+  if (d.season !== 'spring') return;
+  const keys = shuffle([...Array(d.n * d.n).keys()]).slice(0, Math.max(3, Math.round(d.n * d.n * 0.1)));
+  for (const key of keys) {
+    d.flowers.set(key, { color: SW_FLOWER_COLORS[Math.floor(Math.random() * SW_FLOWER_COLORS.length)], corner: Math.floor(Math.random() * 4) });
+  }
+}
+
 function swBuildBoard(box, d) {
   const { n } = d;
   const season = SW_SEASONS[d.season];
+  if (!d.flowers || d.flowers.season !== d.season) { swPlantSprouts(d); d.flowers.season = d.season; }
   const timer = h('span', { className: 'sw-timer' });
   const quizNote = h('span', { className: 'sw-quiz-note' });
   const mineNote = h('span', { className: 'sw-mine-note' });
@@ -228,6 +239,9 @@ function swBuildBoard(box, d) {
           cell.style.setProperty('--d', `${Math.min(delay.get(key), 14) * 28}ms`);
           cell.classList.add('just-open');
         }
+        const sprout = d.flowers && !open && !d.won ? d.flowers.get(key) : null; // a small flower on an unbroken block
+        const have = cell.querySelector('.sw-sprout');
+        if (!sprout && have) have.remove();
         const num = open && d.p && !d.won ? d.p.count[r][c] : 0; // a won field drops its numbers
         const want = flagged ? 'flag' : num ? `n${num}` : showMine ? 'mine' : '';
         if (cell.dataset.show !== want && cell.dataset.show !== 'flower') { // (spring's flowers stay)
@@ -236,6 +250,9 @@ function swBuildBoard(box, d) {
           if (flagged) cell.append(swFlagSvg(d.flagColor));
           else if (num) { cell.textContent = num; cell.style.color = SW_NUMBER_COLORS[num]; }
           else if (showMine) cell.append(h('span', { className: 'sw-mine' }));
+        }
+        if (sprout && !cell.querySelector('.sw-sprout')) {
+          cell.append(h('span', { className: `sw-flower sw-sprout corner-${sprout.corner}`, style: `--petal:${sprout.color}` }));
         }
         cell.setAttribute('aria-label', `Row ${r + 1}, column ${c + 1}: ${flagged ? (d.defused.has(key) ? 'defused mine' : 'flagged') : open ? (num ? `${num} ${num === 1 ? 'mine' : 'mines'} nearby` : 'clear') : showMine ? 'mine' : 'block'}`);
         cell.disabled = d.over;
@@ -254,7 +271,7 @@ function swBuildBoard(box, d) {
     h('div', { className: 'sw-bar' }, timer, mineNote, quizNote),
     status,
     h('div', { className: 'sw-board' }, grid, fx),
-    h('p', { className: 'hint sw-rules' }, `Tap to break a block. Double tap, press and hold, or right click to flag (F on a keyboard). A mine costs three cards: get two right to defuse it.`),
+    h('p', { className: 'hint sw-rules' }, `Tap to break a block. Press and hold, or right click, to flag (F on a keyboard). A mine costs three cards: get two right to defuse it.`),
   );
   paint();
   paintClock();
@@ -357,6 +374,7 @@ function swBreak(d, r, c) {
   if (d.p.mine[r][c]) { swMine(d, r, c); return; }
   const fresh = Sweeper.reveal(d.p, d.open, d.flags, r, c);
   swParticles(d, fresh);
+  for (const f of fresh) d.flowers && d.flowers.delete(f.key);
   d.msg = '';
   d.ui.paint(fresh);
   if (Sweeper.cleared(d.p, d.open)) { swWin(d); return; }
@@ -475,11 +493,12 @@ function swParticles(d, fresh) {
     const rect = cells[f.key].getBoundingClientRect();
     const cx = rect.left - box.left + rect.width / 2, cy = rect.top - box.top + rect.height / 2;
     const color = season.block[(f.r + f.c) % 2];
-    for (let i = 0; i < per; i++) {
+    const flower = d.flowers && d.flowers.get(f.key); // its petals fly too
+    for (let i = 0; i < per + (flower ? 5 : 0); i++) {
       const bit = document.createElement('i');
       bit.className = 'sw-bit';
       const angle = Math.random() * Math.PI * 2, dist = rect.width * (0.5 + Math.random() * 0.9);
-      bit.style.cssText = `left:${cx}px;top:${cy}px;background:${color};`
+      bit.style.cssText = `left:${cx}px;top:${cy}px;background:${flower && i >= per ? flower.color : color};`
         + `--dx:${Math.cos(angle) * dist}px;--dy:${Math.sin(angle) * dist - rect.width * 0.4}px;`
         + `--rot:${(Math.random() - 0.5) * 540}deg;--s:${Math.max(3, rect.width * (0.14 + Math.random() * 0.12))}px;`
         + `animation-delay:${Math.min(f.depth, 14) * 28}ms`;
@@ -587,7 +606,9 @@ function swSeasonWin(d, instant = false) {
       for (const b of blocks) {
         b.el.style.setProperty('--wd', `${reduced ? 0 : 500 + Math.random() * 500}ms`);
         b.el.classList.add('meadow');
-        const flower = h('span', { className: 'sw-flower', style: `--petal:${SW_FLOWER_COLORS[Math.floor(Math.random() * SW_FLOWER_COLORS.length)]};--fd:${reduced ? 0 : 900 + Math.random() * 700}ms` });
+        const small = d.flowers && d.flowers.get(b.key); // a small flower already there grows into the big one
+        const petal = small ? small.color : SW_FLOWER_COLORS[Math.floor(Math.random() * SW_FLOWER_COLORS.length)];
+        const flower = h('span', { className: `sw-flower${small ? ' grown' : ''}`, style: `--petal:${petal};--fd:${reduced ? 0 : 900 + Math.random() * 700}ms` });
         b.el.replaceChildren(flower);
         b.el.dataset.show = 'flower';
       }

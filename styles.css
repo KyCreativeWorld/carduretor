@@ -2593,6 +2593,33 @@ button.td-close {
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
 }
 
+.sw-sprout {
+  position: absolute;
+  width: 34%;
+  height: 34%;
+  transform: none;
+  animation: sw-sprout-in 0.35s ease-out;
+  pointer-events: none;
+}
+
+.sw-sprout.corner-0 { left: 6%; top: 6%; }
+.sw-sprout.corner-1 { right: 6%; top: 6%; }
+.sw-sprout.corner-2 { left: 6%; bottom: 6%; }
+.sw-sprout.corner-3 { right: 6%; bottom: 6%; }
+
+@keyframes sw-sprout-in {
+  from { transform: scale(0); }
+}
+
+.sw-flower.grown {
+  animation-name: sw-grow;
+}
+
+@keyframes sw-grow {
+  from { transform: translate(40%, 40%) scale(0.5); }
+  to { transform: scale(1); }
+}
+
 @keyframes sw-bloom {
   from { transform: scale(0) rotate(-90deg); }
   to { transform: scale(1) rotate(0); }
