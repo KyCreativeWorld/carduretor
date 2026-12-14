@@ -2434,18 +2434,18 @@ button.td-close {
 }
 
 .sw-mine {
-  width: 52%;
-  height: 52%;
+  width: 56%;
+  height: 56%;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #777 0 12%, #1d1a1c 14%);
-  box-shadow: 0 0 0 2px rgba(29, 26, 28, 0.35);
+  background: color-mix(in srgb, var(--mine, #e03131) 55%, #000);
 }
 
 #app button.sw-cell.mine {
-  background: var(--open);
+  background: var(--mine, var(--open));
 }
 
 #app button.sw-cell.exploded {
+  --mine: #e03131;
   background: #e03131;
 }
 
@@ -2475,8 +2475,83 @@ button.td-close {
   filter: brightness(0.86);
 }
 
-.sw-dbl-row {
+.sw-timer-row {
   margin-top: 0.75rem;
+}
+
+/* The two-icon menu on a tapped block (phones) */
+.sw-menu {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 14px;
+  background: #2b2729;
+  border: 1px solid rgba(255, 250, 250, 0.18);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  animation: sw-menu-in 0.12s ease-out;
+}
+
+.sw-menu[hidden] {
+  display: none;
+}
+
+@keyframes sw-menu-in {
+  from { transform: scale(0.8); opacity: 0; }
+}
+
+#app button.sw-act {
+  width: 52px;
+  height: 52px;
+  min-height: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  border-radius: 10px;
+  background: #4d464a;
+  transition: none;
+}
+
+#app button.sw-act:disabled {
+  opacity: 0.3;
+}
+
+#app button.sw-act .sw-icon,
+#app button.sw-act .sw-flag {
+  width: 70%;
+  height: 70%;
+  animation: none;
+}
+
+.sw-act-x {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.sw-act-x::before,
+.sw-act-x::after {
+  content: "";
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  top: 50%;
+  height: 3px;
+  border-radius: 2px;
+  background: #ff6b6b;
+  transform: rotate(45deg);
+}
+
+.sw-act-x::after {
+  transform: rotate(-45deg);
+}
+
+#app button.sw-cell.chosen:not(.open) {
+  box-shadow: inset 0 0 0 3px #FFFAFA;
+  z-index: 1;
 }
 
 /* Flags flying off a won board */

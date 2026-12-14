@@ -80,7 +80,6 @@ const SW_MINE_CARDS = 3;    // cards asked when a mine is broken...
 const SW_MINE_RIGHT = 2;    // ...and how many must be right to defuse it
 const SW_DEFAULT_FLAG = '#e53935';
 const SW_PREFS_KEY = 'carduretor.cardsweeper'; // { best: { [size id]: seconds } }
-const SW_TIMING = { tap: 200, hold: 380 }; // ms: wait for a second tap (touch only); press-and-hold to flag (tests shorten these)
 
 // Block colors (checkered pairs) and the colors of opened ground for each season.
 const SW_SEASONS = {
@@ -89,6 +88,8 @@ const SW_SEASONS = {
   winter: { name: 'Winter', block: ['#f5f7fa', '#dfe4ea'], open: ['#a9bccf', '#9db1c5'] },
   spring: { name: 'Spring', block: ['#6fe04a', '#55bc33'], open: ['#e5af64', '#a87b3d'] },
 };
+// Mines show as colorful squares (each its own color) with a darker circle in the middle.
+const SW_MINE_COLORS = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#4dabf7', '#9775fa', '#f783ac', '#38d9a9'];
 const SW_NUMBER_COLORS = ['', '#1e5bd8', '#2e8b3a', '#d62f2f', '#3b2a8f', '#8a2b1d', '#1f8a8a', '#222', '#555'];
 
 function swPrefs() {
@@ -141,6 +142,7 @@ function swRender(box, api) {
       p: null, open: new Set(), flags: new Set(), defused: new Set(), exploded: null,
       clicks: 0, quizzes: 0, defusedCount: 0, elapsed: 0, started: false, ticker: null,
       deck: [], lastCard: null, pending: null, busy: false, over: false, won: false,
+      keepTimer: swPrefs().keepTimer === true,
       right: 0, wrong: 0, missed: [],
     });
   }
@@ -160,22 +162,20 @@ function swSizeButtons(selected, onPick) {
   return buttons;
 }
 
-// Touch screens only (a mouse click always breaks at once; right click flags). With double tap
-// on, a tap waits a moment in case a second tap follows. Off: taps break at once, and press
-// and hold flags. Remembered for next time.
-const swDoubleTap = () => swPrefs().doubleTap === true;
-function swDoubleTapSwitch() {
-  const box = h('input', { type: 'checkbox', checked: swDoubleTap() });
-  box.addEventListener('change', () => swSavePrefs({ doubleTap: box.checked }));
-  return h('label', { className: 'check-row sw-dbl-row' }, box, 'Double tap to flag on touch screens (slows every tap a little: it waits to see if a second tap comes)');
+// Does the clock keep running while a card pop-up is open? Off by default: it pauses.
+// Remembered for next time.
+function swTimerSwitch() {
+  const box = h('input', { type: 'checkbox', checked: swPrefs().keepTimer === true });
+  box.addEventListener('change', () => swSavePrefs({ keepTimer: box.checked }));
+  return h('label', { className: 'check-row sw-timer-row' }, box, 'Keep the timer running while I answer cards (otherwise it pauses)');
 }
 
 function swBuildSizes(box, d) {
   let size = d.pickSize || 'medium';
   box.append(
-    h('p', { className: 'hint' }, `Clear every block that isn't hiding a mine. A number tells how many mines touch that box. Tap to break a block; press and hold (or right click) to flag one. Every ${SW_QUIZ_EVERY} clicks you answer a card.`),
+    h('p', { className: 'hint' }, `Clear every block that isn't hiding a mine. A number tells how many mines touch that box. On a phone, tap a block and choose the shovel to break it or the flag to mark it. On a computer, click to break and right click to flag. Every ${SW_QUIZ_EVERY} clicks you answer a card.`),
     h('div', { className: 'presets sw-sizes' }, swSizeButtons(size, id => { size = id; d.pickSize = id; })),
-    swDoubleTapSwitch(),
+    swTimerSwitch(),
     h('button', { type: 'button', className: 'primary sw-start', onclick: () => { d.size = size; d.api.rerender(); } }, 'Start'),
   );
 }
@@ -217,7 +217,10 @@ function swBuildBoard(box, d) {
       grid.append(cell);
     }
   }
-  swGestures(d, grid);
+  const board = h('div', { className: 'sw-board' });
+  const menu = swMakeMenu(d, board, grid);
+  board.append(grid, fx, menu.el);
+  swGestures(d, grid, menu);
 
   function paint(fresh = []) {
     const delay = new Map(fresh.map(f => [f.key, f.depth]));
@@ -249,7 +252,10 @@ function swBuildBoard(box, d) {
           cell.replaceChildren();
           if (flagged) cell.append(swFlagSvg(d.flagColor));
           else if (num) { cell.textContent = num; cell.style.color = SW_NUMBER_COLORS[num]; }
-          else if (showMine) cell.append(h('span', { className: 'sw-mine' }));
+          else if (showMine) {
+            cell.style.setProperty('--mine', SW_MINE_COLORS[(r * 3 + c) % SW_MINE_COLORS.length]);
+            cell.append(h('span', { className: 'sw-mine' }));
+          }
         }
         if (sprout && !cell.querySelector('.sw-sprout')) {
           cell.append(h('span', { className: `sw-flower sw-sprout corner-${sprout.corner}`, style: `--petal:${sprout.color}` }));
@@ -263,15 +269,15 @@ function swBuildBoard(box, d) {
     tdSetText(quizNote, d.over ? '' : `Card in ${SW_QUIZ_EVERY - (d.clicks % SW_QUIZ_EVERY)} ${SW_QUIZ_EVERY - (d.clicks % SW_QUIZ_EVERY) === 1 ? 'click' : 'clicks'}`);
     tdSetText(status, d.msg || '');
   }
-  const paintClock = () => tdSetText(timer, `⏱ ${cdClock(d.elapsed)}`);
+  const paintClock = () => tdSetText(timer, `${d.busy && !d.keepTimer ? '⏸' : '⏱'} ${cdClock(d.elapsed)}`);
 
   d.ui = { paint, paintClock, cells, grid, fx };
   if (!d.msg) d.msg = `${season.name} field. Tap a block to start.`;
   box.append(
     h('div', { className: 'sw-bar' }, timer, mineNote, quizNote),
     status,
-    h('div', { className: 'sw-board' }, grid, fx),
-    h('p', { className: 'hint sw-rules' }, `Tap to break a block. Press and hold, or right click, to flag (F on a keyboard). A mine costs three cards: get two right to defuse it.`),
+    board,
+    h('p', { className: 'hint sw-rules' }, `On a phone, tap a block, then the shovel (break) or the flag. On a computer, click to break and right click to flag (or press F). A mine costs three cards: get two right to defuse it.`),
   );
   paint();
   paintClock();
@@ -281,74 +287,50 @@ function swBuildBoard(box, d) {
 
 // ---- input ----
 
-// Taps, double taps, press-and-hold and right clicks on the grid. A single tap waits
-// SW_TIMING.tap ms in case a second tap follows (then it's a flag instead).
-function swGestures(d, grid) {
-  let pending = null;   // { key, r, c, timer }: a tap waiting to see if it's a double tap
-  let press = null;     // { key, r, c, timer, x, y, held }: the press in progress
-  let lastFlag = { key: -1, at: 0 };
+// A mouse click breaks a block at once and a right click flags it. A finger tap on a block opens
+// a small menu beside it: a shovel to break it, a flag to mark it. Tap the block again, or
+// anywhere else, to close the menu; tap another block to move it there.
+function swGestures(d, grid, menu) {
+  let last = 'mouse'; // what the latest press was made with ('mouse', 'touch' or 'pen')
+  let press = null;   // { r, c, key, el, x, y }: the press in progress
   const cellAt = e => {
     const el = e.target.closest && e.target.closest('.sw-cell');
-    return el && grid.contains(el) ? { r: +el.dataset.r, c: +el.dataset.c, key: swKey(d, +el.dataset.r, +el.dataset.c) } : null;
+    return el && grid.contains(el) ? { r: +el.dataset.r, c: +el.dataset.c, key: swKey(d, +el.dataset.r, +el.dataset.c), el } : null;
   };
-  // Long press and a phone's own long-press menu can both fire: flag once.
-  const flag = at => {
-    const now = Date.now();
-    if (lastFlag.key === at.key && now - lastFlag.at < 700) return;
-    lastFlag = { key: at.key, at: now };
-    swToggleFlag(d, at.r, at.c);
-  };
-  const flushPending = () => {
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    const { r, c } = pending;
-    pending = null;
-    swBreak(d, r, c);
-  };
+  const cancel = () => { if (press) { press.el.classList.remove('pressing'); press = null; } };
 
   grid.addEventListener('pointerdown', e => {
+    last = e.pointerType || 'mouse';
+    menu.close();
     if (e.button !== 0 || d.over || d.busy) return;
     const at = cellAt(e);
     if (!at) return;
-    press = { ...at, x: e.clientX, y: e.clientY, held: false, el: e.target.closest('.sw-cell') };
+    press = { ...at, x: e.clientX, y: e.clientY };
     press.el.classList.add('pressing');
-    press.timer = setTimeout(() => {
-      if (!press) return;
-      press.held = true;
-      press.el.classList.remove('pressing');
-      if (pending && pending.key === press.key) { clearTimeout(pending.timer); pending = null; }
-      flag(press);
-    }, SW_TIMING.hold);
   });
   grid.addEventListener('pointermove', e => {
     if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 12) cancel();
   });
-  const cancel = () => { if (press) { clearTimeout(press.timer); press.el.classList.remove('pressing'); press = null; } };
   grid.addEventListener('pointercancel', cancel);
   grid.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') cancel(); });
   grid.addEventListener('pointerup', e => {
     if (e.button !== 0 || !press) return;
     const p = press;
     cancel();
-    if (p.held || d.over || d.busy) return;
-    if (pending && pending.key === p.key) { // second tap: flag
-      clearTimeout(pending.timer);
-      pending = null;
-      flag(p);
-      return;
-    }
-    flushPending(); // a tap on another box first finishes the one before
-    // A mouse (right click flags) or double tap turned off: break right away.
-    if (e.pointerType === 'mouse' || !swDoubleTap()) { swBreak(d, p.r, p.c); return; }
-    pending = { ...p, timer: setTimeout(flushPending, SW_TIMING.tap) };
+    if (d.over || d.busy) return;
+    if (e.pointerType === 'mouse') { swBreak(d, p.r, p.c); return; }
+    menu.open(p);
   });
+  // The press that landed on a block that already had the menu open should only close it.
+  grid.addEventListener('pointerdown', e => {
+    const at = cellAt(e);
+    menu.was = at && menu.shown === at.key ? at.key : null;
+  }, true);
   grid.addEventListener('contextmenu', e => {
     e.preventDefault();
     const at = cellAt(e);
-    if (!at || d.over || d.busy) return;
-    cancel();
-    if (pending && pending.key === at.key) { clearTimeout(pending.timer); pending = null; }
-    flag(at);
+    if (!at || d.over || d.busy || last !== 'mouse') return; // a finger's long press does nothing
+    swToggleFlag(d, at.r, at.c);
   });
   grid.addEventListener('keydown', e => {
     if (e.key.toLowerCase() !== 'f' || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -358,6 +340,64 @@ function swGestures(d, grid) {
     swToggleFlag(d, at.r, at.c);
   });
 }
+
+// The two-icon menu for a tapped block: { el, open({r, c, key, el}), close(), shown, was }.
+function swMakeMenu(d, board, grid) {
+  const shovel = h('button', { type: 'button', className: 'sw-act sw-act-break', 'aria-label': 'Break block' }, swShovelSvg());
+  const flagBtn = h('button', { type: 'button', className: 'sw-act sw-act-flag' });
+  const el = h('div', { className: 'sw-menu', role: 'group', 'aria-label': 'Block actions', hidden: true }, shovel, flagBtn);
+  const menu = { el, shown: null, was: null };
+  let chosen = null;
+
+  menu.close = () => {
+    menu.shown = null;
+    el.hidden = true;
+    if (chosen) chosen.classList.remove('chosen');
+    chosen = null;
+  };
+  menu.open = at => {
+    if (menu.was === at.key) { menu.was = null; return; } // tapping the open block again closes it
+    menu.close();
+    menu.shown = at.key;
+    chosen = at.el;
+    chosen.classList.add('chosen');
+    const flagged = d.flags.has(at.key);
+    shovel.disabled = flagged; // a flagged block has to be unflagged before it can be broken
+    flagBtn.replaceChildren(...[swFlagSvg(d.flagColor), flagged ? h('i', { className: 'sw-act-x', 'aria-hidden': 'true' }) : null].filter(Boolean));
+    flagBtn.setAttribute('aria-label', flagged ? 'Remove flag' : 'Place flag');
+    shovel.onclick = () => { menu.close(); swBreak(d, at.r, at.c); };
+    flagBtn.onclick = () => { menu.close(); swToggleFlag(d, at.r, at.c); };
+    el.hidden = false;
+    // Above the block (below it in the top row), kept inside the board.
+    const b = board.getBoundingClientRect(), r = at.el.getBoundingClientRect();
+    const w = el.offsetWidth, hgt = el.offsetHeight;
+    const left = Math.min(Math.max(r.left - b.left + r.width / 2 - w / 2, 0), b.width - w);
+    const above = r.top - b.top - hgt - 6;
+    el.style.left = `${left}px`;
+    el.style.top = `${above >= 0 ? above : r.bottom - b.top + 6}px`;
+    el.classList.toggle('below', above < 0);
+  };
+  // A tap anywhere else closes it (the board's own taps are handled by swGestures).
+  const outside = e => {
+    if (!document.body.contains(board)) { document.removeEventListener('pointerdown', outside, true); return; }
+    if (el.hidden || el.contains(e.target) || grid.contains(e.target)) return;
+    menu.close();
+  };
+  document.addEventListener('pointerdown', outside, true);
+  return menu;
+}
+
+const swShovelSvg = () => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'sw-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = '<path d="M14.5 2.5l3.2 3.2-2.2 2.2-3.2-3.2z" fill="#8a5a2b"/>'
+    + '<path d="M13.2 6.8l3.9 3.9-4.2 8.1c-.5.9-1.6 1.2-2.4.6l-3-3c-.6-.8-.3-1.9.6-2.4z" fill="#cfd6dd" stroke="#4b5560" stroke-width="1.2" stroke-linejoin="round"/>'
+    + '<path d="M16.2 3.6l4.2 4.2" stroke="#6b4420" stroke-width="2.2" stroke-linecap="round"/>';
+  return svg;
+};
 
 // ---- moves ----
 
@@ -475,7 +515,7 @@ function swStartClock(d) {
       d.ticker = null;
       return;
     }
-    d.elapsed += dt;
+    if (!d.busy || d.keepTimer) d.elapsed += dt; // a card pop-up (busy) pauses it, unless the setting says otherwise
     if (d.ui) d.ui.paintClock();
   }, 250);
 }
@@ -678,7 +718,7 @@ async function swContinue(size) {
   const choice = await openModal({
     title: 'New field',
     className: 'play sw-continue',
-    content: [h('div', { className: 'presets sw-sizes' }, swSizeButtons(size, id => { picked = id; })), cards.el],
+    content: [h('div', { className: 'presets sw-sizes' }, swSizeButtons(size, id => { picked = id; })), swTimerSwitch(), cards.el],
     buttons: [
       { label: 'Cancel', value: null, secondary: true },
       { label: 'Play', primary: true, value: () => picked },
