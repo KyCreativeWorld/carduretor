@@ -80,7 +80,7 @@ const SW_MINE_CARDS = 3;    // cards asked when a mine is broken...
 const SW_MINE_RIGHT = 2;    // ...and how many must be right to defuse it
 const SW_DEFAULT_FLAG = '#e53935';
 const SW_PREFS_KEY = 'carduretor.cardsweeper'; // { best: { [size id]: seconds } }
-const SW_TIMING = { tap: 260, hold: 450 }; // ms: wait for a second tap; press-and-hold to flag (tests shorten these)
+const SW_TIMING = { tap: 200, hold: 450 }; // ms: wait for a second tap (touch only); press-and-hold to flag (tests shorten these)
 
 // Block colors (checkered pairs) and the colors of opened ground for each season.
 const SW_SEASONS = {
@@ -160,11 +160,22 @@ function swSizeButtons(selected, onPick) {
   return buttons;
 }
 
+// Touch screens only (a mouse click always breaks at once; right click flags). With double tap
+// on, a tap waits a moment in case a second tap follows. Off: taps break at once, and press
+// and hold flags. Remembered for next time.
+const swDoubleTap = () => swPrefs().doubleTap !== false;
+function swDoubleTapSwitch() {
+  const box = h('input', { type: 'checkbox', checked: swDoubleTap() });
+  box.addEventListener('change', () => swSavePrefs({ doubleTap: box.checked }));
+  return h('label', { className: 'check-row sw-dbl-row' }, box, 'Double tap to flag on touch screens (turn off for instant taps; press and hold still flags)');
+}
+
 function swBuildSizes(box, d) {
   let size = d.pickSize || 'medium';
   box.append(
     h('p', { className: 'hint' }, `Clear every block that isn't hiding a mine. A number tells how many mines touch that box. Tap to break a block; double tap, press and hold, or right click to flag one. Every ${SW_QUIZ_EVERY} clicks you answer a card.`),
     h('div', { className: 'presets sw-sizes' }, swSizeButtons(size, id => { size = id; d.pickSize = id; })),
+    swDoubleTapSwitch(),
     h('button', { type: 'button', className: 'primary sw-start', onclick: () => { d.size = size; d.api.rerender(); } }, 'Start'),
   );
 }
@@ -202,7 +213,7 @@ function swBuildBoard(box, d) {
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
         const key = swKey(d, r, c), cell = cells[key];
-        const open = d.open.has(key), flagged = d.flags.has(key) || d.defused.has(key);
+        const open = d.open.has(key), flagged = !d.won && (d.flags.has(key) || d.defused.has(key)); // a won board has popped its flags off
         const showMine = d.over && !d.won && d.p && d.p.mine[r][c] && !flagged;
         const wrongFlag = d.over && !d.won && d.p && d.flags.has(key) && !d.p.mine[r][c];
         cell.classList.toggle('open', open);
@@ -217,9 +228,9 @@ function swBuildBoard(box, d) {
           cell.style.setProperty('--d', `${Math.min(delay.get(key), 14) * 28}ms`);
           cell.classList.add('just-open');
         }
-        const num = open && d.p ? d.p.count[r][c] : 0;
+        const num = open && d.p && !d.won ? d.p.count[r][c] : 0; // a won field drops its numbers
         const want = flagged ? 'flag' : num ? `n${num}` : showMine ? 'mine' : '';
-        if (cell.dataset.show !== want) {
+        if (cell.dataset.show !== want && cell.dataset.show !== 'flower') { // (spring's flowers stay)
           cell.dataset.show = want;
           cell.replaceChildren();
           if (flagged) cell.append(swFlagSvg(d.flagColor));
@@ -282,18 +293,20 @@ function swGestures(d, grid) {
     if (e.button !== 0 || d.over || d.busy) return;
     const at = cellAt(e);
     if (!at) return;
-    press = { ...at, x: e.clientX, y: e.clientY, held: false };
+    press = { ...at, x: e.clientX, y: e.clientY, held: false, el: e.target.closest('.sw-cell') };
+    press.el.classList.add('pressing');
     press.timer = setTimeout(() => {
       if (!press) return;
       press.held = true;
+      press.el.classList.remove('pressing');
       if (pending && pending.key === press.key) { clearTimeout(pending.timer); pending = null; }
       flag(press);
     }, SW_TIMING.hold);
   });
   grid.addEventListener('pointermove', e => {
-    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 12) { clearTimeout(press.timer); press = null; }
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 12) cancel();
   });
-  const cancel = () => { if (press) { clearTimeout(press.timer); press = null; } };
+  const cancel = () => { if (press) { clearTimeout(press.timer); press.el.classList.remove('pressing'); press = null; } };
   grid.addEventListener('pointercancel', cancel);
   grid.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') cancel(); });
   grid.addEventListener('pointerup', e => {
@@ -308,6 +321,8 @@ function swGestures(d, grid) {
       return;
     }
     flushPending(); // a tap on another box first finishes the one before
+    // A mouse (right click flags) or double tap turned off: break right away.
+    if (e.pointerType === 'mouse' || !swDoubleTap()) { swBreak(d, p.r, p.c); return; }
     pending = { ...p, timer: setTimeout(flushPending, SW_TIMING.tap) };
   });
   grid.addEventListener('contextmenu', e => {
@@ -556,6 +571,7 @@ function swSeasonWin(d, instant = false) {
     }
   }
   grid.classList.add('won', `won-${d.season}`);
+  swFlagsPopOff(d, blocks, reduced);
   const delayOf = cell => (reduced ? 0 : cell.r * 90 + Math.random() * 120);
 
   if (d.season === 'summer' || d.season === 'spring') {
@@ -605,6 +621,30 @@ function swSeasonWin(d, instant = false) {
     }
   }
   return reduced ? 1200 : 3400;
+}
+
+// On a win every flag pops off its box and tumbles down off the screen.
+function swFlagsPopOff(d, blocks, instant) {
+  const flagged = blocks.filter(b => d.flags.has(b.key) || d.defused.has(b.key));
+  const layer = instant ? null : h('div', { className: 'outcome-layer sw-falling', 'aria-hidden': 'true' });
+  flagged.forEach((b, i) => {
+    if (layer) {
+      const rect = b.el.getBoundingClientRect();
+      const flag = swFlagSvg(d.flagColor);
+      flag.setAttribute('class', 'sw-flag sw-flag-falling');
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      flag.style.cssText = `left:${rect.left + rect.width * 0.14}px;top:${rect.top + rect.height * 0.14}px;`
+        + `width:${rect.width * 0.72}px;height:${rect.height * 0.72}px;`
+        + `--hop:${-(rect.height * (0.8 + Math.random() * 0.8))}px;--dx:${dir * (20 + Math.random() * 60)}px;`
+        + `--drop:${window.innerHeight - rect.top + rect.height * 2}px;--spin:${dir * (200 + Math.random() * 360)}deg;`
+        + `animation-delay:${Math.min(i, 12) * 28 + Math.random() * 40}ms`;
+      layer.append(flag);
+    }
+  });
+  if (layer && flagged.length) {
+    document.body.append(layer);
+    setTimeout(() => layer.remove(), 2300);
+  }
 }
 
 // The final look of a won board, without animating (the screen was redrawn after the win).

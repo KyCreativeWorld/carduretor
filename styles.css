@@ -2471,6 +2471,34 @@ button.td-close {
   80% { transform: translate(2px, 0); }
 }
 
+#app button.sw-cell.pressing:not(.open) {
+  filter: brightness(0.86);
+}
+
+.sw-dbl-row {
+  margin-top: 0.75rem;
+}
+
+/* Flags flying off a won board */
+.sw-falling {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 60;
+}
+
+.sw-flag-falling {
+  position: absolute;
+  animation: sw-flag-fall 1.5s cubic-bezier(0.35, 0, 0.75, 0.4) backwards;
+}
+
+@keyframes sw-flag-fall {
+  0% { transform: translate(0, 0) rotate(0); }
+  22% { transform: translate(calc(var(--dx) * 0.3), var(--hop)) rotate(calc(var(--spin) * 0.15)); animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.6); }
+  100% { transform: translate(var(--dx), var(--drop)) rotate(var(--spin)); }
+}
+
 /* Bits of broken block */
 .sw-fx {
   position: absolute;
