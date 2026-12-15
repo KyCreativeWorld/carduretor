@@ -213,9 +213,9 @@ function applyAccent(cards) {
     root.style.removeProperty('--on-accent');
     root.classList.remove('accented');
   }
-  // The class's color finish (gloss, glass, glitter) on the bar, buttons and flash cards.
-  const finish = state.cls ? Cardency.finishOf(state.cls) : 'plain';
-  for (const f of FINISHES) root.classList.toggle(`finish-${f.id}`, f.id === finish && f.id !== 'plain');
+  // The class's cosmetics: its color finish and pattern (see cosmetics.js).
+  if (state.cls) Cosmetics.apply(root, { finish: Cardency.finishOf(state.cls), pattern: Cardency.patternOf(state.cls), color, root: true });
+  else Cosmetics.clear(root);
   // The browser's own toolbar / phone status area follows the bar color too.
   document.querySelector('meta[name="theme-color"]').setAttribute('content', color || '#4d464a');
 }
@@ -261,57 +261,64 @@ function titleWithWallet(heading, cls) {
 function renderCosmetics(cards) {
   const cls = state.cls;
   const inClass = cards.filter(c => c.class === cls);
-  const color = (inClass.length ? commonValue(inClass, 'class_color') : '') || '#4d464a';
+  const color = inClass.length ? commonValue(inClass, 'class_color') : '';
+  const base = color || '#4d464a'; // the bar's color when the class has none
   const owned = Cardency.owned(cls);
-  const using = Cardency.finishOf(cls);
   const wallet = Cardency.balance(cls);
+  const chosen = { finish: Cardency.finishOf(cls), pattern: Cardency.patternOf(cls) };
 
-  const tile = f => {
-    const have = owned.has(f.id);
-    const short = f.price - wallet;
+  // A tile per cosmetic, previewed with what the class uses in the other slot.
+  const tile = item => {
+    const have = owned.has(item.id);
+    const short = item.price - wallet;
+    const look = { ...chosen, [item.slot]: item.id };
     const preview = h('div', {
-      className: `finish-preview fx-${f.id}`, 'aria-hidden': 'true',
-      style: `--fx-color:${color};--fx-text:${readableOn(color)}`,
+      className: 'cos-preview', 'aria-hidden': 'true',
+      style: `--fx-color:${base};--fx-text:${readableOn(base)}`,
     },
-    h('div', { className: 'fp-surface fp-bar' }, cls),
+    h('div', { className: 'fp-strong fp-bar' }, cls),
     h('div', { className: 'fp-row' },
-      h('div', { className: 'fp-surface fp-btn' }, 'Play'),
-      h('div', { className: 'fp-surface fp-dot' })),
-    h('div', { className: 'fp-surface fp-card' }, 'Flash card'));
+      h('div', { className: 'fp-strong fp-btn' }, 'Play'),
+      h('div', { className: 'fp-soft fp-box' }, 'Text')),
+    h('div', { className: 'fp-card' }, 'Flash card'));
+    Cosmetics.apply(preview, { ...look, color });
     let action;
-    if (f.id === using) action = h('span', { className: 'finish-using' }, icon('check'), 'Using');
-    else if (have) action = h('button', { className: 'small', onclick: () => { Cardency.choose(cls, f.id); render(); } }, 'Use');
+    if (item.id === chosen[item.slot]) action = h('span', { className: 'finish-using' }, icon('check'), 'Using');
+    else if (have) action = h('button', { className: 'small', onclick: () => { Cardency.choose(cls, item.id); render(); } }, 'Use');
     else {
       action = h('button', {
         className: 'small finish-buy', disabled: short > 0,
-        onclick: () => buyFinish(cls, f),
-      }, 'Buy ', Cardency.coin(), ` ${f.price.toLocaleString()}`);
+        onclick: () => buyCosmetic(cls, item),
+      }, 'Buy ', Cardency.coin(), ` ${item.price.toLocaleString()}`);
     }
-    return h('li', { className: `finish-tile${f.id === using ? ' using' : ''}` },
+    return h('li', { className: `finish-tile${item.id === chosen[item.slot] ? ' using' : ''}`, 'data-cosmetic': item.id },
       preview,
       h('div', { className: 'finish-info' },
-        h('span', { className: 'finish-name' }, f.name),
-        h('span', { className: 'finish-note' }, !have && short > 0 ? `${f.note} ${short.toLocaleString()} more Cardency to go.` : f.note)),
+        h('span', { className: 'finish-name' }, item.name),
+        h('span', { className: 'finish-note' }, !have && short > 0 ? `${item.note} ${short.toLocaleString()} more Cardency to go.` : item.note)),
       action);
   };
 
   show(
     titleWithWallet(title('Cosmetics'), cls),
-    h('p', { className: 'hint' }, `Spend ${cls}'s Cardency on looks for ${cls}. Study its cards to earn more.`),
+    h('p', { className: 'hint' }, `Spend ${cls}'s Cardency on looks for ${cls}. Study its cards to earn more. ${cls} can use one finish and one pattern at a time.`),
     section('Color finish'),
-    h('p', { className: 'hint finish-hint' }, 'A finish on the class color: the top bar, the color dot, the class\'s buttons and its flash cards.'),
+    h('p', { className: 'hint finish-hint' }, 'A coat on the class color: the top bar, the color dot, the class\'s buttons, its text boxes and its flash cards.'),
     h('ul', { className: 'finish-list' }, FINISHES.map(tile)),
+    section('Pattern'),
+    h('p', { className: 'hint finish-hint' }, 'A design in the class color: the top bar, the page behind it, the class\'s buttons and its flash cards (kept light there, so cards stay easy to read).'),
+    h('ul', { className: 'finish-list' }, PATTERNS.map(tile)),
   );
 }
 
-async function buyFinish(cls, f) {
+async function buyCosmetic(cls, item) {
   const ok = await confirmDialog({
-    title: `Buy ${f.name}?`,
-    message: `${f.name} costs ${f.price.toLocaleString()} Cardency from ${cls}'s wallet (${Cardency.balance(cls).toLocaleString()} now). ${cls} starts using it right away.`,
+    title: `Buy ${item.name}?`,
+    message: `${item.name} costs ${item.price.toLocaleString()} Cardency from ${cls}'s wallet (${Cardency.balance(cls).toLocaleString()} now). ${cls} starts using it right away.`,
     confirmText: 'Buy',
   });
   if (!ok) return;
-  if (!Cardency.buy(cls, f.id)) await notify(`${cls} doesn't have enough Cardency for ${f.name} yet.`);
+  if (!Cardency.buy(cls, item.id)) await notify(`${cls} doesn't have enough Cardency for ${item.name} yet.`);
   render();
 }
 

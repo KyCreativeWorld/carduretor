@@ -11,9 +11,10 @@
 // Renaming a class moves its balance: this device "spends" it from the old name and "earns"
 // it under the new one.
 //
-// Cosmetics: a class can buy color finishes with its own Cardency. Each row also carries the
-// finishes bought on that device (owned only grows, so the rows are combined) and the finish
-// it last chose with the time it chose it (the latest choice on any device wins).
+// Cosmetics: a class can buy color finishes and patterns with its own Cardency, and use one of
+// each. Each row also carries the cosmetics bought on that device (owned only grows, so the
+// rows are combined) and, per slot, the one it last chose with the time it chose it (the
+// latest choice on any device wins).
 
 const CARDENCY = {
   studyRight: 2,
@@ -23,14 +24,23 @@ const CARDENCY = {
   winBonus: 5,
 };
 
-// Color finishes: a look on the class color (top bar, class color dot, class buttons and
-// flash cards). Each costs more than the last; plain is the default and free.
-const FINISHES = [
-  { id: 'plain', name: 'Plain', price: 0, note: 'The class color as it is.' },
-  { id: 'gloss', name: 'Gloss', price: 150, note: 'A shiny, polished coat.' },
-  { id: 'glass', name: 'Glass', price: 400, note: 'Frosted and see-through, with a bright edge.' },
-  { id: 'glitter', name: 'Glitter', price: 1000, note: 'Sparkles that catch the light.' },
+// Cosmetics, in two slots (see cosmetics.js for how they look):
+//   finish:  a coat on the class color (top bar, color dot, class buttons, text boxes, flash cards)
+//   pattern: a design in the class color (top bar, page background, class buttons, flash cards)
+// The first of each slot is the free default. Each costs more than the one before it.
+const COSMETICS = [
+  { id: 'plain', slot: 'finish', name: 'Plain', price: 0, note: 'The class color as it is.' },
+  { id: 'gloss', slot: 'finish', name: 'Gloss', price: 150, note: 'A soft, polished shine.' },
+  { id: 'glass', slot: 'finish', name: 'Glass', price: 400, note: 'Lightly frosted, with a bright edge.' },
+  { id: 'glitter', slot: 'finish', name: 'Glitter', price: 1000, note: 'Tiny sparkles that twinkle like stars.' },
+  { id: 'none', slot: 'pattern', name: 'None', price: 0, note: 'No design.' },
+  { id: 'plaid', slot: 'pattern', name: 'Plaid', price: 300, note: 'Crossing stripes in shades of the class color.' },
+  { id: 'floral', slot: 'pattern', name: 'Floral', price: 600, note: 'Little flowers in the class color.' },
+  { id: 'space', slot: 'pattern', name: 'Space', price: 1200, note: 'A glowing aura in the class color, with blinking stars.' },
 ];
+const COSMETIC_SLOTS = { finish: 'plain', pattern: 'none' }; // slot -> its free default
+const FINISHES = COSMETICS.filter(c => c.slot === 'finish');
+const PATTERNS = COSMETICS.filter(c => c.slot === 'pattern');
 
 const Cardency = (() => {
   const KEY = 'carduretor_cardency';
@@ -40,14 +50,16 @@ const Cardency = (() => {
     return crypto.randomUUID ? crypto.randomUUID() : `d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   }
 
-  const FINISH_IDS = new Set(FINISHES.map(f => f.id));
-  const finishList = v => [...new Set((Array.isArray(v) ? v : String(v || '').split(','))
-    .map(x => String(x).trim()).filter(x => FINISH_IDS.has(x) && x !== 'plain'))].sort();
-  const finishId = v => (FINISH_IDS.has(String(v)) ? String(v) : '');
+  const BY_ID = new Map(COSMETICS.map(c => [c.id, c]));
+  const FREE = new Set(Object.values(COSMETIC_SLOTS));
+  const ownedList = v => [...new Set((Array.isArray(v) ? v : String(v || '').split(','))
+    .map(x => String(x).trim()).filter(x => BY_ID.has(x) && !FREE.has(x)))].sort();
+  const slotId = (slot, v) => (BY_ID.has(String(v)) && BY_ID.get(String(v)).slot === slot ? String(v) : '');
   const stamp = v => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT/.test(v) ? v : '');
   const cleanRow = r => ({
-    earned: count(r.earned), spent: count(r.spent),
-    owned: finishList(r.owned), finish: finishId(r.finish), finish_at: stamp(r.finish_at),
+    earned: count(r.earned), spent: count(r.spent), owned: ownedList(r.owned),
+    finish: slotId('finish', r.finish), finish_at: stamp(r.finish_at),
+    pattern: slotId('pattern', r.pattern), pattern_at: stamp(r.pattern_at),
   });
 
   const count = v => {
@@ -67,7 +79,7 @@ const Cardency = (() => {
     return s;
   }
 
-  // {device, mine: Map(class -> {earned, spent, owned, finish, finish_at}), others: [{class, device, ...the same}]}
+  // {device, mine: Map(class -> {earned, spent, owned, finish, finish_at, pattern, pattern_at}), others: [{class, device, ...the same}]}
   // (after the helpers above: load() uses them)
   let state = load();
 
@@ -114,60 +126,64 @@ const Cardency = (() => {
     return out;
   }
 
-  // The finishes a class owns (plain always).
+  // The cosmetics a class owns (the free defaults always).
   function owned(cls) {
-    const set = new Set(['plain']);
+    const set = new Set(FREE);
     for (const r of rowsOf(cls)) for (const id of r.owned) set.add(id);
     return set;
   }
 
-  // The finish a class uses: its latest choice on any device, if it owns it.
-  function finishOf(cls) {
+  // What a class uses in a slot: its latest choice on any device, if it owns it.
+  function using(cls, slot) {
+    const at = `${slot}_at`;
     let best = null;
-    for (const r of rowsOf(cls)) if (r.finish_at && (!best || r.finish_at > best.finish_at)) best = r;
-    const id = best ? best.finish || 'plain' : 'plain';
-    return owned(cls).has(id) ? id : 'plain';
+    for (const r of rowsOf(cls)) if (r[at] && (!best || r[at] > best[at])) best = r;
+    const id = (best && best[slot]) || COSMETIC_SLOTS[slot];
+    return owned(cls).has(id) ? id : COSMETIC_SLOTS[slot];
+  }
+  const finishOf = cls => using(cls, 'finish');
+  const patternOf = cls => using(cls, 'pattern');
+
+  function setSlot(m, id) {
+    const { slot } = BY_ID.get(id);
+    m[slot] = id;
+    m[`${slot}_at`] = new Date().toISOString();
   }
 
+  // Start using a cosmetic the class owns (in its slot).
   function choose(cls, id) {
-    if (!owned(cls).has(id)) return false;
-    const m = mineOf(cls);
-    m.finish = id;
-    m.finish_at = new Date().toISOString();
+    if (!BY_ID.has(id) || !owned(cls).has(id)) return false;
+    setSlot(mineOf(cls), id);
     changed();
     return true;
   }
 
-  // Buy a finish with the class's Cardency (and start using it). False if it can't.
+  // Buy a cosmetic with the class's Cardency (and start using it). False if it can't.
   function buy(cls, id) {
-    const f = FINISHES.find(x => x.id === id);
-    if (!f || owned(cls).has(id) || balance(cls) < f.price) return false;
+    const item = BY_ID.get(id);
+    if (!item || owned(cls).has(id) || balance(cls) < item.price) return false;
     const m = mineOf(cls);
-    m.spent += f.price;
-    m.owned = finishList([...m.owned, id]);
-    m.finish = id;
-    m.finish_at = new Date().toISOString();
+    m.spent += item.price;
+    m.owned = ownedList([...m.owned, id]);
+    setSlot(m, id);
     changed();
     return true;
   }
 
-  // A class was renamed (or merged into another): its balance and finishes go with it.
+  // A class was renamed (or merged into another): its balance and cosmetics go with it.
   function transfer(from, to) {
     if (from === to) return;
     const amount = balance(from);
-    const have = [...owned(from)].filter(id => id !== 'plain');
-    const using = finishOf(from);
-    if (!amount && !have.length && using === 'plain') return;
+    const have = [...owned(from)].filter(id => !FREE.has(id));
+    const chosen = Object.keys(COSMETIC_SLOTS).map(slot => using(from, slot)).filter(id => !FREE.has(id));
+    if (!amount && !have.length && !chosen.length) return;
     const t = mineOf(to);
     if (amount) {
       mineOf(from).spent += amount;
       t.earned += amount;
     }
-    t.owned = finishList([...t.owned, ...have]);
-    if (using !== 'plain') {
-      t.finish = using;
-      t.finish_at = new Date().toISOString();
-    }
+    t.owned = ownedList([...t.owned, ...have]);
+    for (const id of chosen) setSlot(t, id);
     changed();
   }
 
@@ -188,8 +204,11 @@ const Cardency = (() => {
         const m = mineOf(row.class);
         m.earned = Math.max(m.earned, row.earned);
         m.spent = Math.max(m.spent, row.spent);
-        m.owned = finishList([...m.owned, ...row.owned]);
-        if (row.finish_at > m.finish_at) { m.finish = row.finish; m.finish_at = row.finish_at; }
+        m.owned = ownedList([...m.owned, ...row.owned]);
+        for (const slot of Object.keys(COSMETIC_SLOTS)) {
+          const at = `${slot}_at`;
+          if (row[at] > m[at]) { m[slot] = row[slot]; m[at] = row[at]; }
+        }
       } else {
         others.push(row);
       }
@@ -235,5 +254,5 @@ const Cardency = (() => {
     setTimeout(() => el.remove(), 2000); // in case animations are off
   }
 
-  return Object.assign(api, { earn, transfer, balance, rows, applyServer, reset, owned, finishOf, choose, buy, badge, coin, float });
+  return Object.assign(api, { earn, transfer, balance, rows, applyServer, reset, owned, finishOf, patternOf, choose, buy, badge, coin, float });
 })();

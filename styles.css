@@ -2927,96 +2927,105 @@ button.td-close {
   @keyframes cardency-fade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 }
 
-/* ---------- Color finishes (cosmetics) ----------
-   <html> gets finish-gloss / finish-glass / finish-glitter inside a class that uses one.
-   The finish goes on the top bar, the class's buttons and its flash cards; the class's
-   color dot and the previews on the Cosmetics screen use fx-<id>.
-   --fx-base is each surface's own color, so a finish can tint it. */
+/* ---------- Cosmetics: color finishes and patterns ----------
+   Inside a class that uses any, <html> gets "cos", finish-<id> and pattern-<id>, and the
+   layers from cosmetics.js as custom properties. A finish sits on top of a pattern.
+   Strong surfaces: the top bar and the class's buttons. Soft: text boxes, list rows and
+   card tiles (finish only, faint). Flash cards and the page behind get their own faint
+   versions, so text stays easy to read whatever the class color. */
 
-.appbar { --fx-base: var(--bar); }
-#app button { --fx-base: var(--btn); }
-.flashcard { --fx-base: var(--primary); }
-
-/* Gloss: a polished highlight across the top half */
-.finish-gloss .appbar,
-.finish-gloss #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button),
-.finish-gloss .flashcard,
-.finish-preview.fx-gloss .fp-surface {
-  background-image:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.12) 48%, rgba(255, 255, 255, 0) 52%, rgba(0, 0, 0, 0.1) 100%);
+.cos .appbar,
+.cos #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button) {
+  background-image: var(--cos-fin, none), var(--cos-pat, none);
 }
 
-.swatch.fx-gloss {
-  background-image: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.85) 0 18%, rgba(255, 255, 255, 0.15) 45%, rgba(0, 0, 0, 0.15) 100%);
+.cos .flashcard {
+  background-image: var(--cos-fin-card, none), var(--cos-pat-card, none);
 }
 
-/* Glass: frosted and partly see-through, with a bright edge and a soft sheen */
+.cos #app input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),
+.cos #app textarea,
+.cos #app select,
+.cos #app .row .open,
+.cos #app .card-tile {
+  background-image: var(--cos-fin-soft, none);
+}
+
+.cos body {
+  background-image: var(--cos-pat-page, none);
+  background-attachment: fixed;
+}
+
+/* Glass: the surface lets a little of what's behind it through, with a thin bright edge. */
 .finish-glass .appbar,
-.finish-glass #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button),
-.finish-glass .flashcard,
-.finish-preview.fx-glass .fp-surface {
-  background-color: color-mix(in srgb, var(--fx-base) 70%, transparent);
-  background-image:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.08) 38%, rgba(255, 255, 255, 0) 55%, rgba(255, 255, 255, 0.14) 100%);
-  -webkit-backdrop-filter: blur(12px) saturate(1.5);
-  backdrop-filter: blur(12px) saturate(1.5);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+.finish-glass #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button) {
+  -webkit-backdrop-filter: blur(8px) saturate(1.3);
+  backdrop-filter: blur(8px) saturate(1.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+.finish-glass.pattern-none .appbar {
+  background-color: color-mix(in srgb, var(--bar) 88%, transparent);
 }
 
 .finish-glass .appbar {
-  border-bottom-color: rgba(255, 255, 255, 0.4);
-  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.2), 0 6px 18px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.12);
+}
+
+.finish-glass #app input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),
+.finish-glass #app textarea,
+.finish-glass #app select,
+.finish-glass #app .row .open,
+.finish-glass #app .card-tile {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 
 .finish-glass .flashcard {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 10px 30px rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 10px 30px rgba(0, 0, 0, 0.22);
+}
+
+/* Floral and space give the bar and buttons a dark base, so their text is light. */
+.pattern-floral .appbar,
+.pattern-space .appbar {
+  --bar-text: #FFFAFA;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.pattern-floral #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button),
+.pattern-space #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button) {
+  color: #FFFAFA;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+/* The card's text area normally hides its scroll shadows with covers in the card's flat
+   color; over a finish or pattern those covers would show as a band, so they're left off
+   (the thin scroll bar still shows when there's more to scroll). */
+.cos .flashcard .face {
+  background: none;
+}
+
+/* Any pattern on a flash card: a soft shadow keeps its words crisp. */
+.cos:not(.pattern-none) .flashcard .face,
+.cos:not(.pattern-none) .flashcard .side,
+.cos:not(.pattern-none) .flashcard .hint {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+/* The class color dot on the class list shows the finish. */
+.swatch.fx-gloss {
+  background-image: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.55) 0 16%, rgba(255, 255, 255, 0.08) 45%, rgba(0, 0, 0, 0.1) 100%);
 }
 
 .swatch.fx-glass {
-  opacity: 0.85;
-  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.7) 0 30%, rgba(255, 255, 255, 0.1) 55%);
-  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.6), 0 0 0 2px rgba(255, 250, 250, 0.18);
+  opacity: 0.88;
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.45) 0 28%, rgba(255, 255, 255, 0.06) 55%);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.45), 0 0 0 2px rgba(255, 250, 250, 0.18);
 }
 
-/* Glitter: tiny sparkles and a light that sweeps across */
-.finish-glitter .appbar,
-.finish-glitter #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button),
-.finish-glitter .flashcard,
-.finish-preview.fx-glitter .fp-surface,
 .swatch.fx-glitter {
   background-image:
-    radial-gradient(circle at 20% 30%, rgba(255, 255, 255, 0.95) 0 0.8px, transparent 1.5px),
-    radial-gradient(circle at 70% 65%, rgba(255, 236, 170, 0.9) 0 0.9px, transparent 1.6px),
-    radial-gradient(circle at 45% 85%, rgba(255, 255, 255, 0.75) 0 0.6px, transparent 1.3px),
-    radial-gradient(circle at 85% 15%, rgba(255, 255, 255, 0.9) 0 1.1px, transparent 1.9px),
-    radial-gradient(circle at 10% 75%, rgba(220, 235, 255, 0.85) 0 0.7px, transparent 1.4px),
-    linear-gradient(115deg, rgba(255, 255, 255, 0) 35%, rgba(255, 255, 255, 0.26) 50%, rgba(255, 255, 255, 0) 65%);
-  background-size: 23px 19px, 31px 27px, 17px 23px, 41px 37px, 29px 33px, 300% 100%;
-  animation: fx-glitter 5s linear infinite;
-}
-
-/* On a flash card the sparkles are spread out, so the text stays easy to read */
-.finish-glitter .flashcard,
-.finish-preview.fx-glitter .fp-card {
-  background-size: 61px 53px, 83px 71px, 47px 59px, 109px 97px, 73px 89px, 300% 100%;
-}
-
-.swatch.fx-glitter {
-  background-size: 6px 6px, 8px 7px, 5px 6px, 9px 8px, 7px 9px, 300% 100%;
-}
-
-@keyframes fx-glitter {
-  0% { background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 120% 0; }
-  50% { background-position: 3px 2px, -2px 3px, 2px -2px, -3px -1px, 1px 2px, -20% 0; }
-  100% { background-position: 0 0, 0 0, 0 0, 0 0, 0 0, -120% 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .finish-glitter .appbar,
-  .finish-glitter #app button,
-  .finish-glitter .flashcard,
-  .finish-preview.fx-glitter .fp-surface,
-  .swatch.fx-glitter { animation: none; }
+    radial-gradient(circle at 30% 32%, rgba(255, 255, 255, 0.9) 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 68% 62%, rgba(255, 255, 255, 0.75) 0 0.7px, transparent 1.3px);
 }
 
 /* The wallet beside a class title opens Cosmetics */
@@ -3096,25 +3105,36 @@ button.td-close {
   opacity: 0.5;
 }
 
-.finish-preview {
+.cos-preview {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
   padding: 0.35rem;
   border-radius: 10px;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: var(--cos-pat-page, none);
   font-size: 0.62rem;
   font-weight: 700;
 }
 
-.finish-preview .fp-surface {
-  --fx-base: var(--fx-color);
+.cos-preview .fp-strong {
   background-color: var(--fx-color);
+  background-image: var(--cos-fin, none), var(--cos-pat, none);
   color: var(--fx-text);
   border-radius: 6px;
 }
 
-.finish-preview .fp-bar {
+.cos-preview.pat-floral .fp-strong,
+.cos-preview.pat-space .fp-strong {
+  color: #FFFAFA;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.cos-preview.fin-glass .fp-strong {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+.cos-preview .fp-bar {
   padding: 0.25rem 0.4rem;
   font-family: Georgia, 'Times New Roman', serif;
   white-space: nowrap;
@@ -3122,30 +3142,43 @@ button.td-close {
   text-overflow: ellipsis;
 }
 
-.finish-preview .fp-row {
+.cos-preview .fp-row {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.3rem;
 }
 
-.finish-preview .fp-btn {
+.cos-preview .fp-btn {
   padding: 0.2rem 0.55rem;
   border-radius: 999px;
 }
 
-.finish-preview .fp-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
+.cos-preview .fp-box {
+  flex: 1;
+  padding: 0.2rem 0.4rem;
+  border-radius: 5px;
+  background-color: var(--primary);
+  background-image: var(--cos-fin-soft, none);
+  color: var(--muted);
+  font-weight: 500;
 }
 
-.finish-preview .fp-card {
-  --fx-base: var(--primary);
+.cos-preview.fin-glass .fp-box {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.cos-preview .fp-card {
   background-color: var(--primary);
+  background-image: var(--cos-fin-card, none), var(--cos-pat-card, none);
   color: var(--text);
-  padding: 0.45rem 0.4rem;
+  border-radius: 6px;
+  padding: 0.55rem 0.4rem;
   text-align: center;
   font-weight: 500;
+}
+
+.cos-preview:not(.pat-none) .fp-card {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
 }
 
 @media (max-width: 460px) {

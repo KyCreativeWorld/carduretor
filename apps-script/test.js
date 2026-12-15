@@ -287,7 +287,7 @@ test('wallet: bad rows are skipped, numbers cleaned', () => {
   api.mergeWallet_(rows, [null, 'x', W('Bio', '', 5, 0), W('Bio', 'd', -4, 'abc'), W('Bio', 'e', 2.9, 1e12), W('Bio', 'f', 0, 0)], NOW);
   assert.strictEqual(rows.length, 1);
   assert.deepStrictEqual([rows[0].device, rows[0].earned, rows[0].spent], ['e', 2, 1e9]);
-  assert.strictEqual(JSON.stringify(api.walletToRow_(rows[0])), JSON.stringify(['Bio', 'e', 2, 1e9, NOW, '', '', '']));
+  assert.strictEqual(JSON.stringify(api.walletToRow_(rows[0])), JSON.stringify(['Bio', 'e', 2, 1e9, NOW, '', '', '', '', '']));
 });
 
 test('wallet: cosmetics combine, and the newest finish choice wins', () => {
@@ -303,6 +303,18 @@ test('wallet: cosmetics combine, and the newest finish choice wins', () => {
   api.mergeWallet_(rows, [{ class: 'Chem', device: 'phone', earned: 0, spent: 0, owned: [], finish: 'plain', finish_at: T(5) }], NOW);
   assert.strictEqual(rows.length, 2);
   assert.strictEqual(api.walletToRow_(rows[0])[5], 'glass,gloss');
+});
+
+test('wallet: the pattern slot is kept apart from the finish slot', () => {
+  const rows = api.walletFromRows_([['Bio', 'phone', 900, 450, T(1), 'gloss,plaid', 'gloss', T(2), 'plaid', T(2)]], 2);
+  assert.deepStrictEqual([rows[0].pattern, rows[0].pattern_at], ['plaid', T(2)]);
+  api.mergeWallet_(rows, [{ class: 'Bio', device: 'phone', earned: 900, spent: 1050, owned: ['floral'], pattern: 'floral', pattern_at: T(5) }], NOW);
+  assert.deepStrictEqual([rows[0].pattern, rows[0].finish, rows[0].finish_at], ['floral', 'gloss', T(2)], 'finish untouched');
+  assert.strictEqual(rows[0].owned.join(), 'floral,gloss,plaid');
+  api.mergeWallet_(rows, [{ class: 'Bio', device: 'phone', earned: 900, spent: 1050, owned: [], pattern: 'none', pattern_at: T(3), finish: 'plain', finish_at: T(6) }], NOW);
+  assert.deepStrictEqual([rows[0].pattern, rows[0].finish], ['floral', 'plain'], 'older pattern loses, newer finish wins');
+  const out = api.walletToRow_(rows[0]);
+  assert.strictEqual(JSON.stringify([out[8], out[9]]), JSON.stringify(['floral', T(5)]));
 });
 
 let failed = 0;
