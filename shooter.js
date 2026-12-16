@@ -4,12 +4,16 @@
 // it has CS_DUMMY_HP health, falls over at 0 and gets back up. Damage numbers fade in and out
 // where a card hits. A settings menu sets look sensitivity and the crosshair.
 //   Computer: click the view to take the mouse, then click to throw (hold to keep throwing with
-//             the SMG and AR); right click (hold) zooms the sniper. WASD or the arrow keys move,
-//             the mouse looks, Space jumps, C slides (when moving) or crouches,
+//             the SMG and AR); right click or V (hold) zooms the sniper. WASD or the arrow keys move,
+//             the mouse looks, Space jumps, C slides (when moving) or crouches, Shift or Q
+//             uses the movement ability (Dash or Magic Jump; Double Jump is Space in the air),
 //             M opens the class menu, Esc opens the main menu (and lets go of the mouse).
 //   Phone:    drag on the left side to move (a stick appears under your thumb), drag on the
 //             right side to look, tap the deck to throw, Jump jumps, Slide slides, Scope
 //             zooms the sniper.
+// Modes: Test (a dummy), Fight (one enemy) and Card Stealer (a big map: steal four card stacks
+// by answering flash cards at them, past five roaming enemies; E at a stack shows a card,
+// 1-4 answers it, F flips it).
 // A thrown card flies so you can see it, but the hit counts the moment it leaves your hand.
 // Drawn with plain WebGL (no libraries) so it works offline. Registered in GAMES (see games.js).
 
@@ -30,7 +34,7 @@ const CS_CLASSES = [
   {
     id: 'heavy', name: 'Heavy Handed Player', kind: 'Sniper', speed: 1, damage: 150,
     interval: 1.4, auto: false, spread: 0, bloom: 0, maxSpread: 0, scope: 4,
-    note: 'A sniper: one card per click, dead on. No crosshair: zoom in (right click, or Scope) to aim.',
+    note: 'A sniper: one card per click, dead on. No crosshair: zoom in (hold right click or V, or tap Scope) to aim.',
   },
   {
     id: 'poker', name: 'Poker Face', kind: 'AR', speed: 3, damage: 25,
@@ -41,6 +45,24 @@ const CS_CLASSES = [
 const CS_MOVE_SPREAD = 0.015, CS_AIR_SPREAD = 0.03; // extra spread while moving / in the air
 const CS_CLASS_KEY = 'carduretor_shooter_class';
 const csClass = id => CS_CLASSES.find(c => c.id === id) || CS_CLASSES[0];
+
+// Movement abilities, picked below the classes. Dash and Magic Jump are used with Shift or Q
+// (the Ability button on a phone) and then need `cooldown` seconds; Double Jump is a second
+// jump in the air, once per jump.
+const CS_ABILITIES = [
+  { id: 'dash', name: 'Dash', cooldown: 2.5, note: 'A quick burst the way you’re looking, even straight up.' },
+  { id: 'magic', name: 'Magic Jump', cooldown: 3.5, note: 'Throw a card that bursts where it lands and flings you away from it: fast at first, easing back to normal.' },
+  { id: 'double', name: 'Double Jump', cooldown: 0, note: 'Jump again in the air to go higher and head a new way. Once per jump.' },
+];
+const CS_ABILITY_KEY = 'carduretor_shooter_ability';
+const csAbility = id => CS_ABILITIES.find(a => a.id === id) || CS_ABILITIES[2];
+const CS_DASH_SPEED = 26, CS_DASH_S = 0.16;  // m/s; how long the burst lasts
+const CS_MAGIC_SPEED = 32;   // m/s the magic card flies
+const CS_MAGIC_RANGE = 40;   // it bursts only on something within this
+const CS_MAGIC_RADIUS = 5;   // you're flung if you're this near the burst
+const CS_MAGIC_PUSH = 20;    // m/s it flings you at (right at the burst; half that at the edge)
+const CS_MAGIC_UP = 13;      // the most of that which goes upward (about 3 m high)
+const CS_BOOST_S = 0.9;      // seconds the fling's extra speed takes to fade
 
 // =====================================================================
 // Small math helpers (column-major 4x4 matrices, as WebGL expects)
@@ -120,11 +142,12 @@ const CS_STEP = 0.4;      // ledges this low are stepped up onto
 // Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
 // snappy (a jump is about 1 m high and lasts about 0.6 s).
 const CS_WALK = 8, CS_JUMP = 7.4, CS_GRAVITY = 26;
+const CS_STRAFE = 0.85; // moving sideways is a bit slower than forward and back
 // Crouching (C while standing still) and sliding (C while moving). A slide shoots you along the
 // way you were moving, fast at first and slowing down; you can't steer it. It ends by itself,
 // on running into something or off an edge, or at once with C again or a jump (which jumps).
 const CS_CROUCH_EYE = 1.0, CS_CROUCH_SPEED = 4;
-const CS_SLIDE_SPEED = 15, CS_SLIDE_END = 6, CS_SLIDE_S = 0.8; // m/s at the start and end; seconds
+const CS_SLIDE_SPEED = 17, CS_SLIDE_END = 7, CS_SLIDE_S = 0.8; // m/s at the start and end; seconds
 const CS_STAND_H = 1.8, CS_CROUCH_H = 1.2; // how tall you are to cards
 const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
 const CS_FIGHT_PLAYER = { x: 0, z: 22, yaw: 0 };     // Fight: the two sides of the arena
@@ -132,10 +155,27 @@ const CS_FIGHT_ENEMY = { x: 0, z: -22, yaw: Math.PI };
 const CS_DUMMY_AT = { x: 0, z: -4 };
 const CS_DUMMY_HP = 150;
 
+// Card Stealer: a bigger map with four large card stacks. Answer `need` flash cards right at a
+// stack (not necessarily in a row) to steal it; steal all four to win. Five enemies roam the map;
+// you and they come back after being knocked out.
+const CS_STEALER = {
+  size: 48,                                                   // the floor runs from -48 to 48
+  stacks: [{ x: -28, z: -28 }, { x: 28, z: -28 }, { x: -28, z: 28 }, { x: 28, z: 28 }],
+  player: [{ x: 0, z: 42 }, { x: 0, z: -42 }, { x: -42, z: 0 }, { x: 42, z: 0 }], // where you (re)appear
+  enemies: [{ x: 0, z: -40 }, { x: -40, z: -12 }, { x: 40, z: -12 }, { x: -22, z: 14 }, { x: 22, z: 14 }],
+  reach: 3.4,      // how near a stack's middle you must be to take cards from it
+  sight: 34,       // how far away an enemy notices you
+  respawn: 3,      // seconds you're out after a knockout
+  enemyBack: 5,    // seconds an enemy stays down
+  retake: 6,       // seconds an enemy must stand at a stolen stack to take it back (when allowed)
+  dais: 0.3,       // the stacks stand on low platforms this high
+};
+
 // Box kinds, for the shader: 0 floor (grid lines), 1 crate (framed), 2 plain (bands every
 // meter), 3 target (rings), 4 card (class color back with a white border), 5 plain, no bands.
 // A box with `ghost` is solid to walk into but not drawn and not hit by cards.
-function csWorld(accent, { dummy = true } = {}) {
+function csWorld(accent, { dummy = true, mode = null } = {}) {
+  if (mode === 'stealer') return csStealerWorld(accent);
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const solids = [];
@@ -185,7 +225,80 @@ function csWorld(accent, { dummy = true } = {}) {
     }
     placed++;
   }
+  solids.size = A;
   return solids;
+}
+
+// Card Stealer's map: a big walled square with a card stack on a low platform in each corner,
+// walls that half hide each stack, lane walls between the corners, a raised middle, pillars and
+// crates. A stack is drawn on its own (it changes color when stolen); here it is a `hidden` box:
+// solid to walk into and to cards, but not drawn with the world.
+function csStealerWorld(accent) {
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const solids = [];
+  const box = (x0, y0, z0, x1, y1, z1, color, kind, extra) => solids.push({ x0, y0, z0, x1, y1, z1, color, kind, ...extra });
+  const A = CS_STEALER.size, wall = [0.30, 0.275, 0.29], low = [0.42, 0.39, 0.41], cover = [0.36, 0.33, 0.35];
+  box(-A - 1, 0, -A - 1, A + 1, 5, -A, wall, 2);
+  box(-A - 1, 0, A, A + 1, 5, A + 1, wall, 2);
+  box(-A - 1, 0, -A, -A, 5, A, wall, 2);
+  box(A, 0, -A, A + 1, 5, A, wall, 2);
+
+  // The stacks: a platform, the stack itself, and two walls on its inner sides with a gap at the corner.
+  for (const { x, z } of CS_STEALER.stacks) {
+    const gx = Math.sign(x), gz = Math.sign(z);
+    box(x - 3.5, 0, z - 4, x + 3.5, CS_STEALER.dais, z + 4, low, 2);
+    box(x - 1.3, CS_STEALER.dais, z - 1.7, x + 1.3, CS_STEALER.dais + CS_STACK_H, z + 1.7, low, 2, { hidden: true });
+    const wz = z - gz * 8, wx = x - gx * 8;
+    box(x - 5, 0, wz - 0.35, x + 5, 2.2, wz + 0.35, cover, 2);
+    box(wx - 0.35, 0, z - 5, wx + 0.35, 2.2, z + 5, cover, 2);
+  }
+  // Lane walls between the corners (tall: they block sight).
+  for (const [x, z, alongZ] of [[0, 20, true], [0, -20, true], [20, 0, false], [-20, 0, false]]) {
+    if (alongZ) box(x - 0.4, 0, z - 6, x + 0.4, 3, z + 6, wall, 2);
+    else box(x - 6, 0, z - 0.4, x + 6, 3, z + 0.4, wall, 2);
+  }
+  // A raised middle with steps up.
+  box(-6, 0, -6, 6, 0.35, 6, low, 2);
+  box(-3.5, 0.35, -3.5, 3.5, 0.7, 3.5, [0.48, 0.45, 0.47], 2);
+  // Pillars in the class color: a ring around the middle and one farther out.
+  const pillar = accent.map(v => v * 0.85);
+  for (let i = 0; i < 8; i++) {
+    const a = i / 8 * Math.PI * 2 + Math.PI / 8, r = 11;
+    box(Math.cos(a) * r - 0.5, 0, Math.sin(a) * r - 0.5, Math.cos(a) * r + 0.5, 5, Math.sin(a) * r + 0.5, pillar, 2);
+  }
+  for (let i = 0; i < 12; i++) {
+    const a = i / 12 * Math.PI * 2, r = 37;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    if (CS_STEALER.stacks.some(s => Math.hypot(s.x - x, s.z - z) < 9)) continue;
+    box(x - 0.6, 0, z - 0.6, x + 0.6, 5, z + 0.6, pillar, 2);
+  }
+  // Crates, kept off the platforms, the spawn points and the middle.
+  const crate = () => { const t = 0.85 + rnd() * 0.2; return [0.66 * t, 0.50 * t, 0.32 * t]; };
+  const clear = (x, z, s) => solids.every(b => x + s < b.x0 - 1 || x - s > b.x1 + 1 || z + s < b.z0 - 1 || z - s > b.z1 + 1);
+  const spawns = CS_STEALER.player.concat(CS_STEALER.enemies);
+  let placed = 0;
+  for (let tries = 0; placed < 70 && tries < 2000; tries++) {
+    const x = (rnd() * 2 - 1) * (A - 3), z = (rnd() * 2 - 1) * (A - 3);
+    const s = 0.5 + Math.floor(rnd() * 3) * 0.25;
+    if (Math.hypot(x, z) < 8 || spawns.some(p => Math.hypot(p.x - x, p.z - z) < 4.5) || !clear(x, z, s)) continue;
+    box(x - s, 0, z - s, x + s, s * 2, z + s, crate(), 1);
+    if (rnd() < 0.35) {
+      const t = s * 0.6, ox = (rnd() - 0.5) * (s - t), oz = (rnd() - 0.5) * (s - t);
+      box(x + ox - t, s * 2, z + oz - t, x + ox + t, s * 2 + t * 2, z + oz + t, crate(), 1);
+    }
+    placed++;
+  }
+  solids.size = A;
+  return solids;
+}
+
+// Is (x, z) clear of everything taller than a step (with `margin` to spare)? For picking where
+// enemies walk to and appear.
+function csFreeSpot(solids, x, z, margin = 0.8) {
+  const A = solids.size || CS_ARENA;
+  if (Math.abs(x) > A - margin || Math.abs(z) > A - margin) return false;
+  return solids.every(b => b.y1 <= CS_STEP || x < b.x0 - margin || x > b.x1 + margin || z < b.z0 - margin || z > b.z1 + margin);
 }
 
 // The dummy, standing at the origin and facing +z: a post on a base, a burlap body and head,
@@ -211,6 +324,20 @@ const CS_DUMMY_HITBOXES = [
 // A playing card, lying flat and centered on the origin (long side along z). Big enough to see
 // in flight; its face is drawn as pixel art in the shader.
 const CS_CARD_PARTS = [{ x0: -0.11, y0: -0.004, z0: -0.15, x1: 0.11, y1: 0.004, z1: 0.15, color: [1, 1, 1], kind: 4 }];
+// Card Stealer's big card stack, standing on the origin: a messy pile of giant cards (their white
+// edges show) with a card back on top in the color of whoever holds it.
+const CS_STACK_H = 1.34;
+const CS_STACK_PARTS = (() => {
+  let seed = 5;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const parts = [], layers = 13, t = 0.1;
+  for (let i = 0; i < layers; i++) {
+    const ox = (rnd() - 0.5) * 0.24, oz = (rnd() - 0.5) * 0.24;
+    parts.push({ x0: -1.1 + ox, y0: i * t, z0: -1.5 + oz, x1: 1.1 + ox, y1: (i + 1) * t, z1: 1.5 + oz, color: i % 2 ? [0.86, 0.83, 0.85] : [0.97, 0.95, 0.96], kind: 5 });
+  }
+  parts.push({ x0: -1.1, y0: layers * t, z0: -1.5, x1: 1.1, y1: CS_STACK_H, z1: 1.5, color: [1, 1, 1], kind: 4 });
+  return parts;
+})();
 
 // The triangles for a list of boxes (plus the floor if asked). `bottoms` adds the underside,
 // which the world never shows but a falling dummy or a flying card does.
@@ -223,11 +350,11 @@ function csMesh(solids, { floor = false, bottoms = false } = {}) {
     }
   };
   if (floor) {
-    const F = CS_ARENA;
+    const F = typeof floor === 'number' ? floor : CS_ARENA;
     quad([-F, 0, F], [F, 0, F], [F, 0, -F], [-F, 0, -F], [0, 1, 0], [0.44, 0.41, 0.43], 0, F * 2, F * 2);
   }
-  for (const { x0, y0, z0, x1, y1, z1, color, kind: k, ghost } of solids) {
-    if (ghost) continue;
+  for (const { x0, y0, z0, x1, y1, z1, color, kind: k, ghost, hidden } of solids) {
+    if (ghost || hidden) continue;
     // Crates, targets and cards decorate each face, so their faces run 0..1; the rest measure in meters.
     const unit = k === 1 || k === 3 || k === 4;
     const w = unit ? 1 : x1 - x0, hgt = unit ? 1 : y1 - y0, d = unit ? 1 : z1 - z0;
@@ -383,6 +510,16 @@ const CS_ENEMY = {
   spread: 0.045,   // radians
   damage: 10,
 };
+// Card Stealer's enemies each throw like one of the classes, picked at random whenever one
+// appears (and again when it comes back). Toned down from the player's numbers, since there
+// are five of them: the SMG one throws fast and weak and fights up close, the sniper slow,
+// hard and accurate from far off (and takes a moment longer to aim), the AR one in between.
+const CS_ENEMY_CLASSES = {
+  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.3, damage: 6, spread: 0.06, near: 4, far: 10 },
+  poker: { ...CS_ENEMY, kind: 'AR' },
+  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 2.2, damage: 40, spread: 0.012, near: 12, far: 26, react: 1 },
+};
+const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 
 // A card soldier facing +z with its feet at the origin: a playing card for a body, a pale head
 // with two dark eyes, one arm out holding a deck. Legs are drawn apart so they can swing.
@@ -405,11 +542,12 @@ const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.92, z1: 
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
 
-function csNewEnemy() {
+function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null) {
   return {
-    ...csNewDummy(CS_ENEMY_HP), stays: true,
-    x: CS_FIGHT_ENEMY.x, y: 0, z: CS_FIGHT_ENEMY.z, vy: 0, ground: true, yaw: CS_FIGHT_ENEMY.yaw,
+    ...csNewDummy(CS_ENEMY_HP), stays: true, klass, // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
+    x: at.x, y: 0, z: at.z, vy: 0, ground: true, yaw: at.yaw ?? CS_FIGHT_ENEMY.yaw,
     cool: 1.2, seen: 0, stride: 0, legs: 0, clock: 0, dodgeIn: 4, dodgeSide: 1, dodgeT: 0, detour: 0, detourSide: 1, stuckT: 0,
+    alert: 0, lastX: at.x, lastZ: at.z, goal: null, goalT: 0, downFor: 0,
   };
 }
 
@@ -422,32 +560,49 @@ function csLocalToWorld([lx, ly, lz], x, y, z, yaw) {
 
 // One step of the enemy's thinking. `solids` block its sight; `blockers` (solids plus the
 // player) block its walking. Returns a throw { from, dir } when it throws, else null.
-function csStepEnemy(e, p, solids, blockers, dt) {
+// In Fight it always knows where you are. On a big map a `brain` makes it roam instead:
+// { sight, ignore, goal(e) }. It notices you only when it can see you within `sight` and you're
+// near (9 m), in front of it, or it's already after you (e.alert, set too when you hit it). Then
+// it fights as in Fight; when it loses sight of you it goes to where it last saw you, and after
+// a few seconds goes back to walking to goal(e) ({x, z, hold}: hold = stay there).
+function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.state !== 'up') return null;
   e.clock += dt;
+  const K = CS_ENEMY_CLASSES[e.klass] || CS_ENEMY; // how it throws
   const dx = p.x - e.x, dz = p.z - e.z, dist = Math.hypot(dx, dz) || 1e-6;
-  const ux = dx / dist, uz = dz / dist;
-
-  // Point: turn toward the player.
-  const diff = csAngle(Math.atan2(dx, -dz) - e.yaw);
-  e.yaw = csAngle(e.yaw + Math.max(-CS_ENEMY.turn * dt, Math.min(CS_ENEMY.turn * dt, diff)));
+  const toPlayer = csAngle(Math.atan2(dx, -dz) - e.yaw);
 
   // Can it see the player's chest?
   const eye = [e.x, e.y + 1.7, e.z], chest = [p.x, p.y + (p.eyeH || CS_EYE) - 0.4, p.z];
   const span = Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]);
   const look = [(chest[0] - eye[0]) / span, (chest[1] - eye[1]) / span, (chest[2] - eye[2]) / span];
-  const sees = csRay(eye, look, solids).t >= span - 0.2;
+  let sees = !(brain && brain.ignore) && (!brain || dist < brain.sight) && csRay(eye, look, solids).t >= span - 0.2;
+  let goal = null; // where it walks when it isn't fighting you
+  if (brain) {
+    if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0)) { e.alert = 4; e.lastX = p.x; e.lastZ = p.z; }
+    else { sees = false; e.alert = Math.max(0, e.alert - dt); }
+    if (brain.ignore) e.alert = 0;
+    if (!sees) goal = e.alert > 0 ? { x: e.lastX, z: e.lastZ } : brain.goal(e);
+  }
   e.seen = sees ? e.seen + dt : 0;
+
+  // Point: turn toward the player (or the way it's walking).
+  const tx0 = goal ? goal.x - e.x : dx, tz0 = goal ? goal.z - e.z : dz, tDist = Math.hypot(tx0, tz0) || 1e-6;
+  const tx = tx0 / tDist, tz = tz0 / tDist; // toward whatever it's after
+  const diff = csAngle(Math.atan2(tx, -tz) - e.yaw);
+  e.yaw = csAngle(e.yaw + Math.max(-CS_ENEMY.turn * dt, Math.min(CS_ENEMY.turn * dt, diff)));
 
   // Walk: in when far or out of sight, back when close, side to side in between. When stuck
   // on something, sidestep for a moment (alternating sides).
   let mx, mz;
   if (e.detour > 0) {
     e.detour -= dt;
-    mx = -uz * e.detourSide + ux * 0.3; mz = ux * e.detourSide + uz * 0.3;
-  } else if (!sees || dist > CS_ENEMY.far) { mx = ux; mz = uz; }
-  else if (dist < CS_ENEMY.near) { mx = -ux * 0.7; mz = -uz * 0.7; }
-  else { const side = Math.sin(e.clock * 0.9) * 0.6; mx = -uz * side; mz = ux * side; }
+    mx = -tz * e.detourSide + tx * 0.3; mz = tx * e.detourSide + tz * 0.3;
+  } else if (goal) {
+    if (tDist < (goal.hold ? 0.8 : 1.2)) { mx = 0; mz = 0; } else { mx = tx; mz = tz; }
+  } else if (!sees || dist > K.far) { mx = tx; mz = tz; }
+  else if (dist < K.near) { mx = -tx * 0.7; mz = -tz * 0.7; }
+  else { const side = Math.sin(e.clock * 0.9) * 0.6; mx = -tz * side; mz = tx * side; }
   // Dodge: now and then (sooner after being hit) it jumps and runs to one side.
   e.dodgeIn -= dt;
   const pace = CS_WALK;
@@ -458,9 +613,11 @@ function csStepEnemy(e, p, solids, blockers, dt) {
   }
   if (e.dodgeT > 0) {
     e.dodgeT -= dt;
-    mx = -uz * e.dodgeSide; mz = ux * e.dodgeSide;
+    mx = -tz * e.dodgeSide; mz = tx * e.dodgeSide;
   }
-  // It moves with the player's physics: speeds, gravity and jumps.
+  // It moves with the player's physics: speeds (sideways a bit slower), gravity and jumps.
+  { const fx = Math.sin(e.yaw), fz = -Math.cos(e.yaw), along = mx * fx + mz * fz;
+    mx = fx * along + (mx - fx * along) * CS_STRAFE; mz = fz * along + (mz - fz * along) * CS_STRAFE; }
   const step = pace * dt;
   const moved = csStep(e, blockers, mx * pace, mz * pace, dt);
   const wanted = Math.hypot(mx, mz) * step;
@@ -473,14 +630,14 @@ function csStepEnemy(e, p, solids, blockers, dt) {
 
   // Throw: once it has seen you for a moment and is facing you.
   e.cool -= dt;
-  if (!sees || e.seen < CS_ENEMY.react || Math.abs(diff) > 0.2 || e.cool > 0) return null;
-  e.cool = CS_ENEMY.interval + Math.random() * 0.35;
+  if (!sees || e.seen < K.react || Math.abs(toPlayer) > 0.2 || e.cool > 0) return null;
+  e.cool = K.interval + Math.random() * 0.35;
   const pitch = Math.atan2(chest[1] - eye[1], dist);
   const f = [Math.sin(e.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(e.yaw) * Math.cos(pitch)];
   const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
-  const a = Math.random() * Math.PI * 2, r = CS_ENEMY.spread * Math.sqrt(Math.random());
+  const a = Math.random() * Math.PI * 2, r = K.spread * Math.sqrt(Math.random());
   const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-  return { eye, dir, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
+  return { eye, dir, damage: K.damage, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
 }
 
 // =====================================================================
@@ -704,13 +861,17 @@ const CS_DEFAULTS = {
   scopedSens: 1,    // extra factor while zoomed in
   invert: false,    // up/down reversed
   ch: { style: 'cross', color: '#FFFAFA', size: 10, thick: 2, gap: 3, dot: false, outline: true, opacity: 1, dynamic: true },
+  // Card Stealer, used when a game starts: cards to answer per stack, how you answer
+  // ('choice' = pick from 4, 'flip' = flip and say if you got it), and whether enemies can
+  // take back a stolen stack.
+  stealer: { need: 5, answer: 'choice', retake: false },
 };
 const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#ef4444'];
 
 function csLoadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(CS_SETTINGS_KEY)) || {}; } catch {}
-  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) } };
+  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) } };
 }
 function csSaveSettings(st) {
   try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(st)); } catch {}
@@ -752,13 +913,21 @@ const CS_CARD_SPEED = 38;      // m/s, for the card you see fly (the hit already
 const CS_STUCK_S = 4;          // how long a card stays stuck where it landed
 const CS_DMG_MS = 1100;
 
-// A fresh round of `mode` (null = nothing started yet, shown behind the main menu).
-function csModeState(mode) {
-  const at = mode === 'fight' ? CS_FIGHT_PLAYER : { ...CS_START, yaw: 0 };
+// A fresh round of `mode` (null = nothing started yet, shown behind the main menu). `rules` are
+// Card Stealer's settings, kept for the whole game.
+function csModeState(mode, rules = CS_DEFAULTS.stealer) {
+  const stealer = mode === 'stealer';
+  const at = mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: 0 } : { ...CS_START, yaw: 0 };
   return {
     mode, player: { x: at.x, y: 0, z: at.z, vy: 0, ground: true }, yaw: at.yaw, pitch: 0,
     dummy: csNewDummy(), enemy: mode === 'fight' ? csNewEnemy() : null,
     myHp: CS_PLAYER_HP, over: null, endShown: false, fightTime: 0,
+    ...(stealer ? {
+      rules: { ...rules },
+      enemies: CS_STEALER.enemies.map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass())),
+      stacks: CS_STEALER.stacks.map(s => ({ x: s.x, z: s.z, count: 0, owner: null, retake: 0 })),
+      downT: 0, knockouts: 0, right: 0, wrong: 0,
+    } : {}),
   };
 }
 
@@ -773,22 +942,29 @@ function csRender(box, api) {
   if (!d.player) {
     let saved = null;
     try { saved = localStorage.getItem(CS_CLASS_KEY); } catch {}
-    Object.assign(d, csModeState(null), { klass: csClass(saved).id, menu: 'main' });
+    let savedAbility = null;
+    try { savedAbility = localStorage.getItem(CS_ABILITY_KEY); } catch {}
+    Object.assign(d, csModeState(null), { klass: csClass(saved).id, ability: csAbility(savedAbility).id, menu: 'main' });
   }
   const p = d.player;
   const fight = d.mode === 'fight';
+  const stealer = d.mode === 'stealer';
+  const foes = fight ? [d.enemy] : stealer ? d.enemies : []; // the enemies in this round
   const settings = csLoadSettings();
 
   // ---- the view and its overlays ----
   const canvas = h('canvas', { className: 'cs-canvas', tabIndex: 0, 'aria-label': 'Card Shooter arena' });
   const help = h('div', { className: 'cs-help' }, coarse
-    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Jump to jump, Slide to slide.')]
-    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, right click to zoom (Heavy Handed). WASD or arrows to move, mouse to look, Space to jump, C to slide (or crouch), M for classes, Esc for the menu.')]);
+    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Jump to jump, Slide to slide, Ability for your ability.' + (stealer ? ' At a card stack, tap Steal.' : ''))]
+    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, right click or V to zoom (Heavy Handed). WASD or arrows to move, mouse to look, Space to jump, C to slide (or crouch), Shift or Q for your ability, M for classes, Esc for the menu.' + (stealer ? ' At a card stack, E takes a card; answer with 1–4 (flip with F).' : ''))]);
   const stickBase = h('div', { className: 'cs-stick', hidden: true }, h('div', { className: 'cs-knob' }));
   const jumpBtn = h('button', { type: 'button', className: 'cs-jump cs-round', hidden: !coarse, 'aria-label': 'Jump' }, 'Jump');
   const scopeBtn = h('button', { type: 'button', className: 'cs-scope-btn cs-round', hidden: true, 'aria-pressed': 'false' }, 'Scope');
   const slideBtn = h('button', { type: 'button', className: 'cs-slide-btn cs-round', hidden: !coarse, 'aria-label': 'Slide or crouch' }, 'Slide');
-  const expandBtn = h('button', { type: 'button', className: 'cs-expand small secondary' });
+  const abilityBtn = h('button', { type: 'button', className: 'cs-ability-btn cs-round', hidden: true });
+  // Your movement ability and its cooldown, bottom left.
+  const abilityHud = h('div', { className: 'cs-ability' },
+    h('span', { className: 'cs-ability-name' }), h('span', { className: 'cs-ability-key' }), h('div', { className: 'cs-ability-bar' }, h('div', {})));
   const menuBtn = h('button', { type: 'button', className: 'cs-menu-btn small secondary' }, 'Menu');
   const classBtn = h('button', { type: 'button', className: 'cs-class-btn small secondary', title: 'Class' });
   const settingsBtn = h('button', { type: 'button', className: 'cs-settings-btn small secondary', 'aria-label': 'Settings', title: 'Settings' }, icon('gear'));
@@ -797,7 +973,7 @@ function csRender(box, api) {
   const reload = h('div', { className: 'cs-reload', hidden: true }, h('div', {}));
   const hp = h('div', { className: 'cs-hp', hidden: true }, h('div', { className: 'cs-hp-fill' }));
   // Fight: your health (bottom left) and a red flash when you're hit.
-  const myHp = h('div', { className: 'cs-me', hidden: !fight },
+  const myHp = h('div', { className: 'cs-me', hidden: !fight && !stealer },
     h('span', { className: 'cs-me-label' }, 'You'),
     h('div', { className: 'cs-me-bar' }, h('div', { className: 'cs-me-fill' })),
     h('span', { className: 'cs-me-num' }));
@@ -806,21 +982,37 @@ function csRender(box, api) {
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
   handBox.append(hand);
   const menu = h('div', { className: 'cs-menu', hidden: true });
+  // Health bars over the enemies (Fight and Card Stealer) or over the dummy (Test).
+  const bars = foes.length ? foes.map((e, i) => i === 0 ? hp : h('div', { className: 'cs-hp', hidden: true }, h('div', { className: 'cs-hp-fill' }))) : [hp];
+  // Card Stealer: which class each enemy throws like, over its health bar.
+  const kinds = stealer ? foes.map(() => h('div', { className: 'cs-foe-kind', hidden: true })) : [];
+  // Card Stealer: the stacks' labels, how many are yours, the prompt at a stack, the flash card,
+  // news ("Stack stolen!"), and the knocked out screen.
+  const tags = stealer ? d.stacks.map(() => h('div', { className: 'cs-stack-tag', hidden: true },
+    h('span', { className: 'cs-tag-text' }), h('div', { className: 'cs-tag-bar' }, h('div', {})))) : [];
+  const stealHud = h('div', { className: 'cs-steal-hud', hidden: !stealer });
+  const prompt = h('div', { className: 'cs-prompt', hidden: true });
+  const stealBtn = h('button', { type: 'button', className: 'cs-steal-btn cs-round', hidden: true }, 'Steal');
+  const quizBox = h('div', { className: 'cs-quiz', hidden: true, role: 'dialog', 'aria-label': 'Flash card' });
+  const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
+  const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, scope, crosshair,
-    reload, hp, myHp, handBox, stickBase, jumpBtn, slideBtn, scopeBtn, help,
-    h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), expandBtn, menu,
+    canvas, hurt, scope, crosshair, ...bars.slice(1), ...kinds, ...tags,
+    reload, hp, myHp, abilityHud, handBox, stickBase, jumpBtn, slideBtn, abilityBtn, scopeBtn, stealBtn, help,
+    stealHud, prompt, banner, downBox, quizBox,
+    h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
   box.append(wrap);
   csStyleCrosshair(crosshair, settings.ch);
 
-  const solids = csWorld(accent, { dummy: !fight });
+  const solids = csWorld(accent, { dummy: !fight && !stealer, mode: d.mode });
   // The enemy's cards are red, or blue when the class color is already reddish.
   const enemyColor = Math.hypot(accent[0] - 0.8, accent[1] - 0.2, accent[2] - 0.2) < 0.45 ? [0.2, 0.42, 0.85] : [0.8, 0.2, 0.18];
   let gfx = null;
   try {
     gfx = csGl(canvas, {
-      world: csMesh(solids, { floor: true }),
+      world: csMesh(solids, { floor: solids.size }),
+      stack: csMesh(CS_STACK_PARTS),
       dummy: csMesh(CS_DUMMY_PARTS, { bottoms: true }),
       enemy: csMesh(CS_ENEMY_PARTS, { bottoms: true }),
       leg: csMesh(CS_LEG_PARTS, { bottoms: true }),
@@ -835,6 +1027,10 @@ function csRender(box, api) {
   const keys = new Set();
   let jumpBuffer = 0; // a jump press waiting (briefly) for a chance to jump
   let crouchPressed = false; // C was pressed (handled on the next frame)
+  let abilityPressed = false; // Shift / Q / the Ability button (handled on the next frame)
+  let abilityCool = 0;        // seconds until Dash or Magic Jump can be used again
+  const magics = [];          // Magic Jump cards in flight: { from, to, t, dur, boom }
+  const booms = [];           // their bursts, drawn over the view: { el, at, born }
   let firing = false, cooldown = 0, bob = 0;
   let bloom = 0;      // extra spread from throwing, settles back to 0
   let scoped = false; // wants to zoom in
@@ -865,7 +1061,7 @@ function csRender(box, api) {
   // Start Test or Fight: a fresh round in that arena, then pick a class.
   const startMode = mode => {
     retired = true; // this screen's loop stops now (the new one may take a moment to appear)
-    Object.assign(d, csModeState(mode), { menu: 'class' });
+    Object.assign(d, csModeState(mode, settings.stealer), { menu: 'class' });
     api.rerender(); // rebuilds the screen (the arena differs: Fight has no dummy)
   };
   const pips = n => h('span', { className: 'cs-pips', 'aria-label': `${n} out of 5` },
@@ -888,9 +1084,10 @@ function csRender(box, api) {
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Card Shooter'),
         h('div', { className: 'cs-modes' },
-          d.mode && !d.over ? item('Resume', `Back to ${d.mode === 'fight' ? 'the fight' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
+          d.mode && !d.over ? item('Resume', `Back to ${d.mode === 'fight' ? 'the fight' : d.mode === 'stealer' ? 'Card Stealer' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
           item('Test', 'Practice in the arena with a target dummy.', () => startMode('test'), { 'data-mode': 'test' }),
           item('Fight', 'Face an enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
+          item('Card Stealer', `Steal 4 card stacks by answering ${settings.stealer.need} flash cards right at each, past 5 enemies. (Rules in Settings.)`, () => startMode('stealer'), { 'data-mode': 'stealer' }),
           item('How to move', 'Jumping, sliding and dodging.', () => openMenu('moves'), { 'data-mode': 'moves' }),
           item('Settings', 'Look sensitivity and the crosshair.', () => openMenu('settings'), { 'data-mode': 'settings' }),
           item('Exit', 'Leave Card Shooter.', () => { retired = true; leaveGame(); }, { 'data-mode': 'exit' })),
@@ -907,9 +1104,21 @@ function csRender(box, api) {
           tip('Crouch.', key('Press C while standing still', 'Tap Slide while standing still') + ' to crouch: lower and slower. Press it again to stand.'),
           tip('Jump.', key('Press Space.', 'Tap Jump.') + ' You keep full control in the air: strafe, turn or stop just as on the ground.'),
           tip('Dodge.', 'Jump while strafing to the side: you’re harder to hit in the air.'),
-          tip('Easy timing.', 'A jump still works just after you run off an edge, and one pressed just before you land happens as you touch down.')),
+          tip('Easy timing.', 'A jump still works just after you run off an edge, and one pressed just before you land happens as you touch down.'),
+          tip('Abilities.', 'Pick one with your class. Dash (' + key('Shift or Q', 'Ability') + '): a burst the way you look, up included. Magic Jump (' + key('Shift or Q', 'Ability') + '): throw a card at the floor or a wall near you and its burst flings you away from it. Double Jump (' + key('Space', 'Jump') + ' in the air): a second full jump in a new direction.')),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'primary', onclick: () => openMenu('main') }, 'Back')),
+      );
+      menu.querySelector('button').focus({ preventScroll: true });
+    } else if (which === 'end' && stealer) {
+      d.endShown = true;
+      const secs = Math.round(d.fightTime), time = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, 'You stole every stack!'),
+        h('p', { className: 'cs-end-note' }, `Time ${time}. ${d.right} of ${d.right + d.wrong} cards right. Knocked out ${d.knockouts === 1 ? 'once' : `${d.knockouts} times`}.`),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'primary', onclick: () => startMode('stealer') }, 'Play again'),
+          h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
       );
       menu.querySelector('button').focus({ preventScroll: true });
     } else if (which === 'end') {
@@ -928,6 +1137,7 @@ function csRender(box, api) {
     } else if (which === 'class') {
       menu.replaceChildren(
         h('h3', {}, 'Choose your class'),
+        h('p', { className: 'cs-class-hint' }, 'Pick a movement ability below, then a class to play.'),
         h('div', { className: 'cs-classes' }, CS_CLASSES.map(c => h('button', {
           type: 'button',
           className: 'cs-class' + (c.id === d.klass ? ' chosen' : ''),
@@ -938,6 +1148,17 @@ function csRender(box, api) {
         h('span', { className: 'cs-stat' }, h('span', {}, 'Throwing speed'), pips(c.speed)),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Damage'), h('strong', {}, String(c.damage))),
         h('span', { className: 'cs-class-note' }, c.note)))),
+        h('h4', { className: 'cs-ability-title' }, 'Movement ability'),
+        h('div', { className: 'cs-abilities', role: 'group', 'aria-label': 'Movement ability' }, CS_ABILITIES.map(a => h('button', {
+          type: 'button',
+          className: 'cs-ability-opt',
+          'data-ability': a.id,
+          'aria-pressed': String(a.id === d.ability),
+          onclick: () => pickAbility(a.id),
+        },
+        h('span', { className: 'cs-ability-opt-name' }, a.name),
+        h('span', { className: 'cs-ability-opt-key' }, abilityKeys(a) + (a.cooldown ? ` · ${a.cooldown} s cooldown` : ' · no cooldown')),
+        h('span', { className: 'cs-class-note' }, a.note)))),
       );
       const chosen = menu.querySelector('.cs-class.chosen');
       if (chosen) chosen.focus({ preventScroll: true });
@@ -946,6 +1167,23 @@ function csRender(box, api) {
     } else {
       canvas.focus({ preventScroll: true });
     }
+  };
+  // How to use an ability, in words.
+  const abilityKeys = a => a.id === 'double' ? (coarse ? 'Jump in the air' : 'Space in the air') : (coarse ? 'Ability button' : 'Shift or Q');
+  const showAbility = () => {
+    const a = csAbility(d.ability);
+    abilityHud.querySelector('.cs-ability-name').textContent = a.name;
+    abilityHud.querySelector('.cs-ability-key').textContent = coarse ? '' : (a.id === 'double' ? 'Space ×2' : 'Shift / Q');
+    abilityBtn.textContent = a.id === 'magic' ? 'Magic' : a.name;
+    abilityBtn.hidden = !coarse || a.id === 'double';
+  };
+  // Choosing an ability keeps the menu open (a class still has to be picked to play).
+  const pickAbility = id => {
+    d.ability = id;
+    abilityCool = 0;
+    try { localStorage.setItem(CS_ABILITY_KEY, id); } catch {}
+    menu.querySelectorAll('.cs-ability-opt').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.ability === id)));
+    showAbility();
   };
   const pick = id => {
     d.klass = id;
@@ -959,6 +1197,7 @@ function csRender(box, api) {
   classBtn.addEventListener('click', () => openMenu(d.menu === 'class' ? null : 'class'));
   settingsBtn.addEventListener('click', () => openMenu(d.menu === 'settings' ? null : 'settings'));
   showClassBtn();
+  showAbility();
 
   function renderSettings() {
     const st = settings, ch = st.ch;
@@ -1003,6 +1242,20 @@ function csRender(box, api) {
     };
     custom.addEventListener('input', () => setColor(custom.value));
     const times = v => `${v.toFixed(2)}×`;
+    // A row of choices for one Card Stealer rule.
+    const choice = (label, options, get, set) => {
+      const group = h('div', { className: 'cs-seg', role: 'group', 'aria-label': label },
+        options.map(([value, name]) => h('button', {
+          type: 'button', className: 'cs-seg-btn', 'data-value': String(value), 'aria-pressed': String(get() === value),
+          onclick: e => {
+            set(value);
+            group.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+            save();
+          },
+        }, name)));
+      return h('div', { className: 'cs-set-row' }, h('span', {}, label), group);
+    };
+    const sr = st.stealer;
     menu.replaceChildren(
       h('h3', {}, 'Settings'),
       h('div', { className: 'cs-settings' },
@@ -1024,6 +1277,15 @@ function csRender(box, api) {
           toggle('Center dot', () => ch.dot, v => { ch.dot = v; }),
           toggle('Dark outline', () => ch.outline, v => { ch.outline = v; }),
           toggle('Grow with spread', () => ch.dynamic, v => { ch.dynamic = v; }),
+        ),
+        h('section', { className: 'cs-stealer-set' },
+          h('h4', {}, 'Card Stealer'),
+          h('p', { className: 'cs-set-note' }, stealer && !d.over
+            ? 'These take effect when your next Card Stealer game starts.'
+            : 'Set these before a Card Stealer game starts.'),
+          choice('Cards per stack', [[5, '5'], [10, '10']], () => sr.need, v => { sr.need = v; }),
+          choice('Answer by', [['choice', 'Multiple choice'], ['flip', 'Flip the card']], () => sr.answer, v => { sr.answer = v; }),
+          choice('Knocked out', [[false, 'Keep everything'], [true, 'Enemies can retake']], () => sr.retake, v => { sr.retake = v; }),
         ),
       ),
       h('div', { className: 'cs-menu-actions' },
@@ -1059,21 +1321,22 @@ function csRender(box, api) {
     // The card leaves somewhere inside the spread cone around the crosshair.
     const spread = spreadNow(), a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
     const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-    const targets = [];
-    if (!fight && d.dummy.state === 'up') targets.push({ id: 'dummy', boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
-    if (fight && d.enemy.state === 'up') targets.push({ id: 'enemy', boxes: csPlace(CS_ENEMY_HITBOX, d.enemy.x, d.enemy.y, d.enemy.z) });
-    const hit = csRay(eye, dir, solids, targets);
+    const hit = csRay(eye, dir, solids, throwTargets());
     const at = CS_VEC.add(eye, dir, hit.t);
-    if (hit.what === 'enemy' && d.enemy.dodgeIn > 0.4 && Math.random() < 0.35) d.enemy.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
-    if (hit.what === 'dummy' || hit.what === 'enemy') {
-      const dealt = csHitDummy(hit.what === 'dummy' ? d.dummy : d.enemy, k.damage, dir);
+    const foe = typeof hit.what === 'number' ? foes[hit.what] : null;
+    if (foe) {
+      if (foe.dodgeIn > 0.4 && Math.random() < 0.35) foe.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
+      foe.alert = 4; foe.lastX = p.x; foe.lastZ = p.z; // now it's after you
+    }
+    if (hit.what === 'dummy' || foe) {
+      const dealt = csHitDummy(foe || d.dummy, k.damage, dir);
       if (dealt) damageNumber(dealt, at, k.damage >= 100);
     }
     bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
     // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
     const from = zoom > 0.5 ? CS_VEC.add(CS_VEC.add(eye, up, -0.15), f, 0.4)
       : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
-    addCard(from, at, dir, hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null);
+    addCard(from, at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null);
     flick();
   };
   // A card you can see, flying from `from` to `at` (where the ray along `dir` hit `what`).
@@ -1085,24 +1348,197 @@ function csRender(box, api) {
     cards.push({ from, to, t: 0, dur: Math.max(0.04, dist / speed), spin: 0, yaw, color, stuck: false, sticks: what === 'solid' || what === 'floor' });
     if (cards.length > 80) cards.shift();
   };
-  // Fight: the enemy throws. A hit costs you health and flashes the view red.
-  const enemyThrow = shot => {
+  // An enemy throws. A hit costs you health and flashes the view red (and closes a flash card).
+  const enemyThrow = (shot, e) => {
     const hit = csRay(shot.eye, shot.dir, solids, [{ id: 'player', boxes: csPlayerBox(p, p.crouch || !!p.slide) }]);
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
     if (hit.what === 'player') {
-      d.myHp = Math.max(0, d.myHp - CS_ENEMY.damage);
+      d.myHp = Math.max(0, d.myHp - shot.damage);
       hurt.classList.remove('on');
       void hurt.offsetWidth; // restart the flash
       hurt.classList.add('on');
+      if (quiz) closeQuiz();
     }
-    addCard(shot.from, at, shot.dir, hit.what, CS_CARD_SPEED * 0.8, d.enemy.yaw, enemyColor);
+    addCard(shot.from, at, shot.dir, hit.what, CS_CARD_SPEED * 0.8, e.yaw, enemyColor);
   };
   // A press throws right away (so a quick tap counts); automatic classes keep throwing while held.
   const startFiring = () => {
-    if (d.over || retired) return;
+    if (d.over || retired || d.downT > 0) return;
     firing = true;
     if (cooldown === 0) throwCard();
   };
+
+  // ---- movement abilities ----
+  // What a card can hit besides the world: the dummy, or the enemies that are up.
+  const throwTargets = () => {
+    const targets = [];
+    if (!foes.length && d.dummy.state === 'up') targets.push({ id: 'dummy', boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
+    foes.forEach((e, i) => { if (e.state === 'up') targets.push({ id: i, boxes: csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z) }); });
+    return targets;
+  };
+  // Magic Jump: a gold card flies at the crosshair and bursts when it reaches something in range.
+  const throwMagic = () => {
+    const { eye, f, right, up } = view();
+    const hit = csRay(eye, f, solids, throwTargets());
+    const boom = hit.what !== null && hit.t <= CS_MAGIC_RANGE;
+    const to = CS_VEC.add(eye, f, boom ? Math.max(0, hit.t - 0.05) : CS_MAGIC_RANGE);
+    const from = CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
+    const dist = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    magics.push({ from, to, t: 0, dur: Math.max(0.03, dist / CS_MAGIC_SPEED), boom, spin: 0 });
+    flick();
+  };
+  // The burst flings you (no one else) away from it: harder the nearer you are, always a bit
+  // upward. The sideways part fades over CS_BOOST_S; you can steer on top of it.
+  const burst = at => {
+    const el = h('div', { className: 'cs-boom' });
+    wrap.append(el);
+    booms.push({ el, at, born: now });
+    for (let i = 0; i < 8; i++) { // card shards flying out
+      const a = i / 8 * Math.PI * 2;
+      addCard(at, CS_VEC.add(at, [Math.cos(a) * 1.4, 0.6 + (i % 3) * 0.3, Math.sin(a) * 1.4]), [0, 1, 0], null, 9, a, [1, 0.78, 0.25]);
+    }
+    if (d.downT > 0) return;
+    const center = [p.x, p.y + (p.eyeH || CS_EYE) * 0.55, p.z];
+    const off = CS_VEC.add(center, at, -1), dist = Math.hypot(...off);
+    if (dist > CS_MAGIC_RADIUS) return;
+    const away = dist > 1e-3 ? off.map(v => v / dist) : [0, 1, 0];
+    const dir = CS_VEC.norm([away[0], away[1] + 0.6, away[2]]);
+    const push = CS_MAGIC_PUSH * (1 - 0.5 * dist / CS_MAGIC_RADIUS);
+    p.vy = Math.min(CS_MAGIC_UP, dir[1] * push);
+    p.ground = false;
+    p.boost = { vx: dir[0] * push, vz: dir[2] * push, t: 0, dur: CS_BOOST_S };
+    p.slide = null; p.crouch = false; p.dash = null;
+  };
+
+  // ---- Card Stealer: stacks, flash cards, news ----
+  const stackColor = st => st.owner === 'player' ? accent : st.owner === 'enemy' ? enemyColor : [0.72, 0.69, 0.71];
+  const flatDist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  // The stack you're close enough to take cards from (one you don't hold yet), or null.
+  const stackHere = () => {
+    if (!stealer || d.downT > 0 || d.over) return null;
+    let best = null;
+    d.stacks.forEach(st => { if (st.owner !== 'player' && flatDist(p, st) < CS_STEALER.reach && (!best || flatDist(p, st) < flatDist(p, best))) best = st; });
+    return best;
+  };
+  let newsUntil = 0;
+  const news = (text, kind = '') => {
+    banner.textContent = text;
+    banner.className = 'cs-banner' + (kind ? ` ${kind}` : '');
+    banner.hidden = false;
+    newsUntil = now + 2.4;
+  };
+  // The cards come up in a shuffled order, all of them before any repeats.
+  let queue = [], lastCard = null;
+  const nextCard = () => {
+    if (!queue.length) {
+      queue = shuffle(api.cards);
+      if (queue.length > 1 && queue[queue.length - 1] === lastCard) queue.unshift(queue.pop());
+    }
+    lastCard = queue.pop();
+    return lastCard;
+  };
+  const plain = t => String(t ?? '').trim();
+  // The flash card at a stack: { stack, card, choices (multiple choice) or flipped (flip),
+  // picked, result: null | 1 | 0, until (when the next card comes up) }.
+  let quiz = null;
+  const closeQuiz = () => { quiz = null; quizBox.hidden = true; quizBox.replaceChildren(); };
+  const openQuiz = st => {
+    const card = nextCard();
+    const backs = [...new Set(api.cards.map(c => plain(c.back)).filter(b => b && b !== plain(card.back)))];
+    // Multiple choice needs other answers to choose from; with too few, the card is flipped instead.
+    const choices = d.rules.answer === 'choice' && backs.length >= 1
+      ? shuffle([plain(card.back), ...shuffle(backs).slice(0, 3)]) : null;
+    quiz = { stack: st, card, choices, flipped: false, picked: null, result: null, until: 0 };
+    drawQuiz();
+  };
+  const answerQuiz = (result, picked = null) => {
+    if (!quiz || quiz.result !== null) return;
+    quiz.result = result;
+    quiz.picked = picked;
+    quiz.until = now + (result ? 0.55 : 1.5);
+    api.mark(quiz.card.id, result);
+    if (result) { d.right++; quiz.stack.count++; } else d.wrong++;
+    drawQuiz();
+  };
+  const flipQuiz = () => { if (quiz && !quiz.choices && quiz.result === null) { quiz.flipped = !quiz.flipped; drawQuiz(); } };
+  const kbd = text => coarse ? null : h('kbd', {}, text);
+  function drawQuiz() {
+    if (!quiz) return;
+    const { stack: st, card, choices, flipped, result } = quiz;
+    const n = d.stacks.indexOf(st) + 1;
+    const head = h('div', { className: 'cs-quiz-head' },
+      h('span', {}, `Stack ${n} · ${st.count} of ${d.rules.need}`),
+      h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card', onclick: () => closeQuiz() }, '×', kbd('E')));
+    const face = h('div', { className: 'cs-quiz-face' }, ...richText(!choices && flipped ? card.back : card.front));
+    let rows;
+    if (choices) {
+      rows = h('div', { className: 'cs-choices' }, choices.map((c, i) => {
+        const right = c === plain(card.back);
+        return h('button', {
+          type: 'button',
+          className: 'cs-choice' + (result !== null && right ? ' right' : '') + (result === 0 && quiz.picked === i ? ' wrong' : ''),
+          disabled: result !== null,
+          onclick: () => answerQuiz(right ? 1 : 0, i),
+        }, kbd(String(i + 1)), h('span', {}, ...richText(c)));
+      }));
+    } else if (!flipped) {
+      rows = h('div', { className: 'cs-choices one' }, h('button', { type: 'button', className: 'cs-choice', onclick: flipQuiz }, kbd('F'), h('span', {}, 'Flip')));
+    } else {
+      rows = h('div', { className: 'cs-choices two' },
+        h('button', { type: 'button', className: 'cs-choice got', disabled: result !== null, onclick: () => answerQuiz(1) }, kbd('1'), h('span', {}, 'I got it')),
+        h('button', { type: 'button', className: 'cs-choice missed', disabled: result !== null, onclick: () => answerQuiz(0) }, kbd('2'), h('span', {}, 'I missed it')));
+    }
+    quizBox.className = 'cs-quiz' + (result === 1 ? ' right' : result === 0 ? ' wrong' : '');
+    quizBox.replaceChildren(head, h('div', { className: 'cs-quiz-side' }, !choices && flipped ? 'Back' : 'Front'), face, rows);
+    quizBox.hidden = false;
+  }
+  // After an answer shows for a moment: the stack is stolen, or the next card comes up.
+  const stepQuiz = () => {
+    if (!quiz) return;
+    if (quiz.stack.owner === 'player' || flatDist(p, quiz.stack) > CS_STEALER.reach + 1) { closeQuiz(); return; }
+    if (quiz.result === null || now < quiz.until) return;
+    const st = quiz.stack;
+    if (st.count >= d.rules.need) {
+      st.owner = 'player'; st.count = d.rules.need; st.retake = 0;
+      closeQuiz();
+      const mine = d.stacks.filter(x => x.owner === 'player').length;
+      if (mine === d.stacks.length) { d.over = 'win'; endAt = now + 1.4; firing = false; news('Every stack is yours!', 'good'); }
+      else news(`Stack stolen! ${mine} of ${d.stacks.length}`, 'good');
+    } else openQuiz(st);
+  };
+  const toggleQuiz = () => {
+    if (quiz) { closeQuiz(); return; }
+    const st = stackHere();
+    if (st) openQuiz(st);
+  };
+  stealBtn.addEventListener('click', e => { e.preventDefault(); if (!d.menu) toggleQuiz(); });
+  // Where an enemy walks when it isn't after you: somewhere new on the map, now and then; or,
+  // when enemies may retake stacks, to a stack you hold, to stand beside it.
+  const goalFor = e => {
+    const held = d.stacks.filter(st => st.owner === 'player');
+    if (e.goal && e.goal.hold && !(d.rules.retake && held.includes(e.goal.stack))) e.goal = null;
+    e.goalT -= 1 / 60;
+    if (e.goal && (e.goal.hold || (flatDist(e, e.goal) > 1.2 && e.goalT > 0))) return e.goal;
+    if (d.rules.retake && held.length && Math.random() < 0.6) {
+      const st = held[Math.floor(Math.random() * held.length)];
+      const side = Math.random() < 0.5;
+      e.goal = side ? { x: st.x - Math.sign(st.x) * 2.3, z: st.z, hold: true, stack: st } : { x: st.x, z: st.z - Math.sign(st.z) * 2.7, hold: true, stack: st };
+      return e.goal;
+    }
+    const A = CS_STEALER.size - 4;
+    for (let tries = 0; tries < 30; tries++) {
+      const x = (Math.random() * 2 - 1) * A, z = (Math.random() * 2 - 1) * A;
+      if (csFreeSpot(solids, x, z, 1)) { e.goal = { x, z }; break; }
+    }
+    e.goalT = 14; // give up on a goal it can't reach
+    return e.goal || { x: e.x, z: e.z };
+  };
+  // A spot to (re)appear: of `spots`, the one farthest from `others` (and clear).
+  const farthest = (spots, others) => spots.reduce((best, s) => {
+    const near = others.length ? Math.min(...others.map(o => flatDist(o, s))) : 0;
+    return near > best.near ? { s, near } : best;
+  }, { s: spots[0], near: -1 }).s;
+  const upFoes = () => foes.filter(e => e.state === 'up');
 
   // ---- damage numbers ----
   const damageNumber = (amount, at, big) => {
@@ -1134,20 +1570,37 @@ function csRender(box, api) {
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.key !== 'Escape') return;
     if (e.key === 'Escape') {
       if (d.menu === 'end') return;
+      if (quiz && !d.menu && document.pointerLockElement !== canvas) { e.preventDefault(); closeQuiz(); return; }
       if (performance.now() - escMenuAt < 400) return; // the same Esc already opened the menu
       if (d.menu === 'moves' || (d.menu === 'settings' && !d.mode)) { e.preventDefault(); openMenu('main'); return; }
       if (d.menu) { e.preventDefault(); openMenu(null); return; }
-      // (Esc with the mouse free opens the menu; full screen is left with its button.)
+      // (Esc with the mouse free opens the menu.)
       if (d.mode && document.pointerLockElement !== canvas) { e.preventDefault(); openMenu('main'); return; }
     }
+    if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyQ') && !e.metaKey && !e.ctrlKey) {
+      if (!e.repeat && !d.menu) abilityPressed = true; return; // Dash or Magic Jump
+    }
+    if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!d.menu && klass().scope) scoped = true; return; } // hold to zoom, like right click
     if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!e.repeat && !d.menu) crouchPressed = true; return; }
+    if (stealer && !d.menu && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.code === 'KeyE') { e.preventDefault(); if (!e.repeat) toggleQuiz(); return; }
+      const digit = /^(?:Digit|Numpad)([1-4])$/.exec(e.code);
+      if (quiz && digit) {
+        e.preventDefault();
+        const i = Number(digit[1]) - 1;
+        if (quiz.choices) { if (i < quiz.choices.length) answerQuiz(quiz.choices[i] === plain(quiz.card.back) ? 1 : 0, i); }
+        else if (quiz.flipped && i < 2) answerQuiz(i === 0 ? 1 : 0);
+        return;
+      }
+      if (quiz && e.code === 'KeyF') { e.preventDefault(); if (!e.repeat) flipQuiz(); return; }
+    }
     if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && d.mode && !d.over) { e.preventDefault(); openMenu(d.menu === 'class' ? null : 'class'); return; }
     const k = CS_KEYS[e.code];
     if (!k || d.menu) return;
     e.preventDefault();
     if (k === 'jump') { if (!e.repeat) jumpBuffer = CS_BUFFER; } else keys.add(k);
   };
-  const onKeyUp = e => { const k = CS_KEYS[e.code]; if (k) keys.delete(k); };
+  const onKeyUp = e => { if (e.code === 'KeyV') scoped = false; const k = CS_KEYS[e.code]; if (k) keys.delete(k); };
   const onBlur = () => { keys.clear(); firing = false; scoped = false; };
 
   // ---- mouse ----
@@ -1226,6 +1679,7 @@ function csRender(box, api) {
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   jumpBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) jumpBuffer = CS_BUFFER; });
   slideBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) crouchPressed = true; });
+  abilityBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) abilityPressed = true; });
   // On a phone the scope is a toggle button.
   scopeBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) scoped = !scoped; });
   // On a phone the deck is the throw button: tap, or hold to keep throwing.
@@ -1238,45 +1692,10 @@ function csRender(box, api) {
     handBox.addEventListener('contextmenu', e => e.preventDefault());
   }
 
-  // Full screen is on to start with, and stays as the player left it from round to round
-  // (d.expanded), so a new fight doesn't drop them out of it.
-  // "Full screen" fills the browser window at once, and the whole screen too where the browser
-  // allows it (computers, Android; not iPhone Safari, where filling the window is the most a
-  // page can do). Browsers only go truly full screen on a tap or click, so that happens on the
-  // first one in the game. The page itself goes full screen (not this view), so a new round
-  // that rebuilds the view doesn't drop out of it. If the player leaves true full screen (Esc),
-  // it isn't forced again until they press the Full screen button.
-  const page = document.documentElement;
-  const goFull = () => {
-    if (!d.expanded || d.fsDeclined || !page.requestFullscreen || document.fullscreenElement) return;
-    try {
-      const r = page.requestFullscreen({ navigationUI: 'hide' });
-      if (r && r.catch) r.catch(() => {});
-    } catch {}
-  };
-  const setExpanded = on => {
-    d.expanded = on;
-    wrap.classList.toggle('expanded', on);
-    page.classList.toggle('cs-expanded', on);
-    expandBtn.textContent = on ? 'Exit full screen' : 'Full screen';
-    if (!on && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
-  };
-  setExpanded(d.expanded !== false);
-  expandBtn.addEventListener('click', () => {
-    setExpanded(!d.expanded);
-    if (d.expanded) { d.fsDeclined = false; goFull(); }
-    canvas.focus({ preventScroll: true });
-  });
-  wrap.addEventListener('pointerdown', goFull, true); // any tap or click in the game
-  const onFullChange = () => {
-    if (document.fullscreenElement) d.wentFull = true;
-    else if (d.wentFull) {
-      d.wentFull = false; d.fsDeclined = true; // they left it: don't force it back
-      // (Usually that was Esc, which the browser kept for itself: open the menu, as Esc should.)
-      if (!d.menu && !d.over && !retired) { openMenu('main'); escMenuAt = performance.now(); }
-    }
-  };
-  document.addEventListener('fullscreenchange', onFullChange);
+  // The game fills the browser window (not the browser's own full screen mode), with the
+  // page behind it kept from scrolling. Exit in the main menu leaves it.
+  wrap.classList.add('expanded');
+  document.documentElement.classList.add('cs-expanded');
 
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('keyup', onKeyUp);
@@ -1291,12 +1710,8 @@ function csRender(box, api) {
     document.removeEventListener('mouseup', onMouseUp);
     document.removeEventListener('pointerlockchange', onLockChange);
     window.removeEventListener('blur', onBlur);
-    document.removeEventListener('fullscreenchange', onFullChange);
-    // (A new round's screen may already be full screen; only undo it when none is.)
-    if (!document.querySelector('.cs-wrap.expanded')) {
-      document.documentElement.classList.remove('cs-expanded');
-      if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
-    }
+    // (A new round's view may already be up; only let the page scroll again when none is.)
+    if (![...document.querySelectorAll('.cs-wrap.expanded')].some(w => w !== wrap)) document.documentElement.classList.remove('cs-expanded');
     if (document.pointerLockElement === canvas) document.exitPointerLock();
   };
 
@@ -1312,18 +1727,20 @@ function csRender(box, api) {
 
     // Moving. Wanted direction, relative to where the player faces: x = right, z = forward.
     let mx = 0, mz = 0;
-    if (!d.menu && !d.over) {
+    const out = d.downT > 0; // knocked out (Card Stealer), waiting to come back
+    if (!d.menu && !d.over && !out) {
       mx = (keys.has('r') ? 1 : 0) - (keys.has('l') ? 1 : 0) + stick.dx;
       mz = (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0) - stick.dy;
     }
     const len = Math.hypot(mx, mz);
     if (len > 1) { mx /= len; mz /= len; }
+    mx *= CS_STRAFE; // sideways is a bit slower
     const speed = (p.crouch ? CS_CROUCH_SPEED : CS_WALK) * (zoom > 0.5 ? 0.55 : 1); // m/s, slower while zoomed in
     const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
     const wx = (mx * cos + mz * sin), wz = (mx * sin - mz * cos); // the held direction, in the world
 
     // C: slide when moving on the ground, end a slide, or crouch / stand up.
-    if (crouchPressed && !d.menu && !d.over) {
+    if (crouchPressed && !d.menu && !d.over && !out) {
       if (p.slide) p.slide = null;
       else if (p.ground && len > 0.1) {
         const l = Math.hypot(wx, wz);
@@ -1332,10 +1749,25 @@ function csRender(box, api) {
       } else p.crouch = !p.crouch;
     }
     crouchPressed = false;
-    if (jumpBuffer > 0 && !d.menu && !d.over) {
+    if (jumpBuffer > 0 && !d.menu && !d.over && !out) {
       if (csJump(p)) { jumpBuffer = 0; p.slide = null; p.crouch = false; } // a jump ends a slide (and a crouch)
+      else if (d.ability === 'double' && !p.ground && !p.usedDouble && !p.dash) {
+        // Double Jump: a full jump from mid air, heading wherever you steer now.
+        p.vy = CS_JUMP; p.usedDouble = true; p.boost = null; jumpBuffer = 0;
+      }
     }
     jumpBuffer = Math.max(0, jumpBuffer - dt);
+    // Dash or Magic Jump, when off cooldown.
+    abilityCool = Math.max(0, abilityCool - dt);
+    if (abilityPressed && !d.menu && !d.over && !out && abilityCool === 0 && d.ability !== 'double') {
+      if (d.ability === 'dash') {
+        const { f } = view();
+        p.dash = { x: f[0], y: f[1], z: f[2], t: 0 };
+        p.slide = null; p.crouch = false; p.boost = null;
+      } else throwMagic();
+      abilityCool = csAbility(d.ability).cooldown;
+    }
+    abilityPressed = false;
     // A slide goes its own way (held keys don't steer it), slowing from CS_SLIDE_SPEED to CS_SLIDE_END.
     let vx = wx * speed, vz = wz * speed, slideSpeed = 0;
     if (p.slide) {
@@ -1344,9 +1776,32 @@ function csRender(box, api) {
       slideSpeed = CS_SLIDE_SPEED + (CS_SLIDE_END - CS_SLIDE_SPEED) * k01 * (2 - k01); // eases out
       vx = p.slide.x * slideSpeed; vz = p.slide.z * slideSpeed;
     }
-    const enemyUp = fight && d.enemy.state === 'up';
-    const moved = csStep(p, enemyUp ? solids.concat(csPlace(CS_ENEMY_HITBOX, d.enemy.x, d.enemy.y, d.enemy.z)) : solids, vx, vz, dt);
+    // A fling's extra speed, fading (faster once you've landed).
+    if (p.boost) {
+      p.boost.t += dt * (p.ground && p.boost.t > 0.08 ? 2.5 : 1);
+      const left = Math.max(0, 1 - p.boost.t / p.boost.dur), fade = left * left;
+      vx += p.boost.vx * fade; vz += p.boost.vz * fade;
+      if (left <= 0) p.boost = null;
+    }
+    // A dash goes straight the way you looked (gravity held off), then eases out.
+    if (p.dash) {
+      p.dash.t += dt;
+      vx = p.dash.x * CS_DASH_SPEED; vz = p.dash.z * CS_DASH_SPEED;
+      p.vy = p.dash.y * CS_DASH_SPEED + CS_GRAVITY * dt;
+      if (p.dash.t >= CS_DASH_S) {
+        p.boost = { vx: vx * 0.45, vz: vz * 0.45, t: 0, dur: 0.3 };
+        p.vy = Math.max(0, p.dash.y) * CS_DASH_SPEED * 0.35;
+        p.dash = null;
+      }
+    }
+    const foeBoxes = e => csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z);
+    const upNow = upFoes();
+    const moved = csStep(p, upNow.length ? solids.concat(...upNow.map(foeBoxes)) : solids, vx, vz, dt);
     if (p.slide && (p.slide.t >= CS_SLIDE_S || !p.ground || moved < slideSpeed * dt * 0.3)) p.slide = null; // done, off an edge, or hit something
+    if (p.ground) p.usedDouble = false;
+    // Stay inside the arena (a dash or fling could otherwise clear the outer walls).
+    const edge = (solids.size || CS_ARENA) - CS_RADIUS - 0.01;
+    p.x = Math.max(-edge, Math.min(edge, p.x)); p.z = Math.max(-edge, Math.min(edge, p.z));
     // The view lowers when crouched or sliding, smoothly.
     const eyeTo = p.crouch || p.slide ? CS_CROUCH_EYE : CS_EYE;
     p.eyeH = (p.eyeH || CS_EYE) + (eyeTo - (p.eyeH || CS_EYE)) * Math.min(1, dt * 14);
@@ -1356,9 +1811,48 @@ function csRender(box, api) {
       d.fightTime += dt;
       const blockers = solids.concat(csPlayerBox(p, false));
       const shot = csStepEnemy(d.enemy, p, solids, blockers, dt);
-      if (shot) enemyThrow(shot);
+      if (shot) enemyThrow(shot, d.enemy);
       if (d.enemy.state !== 'up') { d.over = 'win'; endAt = now + CS_FALL_S + 0.6; }
       else if (d.myHp <= 0) { d.over = 'lose'; endAt = now + 0.9; firing = false; }
+    }
+    // Card Stealer: five enemies roam; anyone knocked out comes back after a moment.
+    if (stealer && !d.menu && !d.over) {
+      d.fightTime += dt;
+      const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor };
+      foes.forEach(e => {
+        if (e.state === 'up') {
+          const others = upNow.filter(o => o !== e).map(foeBoxes);
+          const blockers = solids.concat(out ? [] : csPlayerBox(p, false), ...others);
+          const shot = csStepEnemy(e, p, solids, blockers, dt, brain);
+          if (shot && !out) enemyThrow(shot, e);
+        } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack) {
+          const at = farthest(CS_STEALER.enemies, [p]);
+          Object.assign(e, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass())); // a new class each time
+        }
+      });
+      // Enemies can take back a stolen stack by standing at it (when the rules allow).
+      if (d.rules.retake) {
+        d.stacks.forEach(st => {
+          if (st.owner !== 'player') return;
+          const guarded = upFoes().some(e => flatDist(e, st) < CS_STEALER.reach);
+          st.retake = guarded ? st.retake + dt : Math.max(0, st.retake - dt * 0.5);
+          if (st.retake >= CS_STEALER.retake) {
+            st.owner = 'enemy'; st.count = 0; st.retake = 0;
+            news('An enemy took back a stack!', 'bad');
+          }
+        });
+      }
+      // You: knocked out at 0 health, back after a few seconds where enemies are fewest.
+      if (!out && d.myHp <= 0) {
+        d.downT = CS_STEALER.respawn; d.knockouts++;
+        closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false;
+      } else if (out && (d.downT -= dt) <= 0) {
+        d.downT = 0;
+        const at = farthest(CS_STEALER.player, upFoes());
+        Object.assign(p, { x: at.x, y: 0, z: at.z, vy: 0, ground: true, slide: null, crouch: false });
+        d.yaw = Math.atan2(-at.x, at.z); d.pitch = 0; d.myHp = CS_PLAYER_HP;
+      }
+      stepQuiz();
     }
     if (d.over && !d.endShown && now >= endAt) openMenu('end');
 
@@ -1381,18 +1875,20 @@ function csRender(box, api) {
     // The dummy and the cards.
     const D = CS_DUMMY_AT;
     const items = [['world', CS_MAT.identity()]];
-    if (!fight) {
+    if (!foes.length) {
       const lean = csStepDummy(d.dummy, dt), ax = d.dummy.axis;
       items.push(['dummy', CS_MAT.multiply(CS_MAT.translate(D.x, 0, D.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean))]);
-    } else {
-      // The enemy: body turned to its yaw, leaning when hit or falling; legs swing as it walks.
-      const e = d.enemy, lean = csStepDummy(e, dt), ax = e.axis;
+    }
+    for (const e of foes) {
+      // An enemy: body turned to its yaw, leaning when hit or falling; legs swing as it walks.
+      const lean = d.menu ? csStepDummy(e, 0) : csStepDummy(e, dt), ax = e.axis;
       const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw));
       const swing = Math.sin(e.stride) * 0.6 * e.legs;
       items.push(['enemy', base, enemyColor]);
       items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor]);
       items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor]);
     }
+    if (stealer) for (const st of d.stacks) items.push(['stack', CS_MAT.translate(st.x, CS_STEALER.dais, st.z), stackColor(st)]);
     for (let i = cards.length - 1; i >= 0; i--) {
       const c = cards[i];
       if (!c.stuck) {
@@ -1409,6 +1905,14 @@ function csRender(box, api) {
       items.push(['card', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, -c.yaw + c.spin), CS_MAT.rotate(1, 0, 0, 0.08)), c.color]);
     }
 
+    for (let i = magics.length - 1; i >= 0; i--) {
+      const m = magics[i];
+      if (!d.menu) { m.t += dt; m.spin += dt * 30; }
+      if (m.t >= m.dur) { magics.splice(i, 1); if (m.boom) burst(m.to); continue; }
+      const at = CS_VEC.add(m.from, CS_VEC.add(m.to, m.from, -1), m.t / m.dur);
+      items.push(['card', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, m.spin), CS_MAT.rotate(1, 0, 0, 0.4)), [1, 0.78, 0.25]]);
+    }
+
     const { eye, f } = view();
     const vp = gfx.draw(eye, f, items, fov());
 
@@ -1417,19 +1921,78 @@ function csRender(box, api) {
     const spreadPx = Math.tan(spreadNow()) / Math.tan(fov() * Math.PI / 360) * ch / 2;
     csStyleCrosshair(crosshair, settings.ch, Math.max(0, spreadPx - 1));
 
-    // Overlays placed over the 3D view: the dummy's health bar and the damage numbers.
-    const target = fight ? d.enemy : d.dummy;
-    const head = fight ? [d.enemy.x, d.enemy.y + 2.25, d.enemy.z] : [D.x, 2.2, D.z];
-    const top = target.state === 'up' ? csProject(vp, head, cw, ch) : null;
-    hp.hidden = !top;
-    if (top) {
-      hp.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
-      hp.firstChild.style.width = `${target.hp / target.max * 100}%`;
+    // Overlays placed over the 3D view: health bars over the dummy or the enemies (on the big
+    // map, only enemies you can see), and the damage numbers.
+    (foes.length ? foes : [d.dummy]).forEach((target, i) => {
+      const head = foes.length ? [target.x, target.y + 2.25, target.z] : [D.x, 2.2, D.z];
+      let top = target.state === 'up' ? csProject(vp, head, cw, ch) : null;
+      if (top && stealer) {
+        const span = Math.hypot(head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]);
+        if (span > 45 || csRay(eye, CS_VEC.norm(CS_VEC.add(head, eye, -1)), solids).t < span - 0.3) top = null;
+      }
+      const bar = bars[i];
+      bar.hidden = !top;
+      if (top) {
+        bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
+        bar.firstChild.style.width = `${target.hp / target.max * 100}%`;
+      }
+      const kind = kinds[i];
+      if (kind) {
+        kind.hidden = !top;
+        if (top) {
+          kind.textContent = (CS_ENEMY_CLASSES[target.klass] || CS_ENEMY_CLASSES.poker).kind;
+          kind.style.transform = `translate(${top.x}px, ${top.y - 9}px) translate(-50%, -100%)`;
+        }
+      }
+    });
+    if (stealer) {
+      // Each stack's label (seen through walls, so you can find them): how far along you are.
+      d.stacks.forEach((st, i) => {
+        const tag = tags[i], at = csProject(vp, [st.x, CS_STEALER.dais + CS_STACK_H + 0.9, st.z], cw, ch);
+        tag.hidden = !at || (quiz && quiz.stack === st); // (the open card shows it)
+        if (tag.hidden) return;
+        tag.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+        const dist = Math.round(flatDist(p, st));
+        tag.className = 'cs-stack-tag' + (st.owner ? ` ${st.owner}` : '');
+        tag.firstChild.textContent = st.owner === 'player' ? (st.retake > 0 ? 'Being taken back!' : 'Yours')
+          : `${st.owner === 'enemy' ? 'Taken back · ' : ''}${st.count}/${d.rules.need} · ${dist} m`;
+        const bar = tag.lastChild;
+        bar.hidden = st.owner === 'player' ? st.retake <= 0 : st.count === 0;
+        bar.firstChild.style.width = `${(st.owner === 'player' ? st.retake / CS_STEALER.retake : st.count / d.rules.need) * 100}%`;
+      });
+      const mine = d.stacks.filter(st => st.owner === 'player').length;
+      stealHud.replaceChildren(h('span', {}, `Stacks ${mine}/${d.stacks.length}`),
+        ...d.stacks.map(st => h('span', { className: 'cs-pip' + (st.owner ? ` ${st.owner}` : '') })));
+      // At a stack: how to take a card.
+      const here = !quiz && !d.menu ? stackHere() : null;
+      prompt.hidden = !here || coarse;
+      if (here) prompt.replaceChildren(h('kbd', {}, 'E'), ` Steal a card (${here.count}/${d.rules.need})`);
+      stealBtn.hidden = !here || !coarse;
+      quizBox.classList.toggle('behind', !!d.menu);
+      downBox.hidden = !out;
+      if (out) downBox.lastChild.textContent = `Back in ${Math.ceil(d.downT)}`;
+      if (!banner.hidden && now >= newsUntil) banner.hidden = true;
     }
-    if (fight) {
+    if (fight || stealer) {
       myHp.querySelector('.cs-me-fill').style.width = `${d.myHp / CS_PLAYER_HP * 100}%`;
       myHp.querySelector('.cs-me-num').textContent = String(d.myHp);
       myHp.classList.toggle('low', d.myHp <= 30);
+    }
+    for (let i = booms.length - 1; i >= 0; i--) {
+      const b = booms[i];
+      if (now - b.born > 0.45) { b.el.remove(); booms.splice(i, 1); continue; }
+      const s = csProject(vp, b.at, cw, ch);
+      b.el.hidden = !s;
+      if (s) b.el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -50%)`;
+    }
+    // The ability's cooldown (or whether the double jump is used up).
+    {
+      const a = csAbility(d.ability);
+      const ready = a.cooldown ? abilityCool === 0 : !(p.usedDouble && !p.ground);
+      abilityHud.classList.toggle('ready', ready);
+      abilityHud.classList.toggle('raised', !myHp.hidden);
+      abilityHud.lastChild.firstChild.style.width = `${a.cooldown ? (1 - abilityCool / a.cooldown) * 100 : ready ? 100 : 0}%`;
+      abilityBtn.classList.toggle('cooling', !ready);
     }
     for (let i = numbers.length - 1; i >= 0; i--) {
       const n = numbers[i], age = (now - n.born) * 1000;
@@ -1454,7 +2017,7 @@ function csRender(box, api) {
 GAMES.push({
   id: 'cardshooter',
   label: 'Card Shooter',
-  note: 'Throw cards in a first person arena. Pick a class, hit the dummy. (More coming soon.)',
+  note: 'Throw cards in a first person arena: practice, fight an enemy, or steal card stacks by answering your cards.',
   minCards: 1,
   render: csRender,
 });
