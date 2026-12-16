@@ -1,6 +1,6 @@
 // Card Shooter: a first person 3D arena where you throw playing cards. A pixel art deck sits in
 // the bottom right of the view. Each class throws like a kind of gun (SMG, sniper, AR): how
-// often, how hard, how accurately, how much it kicks. A practice dummy stands in the arena:
+// often, how hard, how accurately. A practice dummy stands in the arena:
 // it has CS_DUMMY_HP health, falls over at 0 and gets back up. Damage numbers fade in and out
 // where a card hits. A settings menu sets look sensitivity and the crosshair.
 //   Computer: click the view to take the mouse, then click to throw (hold to keep throwing with
@@ -19,22 +19,22 @@
 
 // Each class throws like a kind of gun. speed is out of 5 (shown as dots); interval is the
 // seconds between throws. Aim: a card leaves within `spread` radians of the crosshair; each
-// throw adds `bloom` (up to maxSpread), which settles back when you stop. recoil kicks the
-// view up; it eases back down. auto: hold to keep throwing. scope: hold to zoom in (sniper).
+// throw adds `bloom` (up to maxSpread), which settles back when you stop. auto: hold to keep
+// throwing. scope: hold to zoom in (sniper).
 const CS_CLASSES = [
   {
     id: 'speed', name: 'Speed Dealer', kind: 'SMG', speed: 5, damage: 15,
-    interval: 0.09, auto: true, spread: 0.02, bloom: 0.006, maxSpread: 0.065, recoil: 0.007,
+    interval: 0.09, auto: true, spread: 0.02, bloom: 0.006, maxSpread: 0.065,
     note: 'Sprays cards like an SMG. Hold to throw; the spray widens the longer you hold.',
   },
   {
     id: 'heavy', name: 'Heavy Handed Player', kind: 'Sniper', speed: 1, damage: 150,
-    interval: 1.4, auto: false, spread: 0.06, bloom: 0, maxSpread: 0.06, recoil: 0.07, scope: 4,
-    note: 'A sniper: one card per click. Zoom in to throw dead on; without the scope it wanders.',
+    interval: 1.4, auto: false, spread: 0, bloom: 0, maxSpread: 0, scope: 4,
+    note: 'A sniper: one card per click, dead on. Zoom in to pick off far targets.',
   },
   {
     id: 'poker', name: 'Poker Face', kind: 'AR', speed: 3, damage: 25,
-    interval: 0.16, auto: true, spread: 0.004, bloom: 0.004, maxSpread: 0.035, recoil: 0.012,
+    interval: 0.16, auto: true, spread: 0.004, bloom: 0.004, maxSpread: 0.035,
     note: 'An AR: accurate in short bursts, drifts if you hold it.',
   },
 ];
@@ -117,7 +117,9 @@ const CS_WALL_H = 4;
 const CS_EYE = 1.6;       // eye height above the feet
 const CS_RADIUS = 0.35;   // how wide the player is
 const CS_STEP = 0.4;      // ledges this low are stepped up onto
-const CS_WALK = 4.5, CS_RUN = 7.5, CS_JUMP = 5.2, CS_GRAVITY = 14;
+// Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
+// snappy (a jump is about 1 m high and lasts about 0.6 s).
+const CS_WALK = 6.5, CS_RUN = 10, CS_JUMP = 7.4, CS_GRAVITY = 26;
 const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
 const CS_FIGHT_PLAYER = { x: 0, z: 22, yaw: 0 };     // Fight: the two sides of the arena
 const CS_FIGHT_ENEMY = { x: 0, z: -22, yaw: Math.PI };
@@ -262,49 +264,112 @@ function csMove(p, solids, dx, dz, dt) {
   if (p.y <= floor) { p.y = floor; p.vy = 0; p.ground = true; } else if (p.y > floor + 0.02) p.ground = false;
 }
 
-// Jumping and momentum, for the player and the enemy. On the ground a body moves at the speed
-// it wants (snappy); in the air it keeps the speed it jumped with and can only steer a little
-// (CS_AIR_STEER). The second jump, in the air, is a full jump that swings the movement toward
-// the held direction at once, plus a burst (CS_DASH) that fades over about half a second.
-// Walking off a ledge leaves the double jump still to use.
-const CS_AIR_STEER = 3.5;  // m/s² of steering in the air
-const CS_DASH = 5;         // m/s of extra speed from a double jump
-const CS_DASH_FADE = 6;    // how fast that burst fades (per second)
+// Movement, the same for the player and the enemy. It's meant to be easy to pick up, with
+// plenty to learn:
+//  - On the ground you move at the speed you want, right away (snappy).
+//  - Late and early jumps count: just after running off a ledge (coyote time), or pressed just
+//    before landing (the caller buffers the press for CS_BUFFER).
+//  - Bunny hop: jump within CS_HOP_WINDOW of landing and you keep your speed instead of
+//    dropping back to running speed.
+//  - Air strafe: in the air you can only push a little along the direction you hold, but the
+//    limit is your speed *in that direction*. Hold a side key and turn smoothly the same way,
+//    and you curve and build speed (up to CS_MAX_SPEED).
+//  - Wall jump: jump in the air while touching a wall to kick off it (CS_WALL_JUMPS per time
+//    in the air). It doesn't use up the double jump.
+//  - Double jump: a full jump that swings all your speed toward the held direction at once,
+//    plus a burst (CS_DASH) that fades over about half a second.
+const CS_AIR_ACCEL = 40;   // m/s² of push in the air...
+const CS_AIR_CAP = 1.2;    // ...only while your speed along the held direction is under this
+const CS_MAX_SPEED = 18;   // m/s
+const CS_HOP_WINDOW = 0.1; // s after landing in which a jump keeps your speed
+const CS_COYOTE = 0.1;     // s after leaving the ground in which a ground jump still works
+const CS_BUFFER = 0.13;    // s an early jump press waits for a chance to jump
+const CS_WALL_KICK = 7.5;  // m/s away from the wall
+const CS_WALL_JUMPS = 2;
+const CS_WALL_REACH = 0.15; // m: how close counts as touching a wall
+const CS_DASH = 6.5;       // m/s of extra speed from a double jump...
+const CS_DASH_FADE = 6;    // ...fading this fast (per second)
 
-// Jump (or double jump) toward the unit direction (dirX, dirZ) at `speed` m/s. True if it jumped.
+// Jump toward the unit direction (dirX, dirZ) (used by the double jump) at `speed` m/s or more.
+// Returns 'ground', 'wall', 'double', or null if no jump is left.
 function csJump(b, dirX, dirZ, speed) {
-  if (b.ground) {
-    b.vy = CS_JUMP; b.ground = false; b.jumps = 1;
-    return true;
+  b.vx = b.vx || 0; b.vz = b.vz || 0;
+  if (b.ground || b.coyote > 0) {
+    b.vy = CS_JUMP; b.ground = false; b.coyote = 0; b.jumps = 1; b.wallJumps = 0; b.wallT = 0;
+    return 'ground';
   }
-  if ((b.jumps || 0) >= 2) return false;
+  if (b.wallT > 0 && (b.wallJumps || 0) < CS_WALL_JUMPS) {
+    const [nx, nz] = b.wallN, into = b.vx * nx + b.vz * nz;
+    if (into < 0) { b.vx -= nx * into; b.vz -= nz * into; } // drop the speed into the wall
+    b.vx += nx * CS_WALL_KICK; b.vz += nz * CS_WALL_KICK;
+    b.vy = CS_JUMP; b.wallJumps = (b.wallJumps || 0) + 1; b.wallT = 0;
+    return 'wall';
+  }
+  if ((b.jumps || 0) >= 2) return null;
   b.vy = CS_JUMP; b.jumps = 2;
   if (Math.hypot(dirX, dirZ) > 0.1) {
-    b.vx = dirX * speed; b.vz = dirZ * speed;
+    const keep = Math.min(CS_MAX_SPEED, Math.max(speed, Math.hypot(b.vx, b.vz))); // a fast hop stays fast
+    b.vx = dirX * keep; b.vz = dirZ * keep;
     b.dashX = dirX * CS_DASH; b.dashZ = dirZ * CS_DASH;
   }
-  return true;
+  return 'double';
+}
+
+// The outward direction of a wall the body is touching (within CS_WALL_REACH), or null.
+function csWallNear(b, solids) {
+  const r = CS_RADIUS + CS_WALL_REACH;
+  for (const s of solids) {
+    if (s.ghost || s.y1 <= b.y + CS_STEP || s.y0 >= b.y + CS_EYE) continue;
+    if (b.x + r <= s.x0 || b.x - r >= s.x1 || b.z + r <= s.z0 || b.z - r >= s.z1) continue;
+    if (b.x <= s.x0) return [-1, 0];
+    if (b.x >= s.x1) return [1, 0];
+    if (b.z <= s.z0) return [0, -1];
+    if (b.z >= s.z1) return [0, 1];
+  }
+  return null;
 }
 
 // Move a body for dt, wanting velocity (wantX, wantZ) in m/s. Returns how far it moved.
 function csStep(b, solids, wantX, wantZ, dt) {
   b.vx = b.vx || 0; b.vz = b.vz || 0; b.dashX = b.dashX || 0; b.dashZ = b.dashZ || 0;
+  const wantSpeed = Math.hypot(wantX, wantZ);
   if (b.ground) {
-    b.vx = wantX; b.vz = wantZ;
+    b.landT = (b.landT ?? 1) + dt;
+    const speed = Math.hypot(b.vx, b.vz);
+    if (b.landT < CS_HOP_WINDOW && speed > Math.max(wantSpeed, CS_RUN) + 0.1) {
+      // Just landed faster than running: hold the speed a moment, so a quick jump keeps it.
+    } else {
+      b.vx = wantX; b.vz = wantZ;
+    }
   } else {
-    const reach = CS_AIR_STEER * dt;
-    b.vx += Math.max(-reach, Math.min(reach, wantX - b.vx));
-    b.vz += Math.max(-reach, Math.min(reach, wantZ - b.vz));
+    b.landT = 0;
     if (!b.jumps) b.jumps = 1; // walked off a ledge: the double jump is still there
+    if (wantSpeed > 0.01) {
+      const wx = wantX / wantSpeed, wz = wantZ / wantSpeed;
+      const along = b.vx * wx + b.vz * wz;
+      const push = Math.min(CS_AIR_ACCEL * dt, Math.max(0, CS_AIR_CAP - along));
+      b.vx += wx * push; b.vz += wz * push;
+    }
+    const speed = Math.hypot(b.vx, b.vz);
+    if (speed > CS_MAX_SPEED) { b.vx *= CS_MAX_SPEED / speed; b.vz *= CS_MAX_SPEED / speed; }
   }
   const fade = Math.exp(-dt * CS_DASH_FADE);
   b.dashX *= fade; b.dashZ *= fade;
   const dx = (b.vx + b.dashX) * dt, dz = (b.vz + b.dashZ) * dt, x0 = b.x, z0 = b.z;
+  const wasGround = b.ground;
   csMove(b, solids, dx, dz, dt);
   // Running into something stops that part of the momentum.
   if (Math.abs(b.x - x0) < Math.abs(dx) * 0.5) { b.vx = 0; b.dashX = 0; }
   if (Math.abs(b.z - z0) < Math.abs(dz) * 0.5) { b.vz = 0; b.dashZ = 0; }
-  if (b.ground) b.jumps = 0;
+  if (b.ground) {
+    b.jumps = 0; b.wallJumps = 0; b.coyote = CS_COYOTE;
+    if (!wasGround) b.landT = 0;
+  } else {
+    b.coyote = Math.max(0, (b.coyote || 0) - dt);
+    // Touching a wall in the air (remembered briefly, so the timing isn't too strict).
+    const wall = csWallNear(b, solids);
+    if (wall) { b.wallN = wall; b.wallT = 0.12; } else b.wallT = Math.max(0, (b.wallT || 0) - dt);
+  }
   return Math.hypot(b.x - x0, b.z - z0);
 }
 
@@ -389,8 +454,7 @@ function csStepDummy(dm, dt) {
 
 const CS_ENEMY_HP = 150, CS_PLAYER_HP = 100;
 const CS_ENEMY = {
-  turn: 3.5,       // radians per second it can turn
-  walk: 3.2,       // m/s
+  turn: 5,         // radians per second it can turn
   near: 6,         // backs off when closer than this
   far: 14,         // walks in when farther than this (or when it can't see you)
   react: 0.5,      // seconds it has to see you before it starts throwing
@@ -470,11 +534,12 @@ function csStepEnemy(e, p, solids, blockers, dt) {
     e.dodgeSide = Math.random() < 0.5 ? 1 : -1;
     e.dodgeIn = 3 + Math.random() * 3.5;
   } else if (!e.ground && e.jumps === 1 && e.dodgeSide && e.vy < 1.5) {
-    csJump(e, -uz * e.dodgeSide, ux * e.dodgeSide, CS_ENEMY.walk);
+    csJump(e, -uz * e.dodgeSide, ux * e.dodgeSide, CS_RUN); // (the same double jump as the player's)
     e.dodgeSide = 0;
   }
-  const step = CS_ENEMY.walk * dt;
-  const moved = csStep(e, blockers, mx * CS_ENEMY.walk, mz * CS_ENEMY.walk, dt);
+  // It moves with the player's physics: walking speed, gravity, jumps and momentum.
+  const step = CS_WALK * dt;
+  const moved = csStep(e, blockers, mx * CS_WALK, mz * CS_WALK, dt);
   const wanted = Math.hypot(mx, mz) * step;
   e.stride += moved * 3.2;
   e.legs += ((e.ground && moved > wanted * 0.3 && wanted > 1e-4 ? 1 : 0) - e.legs) * Math.min(1, dt * 8); // how much the legs swing
@@ -715,6 +780,7 @@ const CS_DEFAULTS = {
   sens: 1,          // look sensitivity (times the normal speed)
   scopedSens: 1,    // extra factor while zoomed in
   invert: false,    // up/down reversed
+  showSpeed: true,  // a speed readout, to help learn hops and air strafing
   ch: { style: 'cross', color: '#FFFAFA', size: 10, thick: 2, gap: 3, dot: false, outline: true, opacity: 1, dynamic: true },
 };
 const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#ef4444'];
@@ -799,7 +865,7 @@ function csRender(box, api) {
   const stickBase = h('div', { className: 'cs-stick', hidden: true }, h('div', { className: 'cs-knob' }));
   const jumpBtn = h('button', { type: 'button', className: 'cs-jump cs-round', hidden: !coarse, 'aria-label': 'Jump' }, 'Jump');
   const scopeBtn = h('button', { type: 'button', className: 'cs-scope-btn cs-round', hidden: true, 'aria-pressed': 'false' }, 'Scope');
-  const expandBtn = h('button', { type: 'button', className: 'cs-expand small secondary' }, 'Full screen');
+  const expandBtn = h('button', { type: 'button', className: 'cs-expand small secondary' });
   const menuBtn = h('button', { type: 'button', className: 'cs-menu-btn small secondary' }, 'Menu');
   const classBtn = h('button', { type: 'button', className: 'cs-class-btn small secondary', title: 'Class' });
   const settingsBtn = h('button', { type: 'button', className: 'cs-settings-btn small secondary', 'aria-label': 'Settings', title: 'Settings' }, icon('gear'));
@@ -813,13 +879,14 @@ function csRender(box, api) {
     h('div', { className: 'cs-me-bar' }, h('div', { className: 'cs-me-fill' })),
     h('span', { className: 'cs-me-num' }));
   const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
+  const speedo = h('div', { className: 'cs-speed', 'aria-hidden': 'true' });
   const hand = csDeck(accentHex);
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
   handBox.append(hand);
   const menu = h('div', { className: 'cs-menu', hidden: true });
   const wrap = h('div', { className: 'cs-wrap' },
     canvas, hurt, scope, crosshair,
-    reload, hp, myHp, handBox, stickBase, jumpBtn, scopeBtn, help,
+    reload, hp, myHp, speedo, handBox, stickBase, jumpBtn, scopeBtn, help,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), expandBtn, menu,
   );
   box.append(wrap);
@@ -844,10 +911,10 @@ function csRender(box, api) {
   }
 
   const keys = new Set();
-  let jumpQueued = false, firing = false, cooldown = 0, bob = 0;
+  let jumpBuffer = 0; // a jump press waiting (briefly) for a chance to jump
+  let firing = false, cooldown = 0, bob = 0;
   let punch = 0; // a quick widening of the view on a double jump, fading
   let bloom = 0;      // extra spread from throwing, settles back to 0
-  let kick = 0;       // recoil: how far the view is kicked up, eases back to 0
   let scoped = false; // wants to zoom in
   let zoom = 0;       // 0 (normal) .. 1 (zoomed all the way)
   const stick = { id: null, x0: 0, y0: 0, dx: 0, dy: 0 };
@@ -901,10 +968,29 @@ function csRender(box, api) {
           d.mode && !d.over ? item('Resume', `Back to ${d.mode === 'fight' ? 'the fight' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
           item('Test', 'Practice in the arena with a target dummy.', () => startMode('test'), { 'data-mode': 'test' }),
           item('Fight', 'Face an enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
-          item('Settings', 'Look sensitivity and the crosshair.', () => openMenu('settings'), { 'data-mode': 'settings' })),
+          item('How to move', 'Double jumps, hops, air strafing and wall jumps.', () => openMenu('moves'), { 'data-mode': 'moves' }),
+          item('Settings', 'Look sensitivity and the crosshair.', () => openMenu('settings'), { 'data-mode': 'settings' }),
+          item('Exit', 'Leave Card Shooter.', () => { retired = true; leaveGame(); }, { 'data-mode': 'exit' })),
       );
       const first = menu.querySelector('.cs-mode');
       if (first) first.focus({ preventScroll: true });
+    } else if (which === 'moves') {
+      const key = (pc, phone) => coarse ? phone : pc;
+      const tip = (name, how) => h('li', {}, h('strong', {}, name), ' ', how);
+      menu.replaceChildren(
+        h('h3', {}, 'How to move'),
+        h('ul', { className: 'cs-moves' },
+          tip('Run.', key('Hold Shift.', 'Push the stick all the way.')),
+          tip('Double jump.', key('Press Space again in the air.', 'Tap Jump again in the air.') + ' You swing toward the direction you’re holding, with a burst of speed. Jump forward, then double jump sideways to dodge.'),
+          tip('Bunny hop.', 'Jump again right as you land and you keep your speed instead of slowing to a run. A press just before landing counts, so you can time it early.'),
+          tip('Air strafe.', key('In the air, let go of W, hold A or D, and turn the mouse smoothly the same way.', 'In the air, push the stick sideways and drag to look the same way.') + ' You curve and pick up speed. Chain it with hops to go faster than running.'),
+          tip('Wall jump.', 'Jump in the air while touching a wall or crate to kick off it, twice per jump. It doesn’t use up your double jump.'),
+          tip('Late jumps.', 'You can still jump just after running off an edge.'),
+          tip('Watch your speed.', 'The number at the bottom shows how fast you’re going (Settings can hide it).')),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'primary', onclick: () => openMenu('main') }, 'Back')),
+      );
+      menu.querySelector('button').focus({ preventScroll: true });
     } else if (which === 'end') {
       d.endShown = true;
       const won = d.over === 'win';
@@ -1004,6 +1090,7 @@ function csRender(box, api) {
           slider('Sensitivity', () => st.sens, v => { st.sens = v; }, 0.1, 3, 0.05, times),
           slider('Zoomed sensitivity', () => st.scopedSens, v => { st.scopedSens = v; }, 0.1, 2, 0.05, times),
           toggle('Invert up and down', () => st.invert, v => { st.invert = v; }),
+          toggle('Show my speed', () => st.showSpeed, v => { st.showSpeed = v; }),
         ),
         h('section', {},
           h('h4', {}, 'Crosshair'),
@@ -1016,7 +1103,7 @@ function csRender(box, api) {
           slider('Opacity', () => ch.opacity, v => { ch.opacity = v; }, 0.2, 1, 0.05, v => `${Math.round(v * 100)}%`),
           toggle('Center dot', () => ch.dot, v => { ch.dot = v; }),
           toggle('Dark outline', () => ch.outline, v => { ch.outline = v; }),
-          toggle('Widen with spread', () => ch.dynamic, v => { ch.dynamic = v; }),
+          toggle('Grow with spread', () => ch.dynamic, v => { ch.dynamic = v; }),
         ),
       ),
       h('div', { className: 'cs-menu-actions' },
@@ -1039,7 +1126,7 @@ function csRender(box, api) {
     hand.classList.add('throw');
   };
   const view = () => {
-    const pitch = Math.max(-1.55, Math.min(1.55, d.pitch + kick));
+    const pitch = d.pitch;
     const f = [Math.sin(d.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(d.yaw) * Math.cos(pitch)];
     const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0]));
     const up = CS_VEC.cross(right, f);
@@ -1063,8 +1150,6 @@ function csRender(box, api) {
       if (dealt) damageNumber(dealt, at, k.damage >= 100);
     }
     bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
-    kick += k.recoil;
-    d.yaw += (Math.random() - 0.5) * k.recoil * 0.5; // a little sideways jump that stays
     // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
     const from = zoom > 0.5 ? CS_VEC.add(CS_VEC.add(eye, up, -0.15), f, 0.4)
       : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
@@ -1129,15 +1214,17 @@ function csRender(box, api) {
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.key !== 'Escape') return;
     if (e.key === 'Escape') {
       if (d.menu === 'end') return;
+      if (d.menu === 'moves' || (d.menu === 'settings' && !d.mode)) { e.preventDefault(); openMenu('main'); return; }
       if (d.menu) { e.preventDefault(); openMenu(null); return; }
-      if (wrap.classList.contains('expanded') && document.pointerLockElement !== canvas) { expandBtn.click(); return; }
+      // (Esc with the mouse free opens the menu; full screen is left with its button.)
+      if (d.mode && document.pointerLockElement !== canvas) { e.preventDefault(); openMenu('main'); return; }
     }
     if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey && d.mode && !d.over) { e.preventDefault(); openMenu(d.menu === 'class' ? null : 'class'); return; }
     if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); openMenu(d.menu === 'main' ? null : 'main'); return; }
     const k = CS_KEYS[e.code];
     if (!k || d.menu) return;
     e.preventDefault();
-    if (k === 'jump') { if (!e.repeat) jumpQueued = true; } else keys.add(k);
+    if (k === 'jump') { if (!e.repeat) jumpBuffer = CS_BUFFER; } else keys.add(k);
   };
   const onKeyUp = e => { const k = CS_KEYS[e.code]; if (k) keys.delete(k); };
   const onBlur = () => { keys.clear(); firing = false; scoped = false; };
@@ -1213,7 +1300,7 @@ function csRender(box, api) {
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
   canvas.addEventListener('contextmenu', e => e.preventDefault());
-  jumpBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) jumpQueued = true; });
+  jumpBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) jumpBuffer = CS_BUFFER; });
   // On a phone the scope is a toggle button.
   scopeBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) scoped = !scoped; });
   // On a phone the deck is the throw button: tap, or hold to keep throwing.
@@ -1226,11 +1313,17 @@ function csRender(box, api) {
     handBox.addEventListener('contextmenu', e => e.preventDefault());
   }
 
-  expandBtn.addEventListener('click', () => {
-    const on = !wrap.classList.contains('expanded');
+  // Full screen is on to start with, and stays as the player left it from round to round
+  // (d.expanded), so a new fight doesn't drop them out of it.
+  const setExpanded = on => {
+    d.expanded = on;
     wrap.classList.toggle('expanded', on);
     document.documentElement.classList.toggle('cs-expanded', on);
     expandBtn.textContent = on ? 'Exit full screen' : 'Full screen';
+  };
+  setExpanded(d.expanded !== false);
+  expandBtn.addEventListener('click', () => {
+    setExpanded(!d.expanded);
     canvas.focus({ preventScroll: true });
   });
 
@@ -1247,7 +1340,8 @@ function csRender(box, api) {
     document.removeEventListener('mouseup', onMouseUp);
     document.removeEventListener('pointerlockchange', onLockChange);
     window.removeEventListener('blur', onBlur);
-    document.documentElement.classList.remove('cs-expanded');
+    // (A new round's screen may already be full screen; only undo it when none is.)
+    if (!document.querySelector('.cs-wrap.expanded')) document.documentElement.classList.remove('cs-expanded');
     if (document.pointerLockElement === canvas) document.exitPointerLock();
   };
 
@@ -1273,16 +1367,19 @@ function csRender(box, api) {
     const speed = (run ? CS_RUN : CS_WALK) * (zoom > 0.5 ? 0.55 : 1); // m/s, slower while zoomed in
     const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
     const wx = (mx * cos + mz * sin), wz = (mx * sin - mz * cos); // the held direction, in the world
-    if (jumpQueued && !d.menu && !d.over) {
+    if (jumpBuffer > 0 && !d.menu && !d.over) {
       const l = Math.hypot(wx, wz) || 1;
-      const wasAir = !p.ground;
-      // (A double jump always goes at running speed, so the swing is the same walking or running.)
-      if (csJump(p, wx / l, wz / l, wasAir ? CS_RUN : speed) && wasAir) punch = 1;
+      // (A double jump goes at least at running speed, so the swing is the same walking or running.)
+      const how = csJump(p, wx / l, wz / l, CS_RUN);
+      if (how) jumpBuffer = 0;
+      if (how === 'double' || how === 'wall') punch = 1;
     }
-    jumpQueued = false;
+    jumpBuffer = Math.max(0, jumpBuffer - dt);
     const enemyUp = fight && d.enemy.state === 'up';
     csStep(p, enemyUp ? solids.concat(csPlace(CS_ENEMY_HITBOX, d.enemy.x, d.enemy.y, d.enemy.z)) : solids, wx * speed, wz * speed, dt);
     punch *= Math.exp(-dt * 6);
+    speedo.hidden = !settings.showSpeed || !!d.menu;
+    if (!speedo.hidden) speedo.textContent = `${Math.hypot(p.vx + p.dashX, p.vz + p.dashZ).toFixed(1)} m/s`;
 
     // Fight: the enemy acts; the round ends when one of you is down.
     if (fight && !d.menu && !d.over) {
@@ -1303,12 +1400,10 @@ function csRender(box, api) {
     scope.hidden = zoom < 0.9;
     wrap.classList.toggle('zoomed', zoom >= 0.9);
 
-    // Throwing, spread settling and recoil easing back.
+    // Throwing, and spread settling back.
     cooldown = Math.max(0, cooldown - dt);
     if (firing && cooldown === 0 && !d.menu && !d.over && k.auto) throwCard();
     if (!firing || !k.auto) bloom = Math.max(0, bloom - dt * k.maxSpread * 4);
-    kick *= Math.exp(-dt * (k.scope ? 5 : 10));
-    if (kick < 1e-4) kick = 0;
     reload.hidden = cooldown === 0 || k.interval < 0.6; // only the slow throwers need to see it fill
     if (!reload.hidden) reload.firstChild.style.width = `${(1 - cooldown / k.interval) * 100}%`;
 
