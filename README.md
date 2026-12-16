@@ -43,3 +43,14 @@ Browser extension that quizes you at planned intervals for optimal memorization
 
 Add memorization methods (match, multiple choice, typing, etc.)
 
+### Card Shooter:
+
+Add movement abilities
+
+Add movement blocks on maps
+
+Add game modes
+
+Add the memorization part
+
+Make Heavy Handed Player have a quick scope

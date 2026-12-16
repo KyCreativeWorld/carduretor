@@ -3394,7 +3394,6 @@ button.td-close {
 .cs-wrap.expanded .cs-top-left { top: calc(0.6rem + env(safe-area-inset-top)); left: calc(0.6rem + env(safe-area-inset-left)); }
 .cs-wrap.expanded .cs-expand { top: calc(0.6rem + env(safe-area-inset-top)); right: calc(0.6rem + env(safe-area-inset-right)); }
 .cs-wrap.expanded .cs-me { bottom: calc(0.8rem + env(safe-area-inset-bottom)); left: calc(0.8rem + env(safe-area-inset-left)); }
-.cs-wrap.expanded .cs-speed { bottom: calc(0.8rem + env(safe-area-inset-bottom)); }
 .cs-wrap.expanded .cs-hand-box { right: calc(4% + env(safe-area-inset-right)); }
 
 .cs-expanded body { overflow: hidden; }
@@ -3485,6 +3484,7 @@ button.td-close {
     linear-gradient(#111, #111) center / 100% 2px no-repeat;
 }
 
+.cs-wrap.no-cross .cs-crosshair,
 .cs-wrap.zoomed .cs-crosshair,
 .cs-wrap.zoomed .cs-hand-box { visibility: hidden; }
 
@@ -3952,24 +3952,7 @@ button.td-close {
   100% { opacity: 0; }
 }
 
-/* Card Shooter: speed readout and the movement tips */
-.cs-speed {
-  position: absolute;
-  left: 50%;
-  bottom: 0.8rem;
-  transform: translateX(-50%);
-  padding: 0.2rem 0.55rem;
-  border-radius: 8px;
-  background: rgba(30, 27, 29, 0.6);
-  color: #FFFAFA;
-  font-size: 0.85rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
-.cs-speed[hidden] { display: none; }
-
+/* Card Shooter: the movement tips */
 .cs-moves {
   margin: 0;
   padding: 0.9rem 1rem 0.9rem 2rem;
@@ -3982,3 +3965,20 @@ button.td-close {
   line-height: 1.4;
   font-size: 0.92rem;
 }
+
+/* Slide (phone): a round button above Jump. */
+#app .game button.cs-slide-btn {
+  position: absolute;
+  right: 1rem;
+  bottom: calc(var(--hand-w) * 1.1 + 0.5rem + 84px);
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  padding: 0;
+  background: rgba(30, 27, 29, 0.6);
+  color: #FFFAFA;
+  border: 2px solid rgba(255, 250, 250, 0.5);
+  touch-action: none;
+}
+
+#app .game button.cs-slide-btn[hidden] { display: none; }
