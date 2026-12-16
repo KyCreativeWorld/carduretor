@@ -3384,9 +3384,18 @@ button.td-close {
   position: fixed;
   inset: 0;
   z-index: 50;
-  height: auto;
+  height: 100vh;
+  height: 100dvh; /* the visible height on phones, as the address bar comes and goes */
+  min-height: 0;
   border-radius: 0;
 }
+
+/* Keep the buttons clear of a phone's notch and rounded corners. */
+.cs-wrap.expanded .cs-top-left { top: calc(0.6rem + env(safe-area-inset-top)); left: calc(0.6rem + env(safe-area-inset-left)); }
+.cs-wrap.expanded .cs-expand { top: calc(0.6rem + env(safe-area-inset-top)); right: calc(0.6rem + env(safe-area-inset-right)); }
+.cs-wrap.expanded .cs-me { bottom: calc(0.8rem + env(safe-area-inset-bottom)); left: calc(0.8rem + env(safe-area-inset-left)); }
+.cs-wrap.expanded .cs-speed { bottom: calc(0.8rem + env(safe-area-inset-bottom)); }
+.cs-wrap.expanded .cs-hand-box { right: calc(4% + env(safe-area-inset-right)); }
 
 .cs-expanded body { overflow: hidden; }
 
@@ -3614,18 +3623,9 @@ button.td-close {
   animation: cs-flick 0.2s steps(4, end);
 }
 
-.cs-hand.throw .cs-deck-body {
-  animation: cs-recoil 0.2s steps(3, end);
-}
-
 @keyframes cs-flick {
   0% { opacity: 1; transform: translate(0, 0) rotate(0) scale(1); }
   100% { opacity: 0; transform: translate(-90%, -120%) rotate(-30deg) scale(0.4); }
-}
-
-@keyframes cs-recoil {
-  0%, 100% { transform: translate(0, 0); }
-  40% { transform: translate(-4%, 6%); }
 }
 
 /* Slow throwers see the next card come ready under the crosshair. */
@@ -3768,7 +3768,7 @@ button.td-close {
 .cs-class-note { font-size: 0.85rem; opacity: 0.8; }
 
 @media (prefers-reduced-motion: reduce) {
-  .cs-hand.throw .cs-flick, .cs-hand.throw .cs-deck-body { animation: none; }
+  .cs-hand.throw .cs-flick { animation: none; }
 }
 
 /* Jump and Scope (phone): round buttons on the right. */

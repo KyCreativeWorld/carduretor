@@ -271,15 +271,18 @@ function csMove(p, solids, dx, dz, dt) {
 //    before landing (the caller buffers the press for CS_BUFFER).
 //  - Bunny hop: jump within CS_HOP_WINDOW of landing and you keep your speed instead of
 //    dropping back to running speed.
-//  - Air strafe: in the air you can only push a little along the direction you hold, but the
-//    limit is your speed *in that direction*. Hold a side key and turn smoothly the same way,
-//    and you curve and build speed (up to CS_MAX_SPEED).
+//  - In the air you keep the speed you jumped with, and can drift slowly in other directions:
+//    you gain speed toward the held direction gently (CS_AIR_ACCEL), only up to CS_AIR_CAP
+//    *in that direction*.
+//  - Air strafe: because that limit is per direction, holding a side key and turning smoothly
+//    the same way curves you and builds speed (up to CS_MAX_SPEED).
 //  - Wall jump: jump in the air while touching a wall to kick off it (CS_WALL_JUMPS per time
 //    in the air). It doesn't use up the double jump.
-//  - Double jump: a full jump that swings all your speed toward the held direction at once,
-//    plus a burst (CS_DASH) that fades over about half a second.
-const CS_AIR_ACCEL = 40;   // m/s² of push in the air...
-const CS_AIR_CAP = 1.2;    // ...only while your speed along the held direction is under this
+//  - Double jump: a full jump that lets you pick a new direction, exactly as if you'd jumped
+//    from the ground: you move the held direction at your walking or running speed (no
+//    direction held: straight up).
+const CS_AIR_ACCEL = 10;   // m/s² of push in the air...
+const CS_AIR_CAP = 3;      // ...only while your speed along the held direction is under this
 const CS_MAX_SPEED = 18;   // m/s
 const CS_HOP_WINDOW = 0.1; // s after landing in which a jump keeps your speed
 const CS_COYOTE = 0.1;     // s after leaving the ground in which a ground jump still works
@@ -287,11 +290,9 @@ const CS_BUFFER = 0.13;    // s an early jump press waits for a chance to jump
 const CS_WALL_KICK = 7.5;  // m/s away from the wall
 const CS_WALL_JUMPS = 2;
 const CS_WALL_REACH = 0.15; // m: how close counts as touching a wall
-const CS_DASH = 6.5;       // m/s of extra speed from a double jump...
-const CS_DASH_FADE = 6;    // ...fading this fast (per second)
 
-// Jump toward the unit direction (dirX, dirZ) (used by the double jump) at `speed` m/s or more.
-// Returns 'ground', 'wall', 'double', or null if no jump is left.
+// Jump. (dirX, dirZ) is the held direction (unit, or 0, 0) and `speed` the ground speed the
+// body would move at; the double jump uses them to set the new movement. Returns 'ground', 'wall', 'double', or null if no jump is left.
 function csJump(b, dirX, dirZ, speed) {
   b.vx = b.vx || 0; b.vz = b.vz || 0;
   if (b.ground || b.coyote > 0) {
@@ -307,11 +308,7 @@ function csJump(b, dirX, dirZ, speed) {
   }
   if ((b.jumps || 0) >= 2) return null;
   b.vy = CS_JUMP; b.jumps = 2;
-  if (Math.hypot(dirX, dirZ) > 0.1) {
-    const keep = Math.min(CS_MAX_SPEED, Math.max(speed, Math.hypot(b.vx, b.vz))); // a fast hop stays fast
-    b.vx = dirX * keep; b.vz = dirZ * keep;
-    b.dashX = dirX * CS_DASH; b.dashZ = dirZ * CS_DASH;
-  }
+  b.vx = dirX * speed; b.vz = dirZ * speed; // as if jumping from the ground
   return 'double';
 }
 
@@ -331,7 +328,7 @@ function csWallNear(b, solids) {
 
 // Move a body for dt, wanting velocity (wantX, wantZ) in m/s. Returns how far it moved.
 function csStep(b, solids, wantX, wantZ, dt) {
-  b.vx = b.vx || 0; b.vz = b.vz || 0; b.dashX = b.dashX || 0; b.dashZ = b.dashZ || 0;
+  b.vx = b.vx || 0; b.vz = b.vz || 0;
   const wantSpeed = Math.hypot(wantX, wantZ);
   if (b.ground) {
     b.landT = (b.landT ?? 1) + dt;
@@ -353,14 +350,12 @@ function csStep(b, solids, wantX, wantZ, dt) {
     const speed = Math.hypot(b.vx, b.vz);
     if (speed > CS_MAX_SPEED) { b.vx *= CS_MAX_SPEED / speed; b.vz *= CS_MAX_SPEED / speed; }
   }
-  const fade = Math.exp(-dt * CS_DASH_FADE);
-  b.dashX *= fade; b.dashZ *= fade;
-  const dx = (b.vx + b.dashX) * dt, dz = (b.vz + b.dashZ) * dt, x0 = b.x, z0 = b.z;
+  const dx = b.vx * dt, dz = b.vz * dt, x0 = b.x, z0 = b.z;
   const wasGround = b.ground;
   csMove(b, solids, dx, dz, dt);
   // Running into something stops that part of the momentum.
-  if (Math.abs(b.x - x0) < Math.abs(dx) * 0.5) { b.vx = 0; b.dashX = 0; }
-  if (Math.abs(b.z - z0) < Math.abs(dz) * 0.5) { b.vz = 0; b.dashZ = 0; }
+  if (Math.abs(b.x - x0) < Math.abs(dx) * 0.5) b.vx = 0;
+  if (Math.abs(b.z - z0) < Math.abs(dz) * 0.5) b.vz = 0;
   if (b.ground) {
     b.jumps = 0; b.wallJumps = 0; b.coyote = CS_COYOTE;
     if (!wasGround) b.landT = 0;
@@ -913,7 +908,7 @@ function csRender(box, api) {
   const keys = new Set();
   let jumpBuffer = 0; // a jump press waiting (briefly) for a chance to jump
   let firing = false, cooldown = 0, bob = 0;
-  let punch = 0; // a quick widening of the view on a double jump, fading
+  let punch = 0; // a quick widening of the view on a wall jump, fading
   let bloom = 0;      // extra spread from throwing, settles back to 0
   let scoped = false; // wants to zoom in
   let zoom = 0;       // 0 (normal) .. 1 (zoomed all the way)
@@ -981,8 +976,9 @@ function csRender(box, api) {
         h('h3', {}, 'How to move'),
         h('ul', { className: 'cs-moves' },
           tip('Run.', key('Hold Shift.', 'Push the stick all the way.')),
-          tip('Double jump.', key('Press Space again in the air.', 'Tap Jump again in the air.') + ' You swing toward the direction you’re holding, with a burst of speed. Jump forward, then double jump sideways to dodge.'),
+          tip('Double jump.', key('Press Space again in the air.', 'Tap Jump again in the air.') + ' It’s a fresh jump in whatever direction you’re holding, at full speed, as if you’d jumped from the ground. Jump forward, then double jump sideways to dodge.'),
           tip('Bunny hop.', 'Jump again right as you land and you keep your speed instead of slowing to a run. A press just before landing counts, so you can time it early.'),
+          tip('Drift.', 'In the air you keep going the way you jumped, but you can drift slowly in other directions.'),
           tip('Air strafe.', key('In the air, let go of W, hold A or D, and turn the mouse smoothly the same way.', 'In the air, push the stick sideways and drag to look the same way.') + ' You curve and pick up speed. Chain it with hops to go faster than running.'),
           tip('Wall jump.', 'Jump in the air while touching a wall or crate to kick off it, twice per jump. It doesn’t use up your double jump.'),
           tip('Late jumps.', 'You can still jump just after running off an edge.'),
@@ -1315,17 +1311,39 @@ function csRender(box, api) {
 
   // Full screen is on to start with, and stays as the player left it from round to round
   // (d.expanded), so a new fight doesn't drop them out of it.
+  // "Full screen" fills the browser window at once, and the whole screen too where the browser
+  // allows it (computers, Android; not iPhone Safari, where filling the window is the most a
+  // page can do). Browsers only go truly full screen on a tap or click, so that happens on the
+  // first one in the game. The page itself goes full screen (not this view), so a new round
+  // that rebuilds the view doesn't drop out of it. If the player leaves true full screen (Esc),
+  // it isn't forced again until they press the Full screen button.
+  const page = document.documentElement;
+  const goFull = () => {
+    if (!d.expanded || d.fsDeclined || !page.requestFullscreen || document.fullscreenElement) return;
+    try {
+      const r = page.requestFullscreen({ navigationUI: 'hide' });
+      if (r && r.catch) r.catch(() => {});
+    } catch {}
+  };
   const setExpanded = on => {
     d.expanded = on;
     wrap.classList.toggle('expanded', on);
-    document.documentElement.classList.toggle('cs-expanded', on);
+    page.classList.toggle('cs-expanded', on);
     expandBtn.textContent = on ? 'Exit full screen' : 'Full screen';
+    if (!on && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
   };
   setExpanded(d.expanded !== false);
   expandBtn.addEventListener('click', () => {
     setExpanded(!d.expanded);
+    if (d.expanded) { d.fsDeclined = false; goFull(); }
     canvas.focus({ preventScroll: true });
   });
+  wrap.addEventListener('pointerdown', goFull, true); // any tap or click in the game
+  const onFullChange = () => {
+    if (document.fullscreenElement) d.wentFull = true;
+    else if (d.wentFull) { d.wentFull = false; d.fsDeclined = true; } // they left it: don't force it back
+  };
+  document.addEventListener('fullscreenchange', onFullChange);
 
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('keyup', onKeyUp);
@@ -1340,8 +1358,12 @@ function csRender(box, api) {
     document.removeEventListener('mouseup', onMouseUp);
     document.removeEventListener('pointerlockchange', onLockChange);
     window.removeEventListener('blur', onBlur);
+    document.removeEventListener('fullscreenchange', onFullChange);
     // (A new round's screen may already be full screen; only undo it when none is.)
-    if (!document.querySelector('.cs-wrap.expanded')) document.documentElement.classList.remove('cs-expanded');
+    if (!document.querySelector('.cs-wrap.expanded')) {
+      document.documentElement.classList.remove('cs-expanded');
+      if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    }
     if (document.pointerLockElement === canvas) document.exitPointerLock();
   };
 
@@ -1368,18 +1390,16 @@ function csRender(box, api) {
     const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
     const wx = (mx * cos + mz * sin), wz = (mx * sin - mz * cos); // the held direction, in the world
     if (jumpBuffer > 0 && !d.menu && !d.over) {
-      const l = Math.hypot(wx, wz) || 1;
-      // (A double jump goes at least at running speed, so the swing is the same walking or running.)
-      const how = csJump(p, wx / l, wz / l, CS_RUN);
+      const how = csJump(p, wx, wz, speed); // (wx, wz: the held direction, length 0..1)
       if (how) jumpBuffer = 0;
-      if (how === 'double' || how === 'wall') punch = 1;
+      if (how === 'wall') punch = 1;
     }
     jumpBuffer = Math.max(0, jumpBuffer - dt);
     const enemyUp = fight && d.enemy.state === 'up';
     csStep(p, enemyUp ? solids.concat(csPlace(CS_ENEMY_HITBOX, d.enemy.x, d.enemy.y, d.enemy.z)) : solids, wx * speed, wz * speed, dt);
     punch *= Math.exp(-dt * 6);
     speedo.hidden = !settings.showSpeed || !!d.menu;
-    if (!speedo.hidden) speedo.textContent = `${Math.hypot(p.vx + p.dashX, p.vz + p.dashZ).toFixed(1)} m/s`;
+    if (!speedo.hidden) speedo.textContent = `${Math.hypot(p.vx, p.vz).toFixed(1)} m/s`;
 
     // Fight: the enemy acts; the round ends when one of you is down.
     if (fight && !d.menu && !d.over) {
