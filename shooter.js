@@ -11,9 +11,10 @@
 //   Phone:    drag on the left side to move (a stick appears under your thumb), drag on the
 //             right side to look, tap the deck to throw, Jump jumps, Slide slides, Scope
 //             zooms the sniper.
-// Modes: Test (a dummy), and under Play: Duel (one enemy; 'fight' in the code) and Card Stealer (a big map: steal four card stacks
-// by answering flash cards at them, past five roaming enemies; E at a stack shows a card,
-// 1-4 answers it, F flips it).
+// Modes: Test (a dummy), and under Play: Duel (one enemy; 'fight' in the code) and Card Stealer (a castle
+// on three levels, with tunnels, ground and walls: steal three card stacks by answering flash cards at them,
+// past five roaming enemies, who drop health packs; E at a stack shows a card, 1-4 answers it, F flips it;
+// walk into a ladder to climb it).
 // A thrown card flies so you can see it, but the hit counts the moment it leaves your hand.
 // Drawn with plain WebGL (no libraries) so it works offline. Registered in GAMES (see games.js).
 
@@ -130,6 +131,9 @@ const CS_HEX = hex => {
   return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
 };
 
+// The enemies' color: red, or blue when the class color is already reddish.
+const csEnemyColor = accent => Math.hypot(accent[0] - 0.8, accent[1] - 0.2, accent[2] - 0.2) < 0.45 ? [0.2, 0.42, 0.85] : [0.8, 0.2, 0.18];
+
 // =====================================================================
 // The world (no DOM): solid boxes the player bumps into and stands on
 // =====================================================================
@@ -155,24 +159,34 @@ const CS_FIGHT_ENEMY = { x: 0, z: -22, yaw: Math.PI };
 const CS_DUMMY_AT = { x: 0, z: -4 };
 const CS_DUMMY_HP = 150;
 
-// Card Stealer: a bigger map with four large card stacks. Answer `need` flash cards right at a
-// stack (not necessarily in a row) to steal it; steal all four to win. Five enemies roam the map;
-// you and they come back after being knocked out.
+// Card Stealer: a castle map (see csStealerWorld) with three large card stacks. Answer `need`
+// flash cards right at a stack (not necessarily in a row) to steal it; steal all three to win.
+// Five enemies roam the map; you and they come back after being knocked out, in your bases.
 const CS_STEALER = {
-  size: 48,                                                   // the floor runs from -48 to 48
-  stacks: [{ x: -28, z: -28 }, { x: 28, z: -28 }, { x: -28, z: 28 }, { x: 28, z: 28 }],
-  player: [{ x: 0, z: 42 }, { x: 0, z: -42 }, { x: -42, z: 0 }, { x: 42, z: 0 }], // where you (re)appear
-  enemies: [{ x: 0, z: -40 }, { x: -40, z: -12 }, { x: 40, z: -12 }, { x: -22, z: 14 }, { x: 22, z: 14 }],
+  size: 48,        // the map runs from -48 to 48
+  ground: 4,       // the three levels: the tunnels' floor is at 0, the ground at this height (the
+  roof: 3.4,       //   tunnels' roofs are this high, under it), and the castle walls, towers and
+  wall: 9,         //   sky bridges are walked on at this height
+  // The stacks, toward the middle: in the big fort's yard, in the chamber under its north west
+  // corner, and on top of its south east tower.
+  stacks: [{ x: 0, y: 4, z: 0, where: 'Ground' }, { x: -12, y: 0, z: -12, where: 'Tunnel' }, { x: 13, y: 9, z: 13, where: 'Wall' }],
+  // Where you and the enemies (re)appear: the spawn rooms of the two bases, in opposite corners.
+  player: [{ x: -44.5, y: 4, z: 44.5 }, { x: -46.5, y: 4, z: 42 }, { x: -42, y: 4, z: 46.5 }, { x: -46.5, y: 4, z: 46.5 }, { x: -42, y: 4, z: 42 }],
+  enemies: [{ x: 44.5, y: 4, z: -44.5 }, { x: 46.5, y: 4, z: -42 }, { x: 42, y: 4, z: -46.5 }, { x: 46.5, y: 4, z: -46.5 }, { x: 42, y: 4, z: -42 }],
+  rooms: [[-48, 40, -40.6, 48], [40.6, -48, 48, -40]], // the spawn rooms (yours, theirs): x0, z0, x1, z1
   reach: 3.4,      // how near a stack's middle you must be to take cards from it
   sight: 34,       // how far away an enemy notices you
   respawn: 3,      // seconds you're out after a knockout
   enemyBack: 5,    // seconds an enemy stays down
   retake: 6,       // seconds an enemy must stand at a stolen stack to take it back (when allowed)
   dais: 0.3,       // the stacks stand on low platforms this high
+  heal: 35,        // a health pack (dropped by a knocked out enemy) gives back this much
+  packLife: 25,    // seconds a health pack stays before it vanishes
 };
 
 // Box kinds, for the shader: 0 floor (grid lines), 1 crate (framed), 2 plain (bands every
-// meter), 3 target (rings), 4 card (class color back with a white border), 5 plain, no bands.
+// meter), 3 target (rings), 4 card (class color back with a white border), 5 plain, no bands,
+// 6 castle stone (bricks), 7 earth (grass on top, dark stone at the sides), 8 wood (planks).
 // A box with `ghost` is solid to walk into but not drawn and not hit by cards.
 function csWorld(accent, { dummy = true, mode = null } = {}) {
   if (mode === 'stealer') return csStealerWorld(accent);
@@ -229,76 +243,428 @@ function csWorld(accent, { dummy = true, mode = null } = {}) {
   return solids;
 }
 
-// Card Stealer's map: a big walled square with a card stack on a low platform in each corner,
-// walls that half hide each stack, lane walls between the corners, a raised middle, pillars and
-// crates. A stack is drawn on its own (it changes color when stolen); here it is a `hidden` box:
-// solid to walk into and to cards, but not drawn with the world.
+// Card Stealer's map: a castle on three levels. Tunnels run through the earth (their floor is 0),
+// the ground is on top of it (CS_STEALER.ground), and castle walls, towers and the sky bridges
+// between them are walked on higher up (CS_STEALER.wall). Your base is a small fort in one
+// corner, the enemies' in the opposite one, each with a spawn room the other side can't get into
+// (an invisible barrier in its doors, which stops cards and sight too). A big fort in the middle,
+// with walls from it to the other two corners, splits the map into your side and theirs: you get
+// across through its yard, a gate in each of those walls, the tunnels, or over the top. Stairs
+// join the levels; ladders (walk into one to climb it) and holes down into the tunnels are
+// shortcuts. Each side's half is the other's turned half way round, except the tunnels, which
+// are mirrored so both bases are as far from the chamber with the tunnel stack.
+// A stack is drawn on its own; here it is a `hidden` box: solid to walk into and to cards.
+// The returned boxes carry extra lists: ladders (see csLadderAt), deco (drawn but not solid:
+// ladder rungs, flag poles) and flags (drawn on their own, in each side's color).
 function csStealerWorld(accent) {
+  const S = CS_STEALER, A = S.size, G = S.ground, T = S.roof, W = S.wall, GATE = 3.6;
+  const solids = [], deco = [], ladders = [], flags = [];
+  const tops = [];   // wall and tower tops, which get battlements: { r, color }
+  const spans = [];  // bridges (battlements stop where they meet one)
+  const clear = [];  // no battlements here (where stairs and ladders come out on top)
+  const gates = [];  // the middles of gates and doors (crates keep away)
+  const box = (x0, y0, z0, x1, y1, z1, color, kind, extra) => { const b = { x0, y0, z0, x1, y1, z1, color, kind, ...extra }; solids.push(b); return b; };
+  const flip = ([x0, z0, x1, z1]) => [-x1, -z1, -x0, -z0]; // the other side's copy (turned half way round)
+  const swap = ([x0, z0, x1, z1]) => [z0, x0, z1, x1];     // mirrored across the x = z line
+  const mixc = (a, b, k) => a.map((v, i) => v * (1 - k) + b[i] * k);
+  const stone = [0.6, 0.58, 0.54], towerC = [0.54, 0.52, 0.49], grass = [0.42, 0.55, 0.32], wood = [0.52, 0.37, 0.22];
+  const side = [mixc(stone, accent, 0.2), mixc(stone, csEnemyColor(accent), 0.2)]; // the bases' stone
+
+  // The earth, on a 1 m grid: 0 earth (solid from 0 up to the ground), 1 tunnel (only a roof
+  // under the ground), 2 open (stairwells and holes). Merged into as few boxes as it takes.
+  const N = 2 * A, cell = new Uint8Array(N * N);
+  const mark = ([x0, z0, x1, z1], v) => {
+    for (let i = x0 + A; i < x1 + A; i++) for (let j = z0 + A; j < z1 + A; j++) cell[i * N + j] = v;
+  };
+  const tunnels = [[-18, -18, -6, -6], [-40, -14, -18, -10], [-40, -14, -36, 30]]; // the chamber, then your way to it
+  tunnels.forEach(r => { mark(r, 1); mark(swap(r), 1); });
+  const baseStairs = [-40, 30, -36, 37], yardStairs = [-6, -10, 1, -7];
+  const holes = [[-40, 10, -38, 12], [-18, -10, -16, -8]];
+  [baseStairs, swap(baseStairs), yardStairs, ...holes, ...holes.map(swap)].forEach(r => mark(r, 2));
+  const used = new Uint8Array(N * N);
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < N; j++) {
+      const v = cell[i * N + j];
+      if (used[i * N + j] || v === 2) continue;
+      let j1 = j;
+      while (j1 + 1 < N && cell[i * N + j1 + 1] === v && !used[i * N + j1 + 1]) j1++;
+      let i1 = i;
+      const rowFits = r => { for (let jj = j; jj <= j1; jj++) if (cell[r * N + jj] !== v || used[r * N + jj]) return false; return true; };
+      while (i1 + 1 < N && rowFits(i1 + 1)) i1++;
+      for (let ii = i; ii <= i1; ii++) for (let jj = j; jj <= j1; jj++) used[ii * N + jj] = 1;
+      box(i - A, v ? T : 0, j - A, i1 + 1 - A, G, j1 + 1 - A, grass, 7, v ? { under: true } : null);
+    }
+  }
+  const isOpen = (x, z) => {
+    const i = Math.floor(x) + A, j = Math.floor(z) + A;
+    return i >= 0 && j >= 0 && i < N && j < N && cell[i * N + j] === 2;
+  };
+
+  // Stairs over r from height y0 to y1, rising toward `dir` ('x+', 'x-', 'z+' or 'z-'): steps a
+  // little under CS_STEP high, the last one up onto whatever is at the top end.
+  const stairs = (r, y0, y1, dir) => {
+    const [x0, z0, x1, z1] = r, n = Math.round((y1 - y0) / 0.36), alongX = dir[0] === 'x', up = dir[1] === '+';
+    const lo = alongX ? x0 : z0, hi = alongX ? x1 : z1, d = (hi - lo) / (n - 1);
+    for (let t = 1; t < n; t++) {
+      const s0 = up ? lo + (t - 1) * d : hi - t * d, y = y0 + t * (y1 - y0) / n;
+      if (alongX) box(s0, y0, z0, s0 + d, y, z1, towerC, 6);
+      else box(x0, y0, s0, x1, y, s0 + d, towerC, 6);
+    }
+  };
+  // Railings on the ground around a stairwell, on the sides named ('x0', 'x1', 'z0', 'z1').
+  const rails = ([x0, z0, x1, z1], sides) => {
+    const t = 0.25, hgt = G + 0.9;
+    if (sides.includes('x0')) box(x0 - t, G, z0 - t, x0, hgt, z1 + t, towerC, 6);
+    if (sides.includes('x1')) box(x1, G, z0 - t, x1 + t, hgt, z1 + t, towerC, 6);
+    if (sides.includes('z0')) box(x0, G, z0 - t, x1, hgt, z0, towerC, 6);
+    if (sides.includes('z1')) box(x0, G, z1, x1, hgt, z1 + t, towerC, 6);
+  };
+  // Down into the tunnels: from each base's yard, and from the big fort's yard to the chamber.
+  stairs(baseStairs, 0, G, 'z+'); rails(baseStairs, ['x0', 'x1', 'z0']);
+  stairs(swap(baseStairs), 0, G, 'x+'); rails(swap(baseStairs), ['z0', 'z1', 'x0']);
+  stairs(yardStairs, 0, G, 'x+'); rails(yardStairs, ['z0', 'z1', 'x0']);
+
+  // A ladder on a face: (fx, fz) is the middle of its foot, on the face; (nx, nz) the way the face
+  // looks; it goes from y0 up to y1 (where you step off onto the top).
+  const ladder = (fx, fz, nx, nz, y0, y1) => {
+    const ax = nz ? 1 : 0, az = nx ? 1 : 0; // along the face
+    const part = (a0, a1, d0, d1, h0, h1) => {
+      const xs = [fx + ax * a0 + nx * d0, fx + ax * a1 + nx * d1], zs = [fz + az * a0 + nz * d0, fz + az * a1 + nz * d1];
+      deco.push({ x0: Math.min(...xs), x1: Math.max(...xs), y0: h0, y1: h1, z0: Math.min(...zs), z1: Math.max(...zs), color: wood, kind: 5 });
+    };
+    part(-0.55, -0.45, 0, 0.14, y0, y1 + 0.6);
+    part(0.45, 0.55, 0, 0.14, y0, y1 + 0.6);
+    for (let y = y0 + 0.35; y < y1; y += 0.4) part(-0.45, 0.45, 0.04, 0.1, y, y + 0.06);
+    const xs = [fx - ax * 0.6, fx + ax * 0.6 + nx * 0.3], zs = [fz - az * 0.6, fz + az * 0.6 + nz * 0.3];
+    ladders.push({ x0: Math.min(...xs, fx + nx * 0.3), x1: Math.max(...xs, fx), z0: Math.min(...zs, fz + nz * 0.3), z1: Math.max(...zs, fz), y0, y1: y1 - 0.2, top: y1, fx, fz, nx, nz });
+    clear.push([fx - 1.3, fz - 1.3, fx + 1.3, fz + 1.3]);
+  };
+  // Up out of the holes.
+  ladder(-40, 11, 1, 0, 0, G); ladder(-18, -9, 1, 0, 0, G);   // (your side)
+  ladder(11, -40, 0, 1, 0, G); ladder(-9, -18, 0, 1, 0, G);   // (theirs: mirrored)
+
+  // A wall up to W, with a gate through it (a range along its length) if asked.
+  const wall = (r, color, gate) => {
+    const [x0, z0, x1, z1] = r, alongX = x1 - x0 > z1 - z0;
+    tops.push({ r, color });
+    if (!gate) { box(x0, G, z0, x1, W, z1, color, 6); return; }
+    const [g0, g1] = gate;
+    gates.push(alongX ? [(g0 + g1) / 2, (z0 + z1) / 2] : [(x0 + x1) / 2, (g0 + g1) / 2]);
+    if (alongX) {
+      box(x0, G, z0, g0, W, z1, color, 6); box(g1, G, z0, x1, W, z1, color, 6);
+      box(g0, G + GATE, z0, g1, W, z1, color, 6, { under: true });
+    } else {
+      box(x0, G, z0, x1, W, g0, color, 6); box(x0, G, g1, x1, W, z1, color, 6);
+      box(x0, G + GATE, g0, x1, W, g1, color, 6, { under: true });
+    }
+  };
+  const tower = (r, color = towerC) => { box(r[0], G, r[1], r[2], W, r[3], color, 6); tops.push({ r, color }); };
+  // A sky bridge at W, with railings, held up by stone pillars when it's long.
+  const bridge = r => {
+    const [x0, z0, x1, z1] = r, alongX = x1 - x0 > z1 - z0;
+    box(x0, W - 0.4, z0, x1, W, z1, wood, 8, { under: true });
+    spans.push(r);
+    if (alongX) { box(x0, W, z0 - 0.2, x1, W + 0.7, z0, wood, 8); box(x0, W, z1, x1, W + 0.7, z1 + 0.2, wood, 8); }
+    else { box(x0 - 0.2, W, z0, x0, W + 0.7, z1, wood, 8); box(x1, W, z0, x1 + 0.2, W + 0.7, z1, wood, 8); }
+    const len = alongX ? x1 - x0 : z1 - z0, k = Math.floor(len / 9);
+    for (let i = 1; i <= k; i++) {
+      const t = i / (k + 1), cx = alongX ? x0 + len * t : (x0 + x1) / 2, cz = alongX ? (z0 + z1) / 2 : z0 + len * t;
+      box(cx - 0.5, G, cz - 0.5, cx + 0.5, W - 0.4, cz + 0.5, towerC, 6);
+    }
+  };
+  const flipGate = g => g && [-g[1], -g[0]];
+
+  // The big fort in the middle: four walls with a gate in each, a tower at each corner, stairs
+  // up inside, a ladder up the outside of each wall, and the ground stack in its yard.
+  wall([-10, -14, 10, -11], stone, [-2, 2]); wall([-10, 11, 10, 14], stone, [-2, 2]);
+  wall([-14, -10, -11, 10], stone, [-2, 2]); wall([11, -10, 14, 10], stone, [-2, 2]);
+  [[-16, -16, -10, -10], [10, -16, 16, -10], [-16, 10, -10, 16], [10, 10, 16, 16]].forEach(r => tower(r));
+  stairs([3.5, -11, 10, -9], G, W, 'x+'); clear.push([7, -12, 10.5, -8.5]);
+  stairs([-10, 9, -3.5, 11], G, W, 'x-'); clear.push([-10.5, 8.5, -7, 12]);
+  ladder(-6, -14, 0, -1, G, W); ladder(6, 14, 0, 1, G, W); ladder(-14, -6, -1, 0, G, W); ladder(14, 6, 1, 0, G, W);
+
+  // Each side's half: the wall from the big fort to a corner (with a gate), its towers, the
+  // base, the field towers, and the bridges joining them all. Side 0 is yours, 1 theirs.
+  const half = (s, f) => {
+    const R = s ? flip : r => r;
+    const lad = (fx, fz, nx, nz) => s ? ladder(-fx, -fz, -nx, -nz, G, W) : ladder(fx, fz, nx, nz, G, W);
+    // The dividing wall, zigzagging out to a corner.
+    wall(R([-27, -15, -16, -12]), stone, s ? flipGate([-23, -20]) : [-23, -20]);
+    tower(R([-33, -18, -27, -12])); lad(-30, -12, 0, 1);
+    wall(R([-31.5, -30, -28.5, -18]), stone);
+    tower(R([-33, -36, -27, -30])); lad(-27, -33, 1, 0);
+    wall(R([-48, -34.5, -33, -31.5]), stone);
+    // The base: two walls (the map's edge makes the other two), a gate in each, a corner tower
+    // with this side's flag, stairs up inside, and the spawn room.
+    const c = side[s];
+    wall(R([-29, 30, -26, 48]), c, s ? flipGate([35, 39]) : [35, 39]);
+    wall(R([-48, 26, -30, 29]), c, s ? flipGate([-46, -42]) : [-46, -42]);
+    tower(R([-30, 24, -24, 30]), c);
+    const fl = s ? 27 : -27;
+    deco.push({ x0: fl - 0.07, y0: W, z0: -fl - 0.07, x1: fl + 0.07, y1: W + 3.4, z1: -fl + 0.07, color: [0.3, 0.25, 0.2], kind: 5 });
+    flags.push({ x: fl, y: W + 2.3, z: -fl, side: s });
+    const st = R([-31, 41, -29, 47.5]);
+    stairs(st, G, W, s ? 'z+' : 'z-');
+    clear.push(R([-29.6, 39.6, -28, 42.6]));
+    // The spawn room: walls and a roof, two doors with the barrier in them.
+    const room = (r, color, extra) => { const q = R(r); box(q[0], G, q[1], q[2], G + 3.6, q[3], color, 6, extra); };
+    room([-48, 39.4, -46, 40], c); room([-43, 39.4, -40, 40], c);   // the north wall, door at x -46..-43
+    room([-40.6, 40, -40, 43], c); room([-40.6, 46, -40, 48], c);   // the east wall, door at z 43..46
+    [[-46, 39.4, -43, 40], [-40.6, 43, -40, 46]].forEach(r => {
+      const q = R(r);
+      box(q[0], G + 2.8, q[1], q[2], G + 3.6, q[3], c, 6, { under: true });                          // over the door
+      box(q[0], G, q[1], q[2], G + 2.8, q[3], c, 6, { hidden: true, pass: s ? 'enemy' : 'player' }); // the barrier
+      gates.push([(q[0] + q[2]) / 2, (q[1] + q[3]) / 2]);
+    });
+    { const q = R([-48, 39.4, -40, 48]); box(q[0], G + 3.6, q[1], q[2], G + 4.2, q[3], c, 6, { under: true }); }
+    // Field towers with ladders, and the bridges.
+    tower(R([-17, 27, -11, 33])); lad(-14, 33, 0, 1);
+    tower(R([-41, 1, -35, 7])); lad(-41, 3, -1, 0);
+    tower(R([-44, -24, -38, -18])); lad(-44, -21, -1, 0);
+    bridge(R([-24, 27, -17, 29]));     // base tower to the south field tower
+    bridge(R([-15, 16, -13, 27]));     // on to the big fort's corner tower
+    bridge(R([-39, 7, -37, 26]));      // base wall to the west field tower
+    bridge(R([-35, 4, -14, 6]));       // on to the big fort's wall
+    bridge(R([-40, -18, -38, 1]));     // the west field tower to the north one
+    bridge(R([-38, -22, -31.5, -20])); // and on to the dividing wall
+  };
+  half(0); half(1);
+
+  // The map's edge: a high outer wall.
+  const E = A + 1, edgeH = G + 8;
+  box(-E, G, -E, E, edgeH, -A, towerC, 6); box(-E, G, A, E, edgeH, E, towerC, 6);
+  box(-E, G, -A, -A, edgeH, A, towerC, 6); box(A, G, -A, E, edgeH, A, towerC, 6);
+
+  // Battlements: merlons along the edges of the wall and tower tops, except where a top meets
+  // another top or a bridge, and where stairs or a ladder come out.
+  const inside = ([x0, z0, x1, z1], x, z) => x > x0 && x < x1 && z > z0 && z < z1;
+  for (const { r, color } of tops) {
+    const [x0, z0, x1, z1] = r;
+    for (const [ax, az, bx, bz, nx, nz] of [[x0, z0, x1, z0, 0, -1], [x0, z1, x1, z1, 0, 1], [x0, z0, x0, z1, -1, 0], [x1, z0, x1, z1, 1, 0]]) {
+      const n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 1.6));
+      for (let i = 0; i < n; i++) {
+        const t = (i + 0.5) / n, cx = ax + (bx - ax) * t, cz = az + (bz - az) * t;
+        const ox = cx + nx * 0.4, oz = cz + nz * 0.4, mx = cx - nx * 0.25, mz = cz - nz * 0.25;
+        if (Math.abs(ox) > A || Math.abs(oz) > A) continue; // against the outer wall
+        if (tops.some(o => o.r !== r && inside(o.r, ox, oz)) || spans.some(o => inside(o, ox, oz)) || clear.some(o => inside(o, mx, mz))) continue;
+        const hx = nx ? 0.25 : 0.4, hz = nz ? 0.25 : 0.4;
+        box(mx - hx, W, mz - hz, mx + hx, W + 0.8, mz + hz, color, 6);
+      }
+    }
+  }
+
+  // The stacks, each on a low platform.
+  S.stacks.forEach(({ x, y, z }, i) => {
+    const big = y === G ? 3.5 : 2.5;
+    box(x - big, y, z - big, x + big, y + S.dais, z + big, towerC, 6);
+    box(x - 1.3, y + S.dais, z - 1.7, x + 1.3, y + S.dais + CS_STACK_H, z + 1.7, towerC, 6, { hidden: true, stack: i }); // (taken out once stolen)
+  });
+
+  // Crates for cover: a few in the chamber, more on the ground, kept off stairwells, holes,
+  // gates and ladders.
   let seed = 11;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-  const solids = [];
-  const box = (x0, y0, z0, x1, y1, z1, color, kind, extra) => solids.push({ x0, y0, z0, x1, y1, z1, color, kind, ...extra });
-  const A = CS_STEALER.size, wall = [0.30, 0.275, 0.29], low = [0.42, 0.39, 0.41], cover = [0.36, 0.33, 0.35];
-  box(-A - 1, 0, -A - 1, A + 1, 5, -A, wall, 2);
-  box(-A - 1, 0, A, A + 1, 5, A + 1, wall, 2);
-  box(-A - 1, 0, -A, -A, 5, A, wall, 2);
-  box(A, 0, -A, A + 1, 5, A, wall, 2);
-
-  // The stacks: a platform, the stack itself, and two walls on its inner sides with a gap at the corner.
-  for (const { x, z } of CS_STEALER.stacks) {
-    const gx = Math.sign(x), gz = Math.sign(z);
-    box(x - 3.5, 0, z - 4, x + 3.5, CS_STEALER.dais, z + 4, low, 2);
-    box(x - 1.3, CS_STEALER.dais, z - 1.7, x + 1.3, CS_STEALER.dais + CS_STACK_H, z + 1.7, low, 2, { hidden: true });
-    const wz = z - gz * 8, wx = x - gx * 8;
-    box(x - 5, 0, wz - 0.35, x + 5, 2.2, wz + 0.35, cover, 2);
-    box(wx - 0.35, 0, z - 5, wx + 0.35, 2.2, z + 5, cover, 2);
-  }
-  // Lane walls between the corners (tall: they block sight).
-  for (const [x, z, alongZ] of [[0, 20, true], [0, -20, true], [20, 0, false], [-20, 0, false]]) {
-    if (alongZ) box(x - 0.4, 0, z - 6, x + 0.4, 3, z + 6, wall, 2);
-    else box(x - 6, 0, z - 0.4, x + 6, 3, z + 0.4, wall, 2);
-  }
-  // A raised middle with steps up.
-  box(-6, 0, -6, 6, 0.35, 6, low, 2);
-  box(-3.5, 0.35, -3.5, 3.5, 0.7, 3.5, [0.48, 0.45, 0.47], 2);
-  // Pillars in the class color: a ring around the middle and one farther out.
-  const pillar = accent.map(v => v * 0.85);
-  for (let i = 0; i < 8; i++) {
-    const a = i / 8 * Math.PI * 2 + Math.PI / 8, r = 11;
-    box(Math.cos(a) * r - 0.5, 0, Math.sin(a) * r - 0.5, Math.cos(a) * r + 0.5, 5, Math.sin(a) * r + 0.5, pillar, 2);
-  }
-  for (let i = 0; i < 12; i++) {
-    const a = i / 12 * Math.PI * 2, r = 37;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (CS_STEALER.stacks.some(s => Math.hypot(s.x - x, s.z - z) < 9)) continue;
-    box(x - 0.6, 0, z - 0.6, x + 0.6, 5, z + 0.6, pillar, 2);
-  }
-  // Crates, kept off the platforms, the spawn points and the middle.
-  const crate = () => { const t = 0.85 + rnd() * 0.2; return [0.66 * t, 0.50 * t, 0.32 * t]; };
-  const clear = (x, z, s) => solids.every(b => x + s < b.x0 - 1 || x - s > b.x1 + 1 || z + s < b.z0 - 1 || z - s > b.z1 + 1);
-  const spawns = CS_STEALER.player.concat(CS_STEALER.enemies);
-  let placed = 0;
-  for (let tries = 0; placed < 70 && tries < 2000; tries++) {
+  const crateC = () => { const t = 0.85 + rnd() * 0.2; return [0.66 * t, 0.50 * t, 0.32 * t]; };
+  const crate = (x, y, z, s) => box(x - s, y, z - s, x + s, y + s * 2, z + s, crateC(), 1);
+  [[-16.5, -16.5], [-7.5, -13.5], [-13.5, -7.5]].forEach(([x, z]) => crate(x, 0, z, 0.5));
+  const free = (x, z, s) => {
+    if (gates.some(([gx, gz]) => Math.hypot(gx - x, gz - z) < 5.5) || ladders.some(l => Math.hypot(l.fx - x, l.fz - z) < 2.5)) return false;
+    if (S.player.concat(S.enemies).some(p => Math.hypot(p.x - x, p.z - z) < 6)) return false;
+    for (let gx = x - s - 1.5; gx <= x + s + 1.5; gx += 0.5) for (let gz = z - s - 1.5; gz <= z + s + 1.5; gz += 0.5) if (isOpen(gx, gz)) return false;
+    return solids.every(b => b.y1 <= G + 0.01 || b.y0 >= G + 3 || x + s < b.x0 - 1.2 || x - s > b.x1 + 1.2 || z + s < b.z0 - 1.2 || z - s > b.z1 + 1.2);
+  };
+  for (let placed = 0, tries = 0; placed < 48 && tries < 3000; tries++) {
     const x = (rnd() * 2 - 1) * (A - 3), z = (rnd() * 2 - 1) * (A - 3);
     const s = 0.5 + Math.floor(rnd() * 3) * 0.25;
-    if (Math.hypot(x, z) < 8 || spawns.some(p => Math.hypot(p.x - x, p.z - z) < 4.5) || !clear(x, z, s)) continue;
-    box(x - s, 0, z - s, x + s, s * 2, z + s, crate(), 1);
-    if (rnd() < 0.35) {
-      const t = s * 0.6, ox = (rnd() - 0.5) * (s - t), oz = (rnd() - 0.5) * (s - t);
-      box(x + ox - t, s * 2, z + oz - t, x + ox + t, s * 2 + t * 2, z + oz + t, crate(), 1);
-    }
+    if (!free(x, z, s)) continue;
+    crate(x, G, z, s);
+    if (rnd() < 0.3) { const t = s * 0.6; box(x - t, G + s * 2, z - t, x + t, G + s * 2 + t * 2, z + t, crateC(), 1); }
     placed++;
   }
-  solids.size = A;
-  return solids;
+
+  return Object.assign(solids, { size: A, ladders, deco, flags, floor: { color: [0.34, 0.31, 0.29], kind: 6 } });
 }
 
-// Is (x, z) clear of everything taller than a step (with `margin` to spare)? For picking where
-// enemies walk to and appear.
-function csFreeSpot(solids, x, z, margin = 0.8) {
-  const A = solids.size || CS_ARENA;
-  if (Math.abs(x) > A - margin || Math.abs(z) > A - margin) return false;
-  return solids.every(b => b.y1 <= CS_STEP || x < b.x0 - margin || x > b.x1 + margin || z < b.z0 - margin || z > b.z1 + margin);
+// =====================================================================
+// Finding the way (Card Stealer's enemies)
+// =====================================================================
+
+// A grid of spots a body can stand on, 1 m apart on every level, each joined to the spots next to
+// it that it can walk (or drop) to, and ladder feet joined to their tops. `team` says which spawn
+// room barriers let it through. Built once per round.
+const CS_NAV_R = 0.45; // a little wider than a body, so routes keep off walls
+function csNavBuild(solids, team) {
+  const A = solids.size, N = 2 * A - 1, R = CS_NAV_R, H = CS_EYE + 0.1;
+  const boxes = solids.filter(b => b.pass !== team);
+  const C = 2, M = Math.ceil(2 * A / C), cells = Array.from({ length: M * M }, () => []);
+  const ci = v => { const i = Math.floor((v + A) / C); return i < 0 ? 0 : i >= M ? M - 1 : i; };
+  for (const b of boxes) {
+    const i1 = ci(b.x1 + R), j0 = ci(b.z0 - R), j1 = ci(b.z1 + R);
+    for (let i = ci(b.x0 - R); i <= i1; i++) for (let j = j0; j <= j1; j++) cells[i * M + j].push(b);
+  }
+  const near = (x, z) => cells[ci(x) * M + ci(z)];
+  const hits = (b, x, z) => x + R > b.x0 && x - R < b.x1 && z + R > b.z0 && z - R < b.z1;
+  // The floor under a body at (x, z) with its feet at (or falling from) y; whether it's blocked
+  // there. (`list` is near(x, z).)
+  const floorAt = (x, z, y, list = near(x, z)) => { let f = 0; for (const b of list) if (b.y1 <= y + CS_STEP && b.y1 > f && hits(b, x, z)) f = b.y1; return f; };
+  const blocked = (x, z, y, list = near(x, z)) => { for (const b of list) if (b.y1 > y + CS_STEP && b.y0 < y + H && hits(b, x, z)) return true; return false; };
+  // Walk straight from (x0, y0, z0) to (x1, z1), stepping up and dropping down as csMove does:
+  // the height it ends at, or null if something is in the way.
+  const march = (x0, y0, z0, x1, z1) => {
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 0.25));
+    let y = y0;
+    for (let i = 1; i <= n; i++) {
+      const x = x0 + (x1 - x0) * i / n, z = z0 + (z1 - z0) * i / n, list = near(x, z);
+      if (blocked(x, z, y, list)) return null;
+      y = floorAt(x, z, y, list);
+    }
+    return y;
+  };
+  const nodes = [], cols = [];
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < N; j++) {
+      const x = i + 1 - A, z = j + 1 - A, here = [];
+      const ys = new Set([0]);
+      for (const b of near(x, z)) if (hits(b, x, z)) ys.add(b.y1);
+      for (const y of ys) {
+        if (Math.abs(floorAt(x, z, y) - y) > 1e-6 || blocked(x, z, y) || here.some(k => nodes[k].y === y)) continue;
+        here.push(nodes.length);
+        nodes.push({ x, y, z, edges: [] }); // edges: [to, cost, climb]
+      }
+      cols.push(here);
+    }
+  }
+  const col = (x, z) => {
+    const i = Math.round(x) - 1 + A, j = Math.round(z) - 1 + A;
+    return i < 0 || j < 0 || i >= N || j >= N ? [] : cols[i * N + j];
+  };
+  for (const n of nodes) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const there = col(n.x + dx, n.z + dz);
+      if (!there.length) continue;
+      const y = march(n.x, n.y, n.z, n.x + dx, n.z + dz);
+      if (y === null) continue;
+      const k = there.find(k => Math.abs(nodes[k].y - y) < 0.05);
+      if (k !== undefined) n.edges.push([k, Math.hypot(dx, dz), false]);
+    }
+  }
+  // Ladders: from the spot in front of the foot to the spot past the top.
+  for (const L of solids.ladders || []) {
+    const pick = (x, z, y) => col(x, z).reduce((best, k) => best < 0 || Math.abs(nodes[k].y - y) < Math.abs(nodes[best].y - y) ? k : best, -1);
+    const foot = pick(L.fx + L.nx, L.fz + L.nz, L.y0), top = pick(L.fx - L.nx, L.fz - L.nz, L.top);
+    if (foot >= 0 && top >= 0 && Math.abs(nodes[top].y - L.top) < 0.5) nodes[foot].edges.push([top, (L.top - L.y0) * 1.3 + 1, true]);
+  }
+  return { nodes, col, march, size: A };
+}
+
+// The spot nearest (x, y, z) that a body there could walk to (or else just the nearest), or -1.
+function csNavNearest(nav, { x, y, z }) {
+  let best = -1, bestScore = Infinity, fallback = -1, fallScore = Infinity;
+  for (let r = 1; r <= 3 && best < 0; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r && r > 1) continue; // (only the new ring)
+        for (const k of nav.col(x + dx, z + dz)) {
+          const n = nav.nodes[k];
+          const score = Math.hypot(n.x - x, n.z - z) + 2 * Math.max(0, n.y - y - 0.5) + Math.max(0, y - n.y);
+          if (score < fallScore) { fallScore = score; fallback = k; }
+          if (score < bestScore) {
+            const end = nav.march(x, y, z, n.x, n.z);
+            if (end !== null && Math.abs(end - n.y) < 0.05) { bestScore = score; best = k; }
+          }
+        }
+      }
+    }
+  }
+  return best >= 0 ? best : fallback;
+}
+
+// The cheapest way from spot a to spot b (A*): { path: [spots], climb: [whether each is reached
+// by a ladder] }, or null.
+function csNavPath(nav, a, b) {
+  const { nodes } = nav, n = nodes.length, goal = nodes[b];
+  const g = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), up = new Uint8Array(n), done = new Uint8Array(n);
+  const heap = []; // [f, k], smallest f first
+  const push = item => {
+    heap.push(item);
+    for (let i = heap.length - 1; i > 0;) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; }
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      for (let i = 0; ;) {
+        const l = i * 2 + 1, r = l + 1;
+        let m = i;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === i) break;
+        [heap[m], heap[i]] = [heap[i], heap[m]]; i = m;
+      }
+    }
+    return top;
+  };
+  const guess = k => Math.hypot(nodes[k].x - goal.x, nodes[k].z - goal.z);
+  g[a] = 0; push([guess(a), a]);
+  while (heap.length) {
+    const [, k] = pop();
+    if (done[k]) continue;
+    done[k] = 1;
+    if (k === b) break;
+    for (const [to, cost, climb] of nodes[k].edges) {
+      const c = g[k] + cost;
+      if (c < g[to]) { g[to] = c; prev[to] = k; up[to] = climb ? 1 : 0; push([c + guess(to), to]); }
+    }
+  }
+  if (!done[b]) return null;
+  const path = [], climb = [];
+  for (let k = b; k >= 0; k = prev[k]) { path.push(k); climb.push(!!up[k]); if (k === a) break; }
+  return { path: path.reverse(), climb: climb.reverse() };
+}
+
+// Every spot reachable from `from`, but for those `skip(spot)` leaves out.
+function csNavReach(nav, from, skip = () => false) {
+  const start = csNavNearest(nav, from), seen = new Uint8Array(nav.nodes.length), out = [];
+  if (start < 0) return out;
+  const queue = [start];
+  seen[start] = 1;
+  while (queue.length) {
+    const k = queue.pop();
+    if (!skip(nav.nodes[k])) out.push(nav.nodes[k]);
+    for (const [to] of nav.nodes[k].edges) if (!seen[to]) { seen[to] = 1; queue.push(to); }
+  }
+  return out;
+}
+
+// Where body e should head next to get to `target` ({x, y, z}): the next spot on its route,
+// worked out again when the target moves, every few seconds, or when it gets knocked off it.
+// Kept on e.route. Straight at the target when there is no route.
+function csNavSteer(nav, e, target) {
+  let r = e.route;
+  if (!r || r.again || e.clock - r.at > 3 || Math.hypot(r.tx - target.x, r.tz - target.z) > 2.5 || Math.abs(r.ty - target.y) > 1.5) {
+    const a = csNavNearest(nav, e), b = csNavNearest(nav, target);
+    r = e.route = { found: a >= 0 && b >= 0 ? csNavPath(nav, a, b) : null, i: 0, at: e.clock, tx: target.x, ty: target.y, tz: target.z, cut: true };
+  }
+  const f = r.found;
+  if (!f) return target;
+  const spot = i => nav.nodes[f.path[i]];
+  // Past each spot it has reached; then (now and then) straight on to a later one it can walk
+  // to on the same level, so it doesn't zigzag along the grid.
+  while (r.i < f.path.length && Math.hypot(spot(r.i).x - e.x, spot(r.i).z - e.z) < 0.7 && Math.abs(spot(r.i).y - e.y) < 1.2) { r.i++; r.cut = true; }
+  if (r.cut && e.ground) {
+    r.cut = false;
+    for (let k = 0; k < 8 && r.i + 1 < f.path.length && !f.climb[r.i + 1]; k++) {
+      const next = spot(r.i + 1);
+      if (Math.abs(next.y - e.y) > 0.3) break;
+      const y = nav.march(e.x, e.y, e.z, next.x, next.z);
+      if (y === null || Math.abs(y - next.y) > 0.05) break;
+      r.i++;
+    }
+  }
+  if (r.i >= f.path.length) return target;
+  const w = spot(r.i);
+  if (e.ground && w.y > e.y + 1.2 && !f.climb[r.i]) r.again = true; // fell off its route: find a new one
+  return w;
 }
 
 // The dummy, standing at the origin and facing +z: a post on a base, a burlap body and head,
@@ -324,6 +690,23 @@ const CS_DUMMY_HITBOXES = [
 // A playing card, lying flat and centered on the origin (long side along z). Big enough to see
 // in flight; its face is drawn as pixel art in the shader.
 const CS_CARD_PARTS = [{ x0: -0.11, y0: -0.004, z0: -0.15, x1: 0.11, y1: 0.004, z1: 0.15, color: [1, 1, 1], kind: 4 }];
+// A flag (Card Stealer's bases): a card, flying from a pole at the origin, in the side's color.
+const CS_FLAG_PARTS = [{ x0: 0.07, y0: -0.5, z0: -0.025, x1: 1.47, y1: 0.5, z1: 0.025, color: [1, 1, 1], kind: 4 }];
+// A health pack, standing on the origin: a white box with red crosses on the top and sides.
+const CS_PACK_PARTS = (() => {
+  const white = [0.96, 0.95, 0.95], red = [0.86, 0.16, 0.16], k = 5;
+  const parts = [{ x0: -0.25, y0: 0, z0: -0.25, x1: 0.25, y1: 0.3, z1: 0.25, color: white, kind: k }];
+  parts.push({ x0: -0.17, y0: 0.3, z0: -0.05, x1: 0.17, y1: 0.312, z1: 0.05, color: red, kind: k });
+  parts.push({ x0: -0.05, y0: 0.3, z0: -0.17, x1: 0.05, y1: 0.312, z1: 0.17, color: red, kind: k });
+  for (const sgn of [1, -1]) {
+    const z0 = sgn > 0 ? 0.25 : -0.262, z1 = sgn > 0 ? 0.262 : -0.25;
+    parts.push({ x0: -0.12, y0: 0.11, z0, x1: 0.12, y1: 0.19, z1, color: red, kind: k });
+    parts.push({ x0: -0.04, y0: 0.03, z0, x1: 0.04, y1: 0.27, z1, color: red, kind: k });
+    parts.push({ x0: z0, y0: 0.11, z0: -0.12, x1: z1, y1: 0.19, z1: 0.12, color: red, kind: k });
+    parts.push({ x0: z0, y0: 0.03, z0: -0.04, x1: z1, y1: 0.27, z1: 0.04, color: red, kind: k });
+  }
+  return parts;
+})();
 // Card Stealer's big card stack, standing on the origin: a messy pile of giant cards (their white
 // edges show) with a card back on top in the color of whoever holds it.
 const CS_STACK_H = 1.34;
@@ -339,9 +722,10 @@ const CS_STACK_PARTS = (() => {
   return parts;
 })();
 
-// The triangles for a list of boxes (plus the floor if asked). `bottoms` adds the underside,
-// which the world never shows but a falling dummy or a flying card does.
-function csMesh(solids, { floor = false, bottoms = false } = {}) {
+// The triangles for a list of boxes (plus the floor if asked: `floor` is its half width, with an
+// optional color and kind). `bottoms` adds the underside, which the world mostly doesn't show but
+// a falling dummy or a flying card does; a box with `under` gets one anyway (a tunnel's roof).
+function csMesh(solids, { floor = false, bottoms = false, floorColor = [0.44, 0.41, 0.43], floorKind = 0 } = {}) {
   const pos = [], nrm = [], col = [], uv = [], kind = [];
   const quad = (a, b, c, d, n, color, k, w, hgt) => {
     const corners = [[a, 0, 0], [b, w, 0], [c, w, hgt], [a, 0, 0], [c, w, hgt], [d, 0, hgt]];
@@ -351,9 +735,9 @@ function csMesh(solids, { floor = false, bottoms = false } = {}) {
   };
   if (floor) {
     const F = typeof floor === 'number' ? floor : CS_ARENA;
-    quad([-F, 0, F], [F, 0, F], [F, 0, -F], [-F, 0, -F], [0, 1, 0], [0.44, 0.41, 0.43], 0, F * 2, F * 2);
+    quad([-F, 0, F], [F, 0, F], [F, 0, -F], [-F, 0, -F], [0, 1, 0], floorColor, floorKind, F * 2, F * 2);
   }
-  for (const { x0, y0, z0, x1, y1, z1, color, kind: k, ghost, hidden } of solids) {
+  for (const { x0, y0, z0, x1, y1, z1, color, kind: k, ghost, hidden, under } of solids) {
     if (ghost || hidden) continue;
     // Crates, targets and cards decorate each face, so their faces run 0..1; the rest measure in meters.
     const unit = k === 1 || k === 3 || k === 4;
@@ -363,14 +747,15 @@ function csMesh(solids, { floor = false, bottoms = false } = {}) {
     quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], color, k, d, hgt);  // left
     quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], color, k, d, hgt);   // right
     quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], color, k, w, d);     // top
-    if (bottoms) quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], color, k, w, d);
+    if (bottoms || under) quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], color, k, w, d);
   }
   return { pos, nrm, col, uv, kind, count: pos.length / 3 };
 }
 
 // Move the player by (dx, dz) and let gravity act for `dt`. Changes p = {x, y, z, vy, ground}.
+// A box with `pass` (a spawn room's barrier) doesn't stop a body of that team (p.team).
 function csMove(p, solids, dx, dz, dt) {
-  const overlaps = (b, x, z) => x + CS_RADIUS > b.x0 && x - CS_RADIUS < b.x1 && z + CS_RADIUS > b.z0 && z - CS_RADIUS < b.z1;
+  const overlaps = (b, x, z) => x + CS_RADIUS > b.x0 && x - CS_RADIUS < b.x1 && z + CS_RADIUS > b.z0 && z - CS_RADIUS < b.z1 && !(b.pass && b.pass === p.team);
   const blocks = b => b.y1 > p.y + CS_STEP && b.y0 < p.y + CS_EYE + 0.1;
   // One axis at a time, so the player slides along walls instead of sticking.
   p.x += dx;
@@ -412,9 +797,29 @@ function csJump(b) {
   return true;
 }
 
-// Move a body for dt at velocity (wantX, wantZ) in m/s. Returns how far it moved.
-function csStep(b, solids, wantX, wantZ, dt) {
+// Ladders (Card Stealer): a body against one and moving toward it climbs it at CS_CLIMB, up to
+// its top, where it steps off onto what's there. Moving any other way lets go.
+const CS_CLIMB = 5; // m/s
+// The ladder body b climbs when it moves at (wantX, wantZ), or null. A ladder is { x0, z0, x1, z1:
+// the strip in front of its face, y0, y1: the heights it's climbable between, nx, nz: the way its
+// face looks }.
+function csLadderAt(b, ladders, wantX, wantZ) {
+  const sp = Math.hypot(wantX, wantZ), reach = CS_RADIUS + 0.15;
+  if (!ladders || sp < 0.5) return null;
+  for (const L of ladders) {
+    if (b.y < L.y0 - 0.5 || b.y >= L.y1) continue;
+    if (b.x + reach < L.x0 || b.x - reach > L.x1 || b.z + reach < L.z0 || b.z - reach > L.z1) continue;
+    if ((wantX * L.nx + wantZ * L.nz) / sp < -0.5) return L;
+  }
+  return null;
+}
+
+// Move a body for dt at velocity (wantX, wantZ) in m/s, climbing any of `ladders` it pushes into.
+// Returns how far it moved.
+function csStep(b, solids, wantX, wantZ, dt, ladders = solids.ladders) {
   b.vx = wantX; b.vz = wantZ;
+  b.onLadder = !b.dash && !!csLadderAt(b, ladders, wantX, wantZ);
+  if (b.onLadder) b.vy = CS_CLIMB + CS_GRAVITY * dt; // (gravity is taken off again in csMove)
   const x0 = b.x, z0 = b.z;
   csMove(b, solids, wantX * dt, wantZ * dt, dt);
   b.coyote = b.ground ? CS_COYOTE : Math.max(0, (b.coyote || 0) - dt);
@@ -520,6 +925,8 @@ const CS_ENEMY_CLASSES = {
   heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 2.2, damage: 40, spread: 0.012, near: 12, far: 26, react: 1 },
 };
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
+// They get a random movement ability too (see csStepEnemy for how each uses it).
+const csRandomEnemyAbility = () => CS_ABILITIES[Math.floor(Math.random() * CS_ABILITIES.length)].id;
 
 // A card soldier facing +z with its feet at the origin: a playing card for a body, a pale head
 // with two dark eyes, one arm out holding a deck. Legs are drawn apart so they can swing.
@@ -542,10 +949,11 @@ const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.92, z1: 
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
 
-function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null) {
+function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null) {
   return {
     ...csNewDummy(CS_ENEMY_HP), stays: true, klass, // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
-    x: at.x, y: 0, z: at.z, vy: 0, ground: true, yaw: at.yaw ?? CS_FIGHT_ENEMY.yaw,
+    ability, abCool: 2, dash: null, boost: null, usedDouble: false, climb: false, flinch: false, magicAt: null, // ability: a CS_ABILITIES id, or null
+    x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, yaw: at.yaw ?? CS_FIGHT_ENEMY.yaw, team: 'enemy',
     cool: 1.2, seen: 0, stride: 0, legs: 0, clock: 0, dodgeIn: 4, dodgeSide: 1, dodgeT: 0, detour: 0, detourSide: 1, stuckT: 0,
     alert: 0, lastX: at.x, lastZ: at.z, goal: null, goalT: 0, downFor: 0,
   };
@@ -579,17 +987,23 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   let sees = !(brain && brain.ignore) && (!brain || dist < brain.sight) && csRay(eye, look, solids).t >= span - 0.2;
   let goal = null; // where it walks when it isn't fighting you
   if (brain) {
-    if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0)) { e.alert = 4; e.lastX = p.x; e.lastZ = p.z; }
+    if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0)) { e.alert = 4; e.lastX = p.x; e.lastY = p.y; e.lastZ = p.z; }
     else { sees = false; e.alert = Math.max(0, e.alert - dt); }
     if (brain.ignore) e.alert = 0;
-    if (!sees) goal = e.alert > 0 ? { x: e.lastX, z: e.lastZ } : brain.goal(e);
+    if (!sees) goal = e.alert > 0 ? { x: e.lastX, y: e.lastY ?? e.y, z: e.lastZ } : brain.goal(e);
   }
   e.seen = sees ? e.seen + dt : 0;
 
-  // Point: turn toward the player (or the way it's walking).
-  const tx0 = goal ? goal.x - e.x : dx, tz0 = goal ? goal.z - e.z : dz, tDist = Math.hypot(tx0, tz0) || 1e-6;
-  const tx = tx0 / tDist, tz = tz0 / tDist; // toward whatever it's after
-  const diff = csAngle(Math.atan2(tx, -tz) - e.yaw);
+  // Where it heads: its goal when it isn't fighting; on a big map, you too when it sees you but
+  // you're out of range or on another level. brain.route finds the way there (around walls, up
+  // and down levels): the next spot to walk to. Otherwise (and in Duel) it walks straight.
+  const px = dx / dist, pz = dz / dist; // toward you
+  const chase = goal || (brain && sees && (dist > K.far || Math.abs(p.y - e.y) > 1.5) ? { x: p.x, y: p.y, z: p.z } : null);
+  const via = chase ? (brain && brain.route ? brain.route(e, chase) : chase) : p;
+  const sDist = Math.hypot(via.x - e.x, via.z - e.z) || 1e-6;
+  const tx = (via.x - e.x) / sDist, tz = (via.z - e.z) / sDist; // the way it walks to get there
+  // Point: at you when it sees you, else the way it's walking.
+  const diff = csAngle(Math.atan2(sees ? px : tx, -(sees ? pz : tz)) - e.yaw);
   e.yaw = csAngle(e.yaw + Math.max(-CS_ENEMY.turn * dt, Math.min(CS_ENEMY.turn * dt, diff)));
 
   // Walk: in when far or out of sight, back when close, side to side in between. When stuck
@@ -599,10 +1013,11 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     e.detour -= dt;
     mx = -tz * e.detourSide + tx * 0.3; mz = tx * e.detourSide + tz * 0.3;
   } else if (goal) {
-    if (tDist < (goal.hold ? 0.8 : 1.2)) { mx = 0; mz = 0; } else { mx = tx; mz = tz; }
-  } else if (!sees || dist > K.far) { mx = tx; mz = tz; }
-  else if (dist < K.near) { mx = -tx * 0.7; mz = -tz * 0.7; }
-  else { const side = Math.sin(e.clock * 0.9) * 0.6; mx = -tz * side; mz = tx * side; }
+    const there = Math.hypot(goal.x - e.x, goal.z - e.z) < (goal.hold ? 0.8 : 1.2) && Math.abs((goal.y ?? e.y) - e.y) < 1.2;
+    if (there) { mx = 0; mz = 0; } else { mx = tx; mz = tz; }
+  } else if (!sees || chase || dist > K.far) { mx = tx; mz = tz; }
+  else if (dist < K.near) { mx = -px * 0.7; mz = -pz * 0.7; }
+  else { const side = Math.sin(e.clock * 0.9) * 0.6; mx = -pz * side; mz = px * side; }
   // Dodge: now and then (sooner after being hit) it jumps and runs to one side.
   e.dodgeIn -= dt;
   const pace = CS_WALK;
@@ -613,19 +1028,64 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   }
   if (e.dodgeT > 0) {
     e.dodgeT -= dt;
-    mx = -tz * e.dodgeSide; mz = tx * e.dodgeSide;
+    mx = -pz * e.dodgeSide; mz = px * e.dodgeSide;
   }
   // It moves with the player's physics: speeds (sideways a bit slower), gravity and jumps.
   { const fx = Math.sin(e.yaw), fz = -Math.cos(e.yaw), along = mx * fx + mz * fz;
     mx = fx * along + (mx - fx * along) * CS_STRAFE; mz = fz * along + (mz - fz * along) * CS_STRAFE; }
+  let vx = mx * pace, vz = mz * pace;
+  // Its movement ability, if it has one:
+  //   Double Jump: a second jump at the top of a dodge jump (to the other side), or to get over
+  //     something it's stuck on.
+  //   Dash: sideways to dodge when hit (now and then otherwise), or at you when you're out of range.
+  //   Magic Jump: a card burst at its feet throws it sideways or at you, or over what it's stuck on.
+  // (Only it is moved; magicAt tells the screen where to show the burst.)
+  if (e.ability) {
+    e.abCool = Math.max(0, e.abCool - dt);
+    if (e.ground) { e.usedDouble = false; e.climb = false; }
+    const stuck = e.ground && e.stuckT > 0.25;
+    if (e.ability === 'double') {
+      if (stuck) { csJump(e); e.climb = true; }
+      if (!e.ground && !e.usedDouble && e.vy < 1 && (e.dodgeT > 0 || e.climb)) {
+        e.vy = CS_JUMP; e.usedDouble = true;
+        if (e.dodgeT > 0) { e.dodgeSide = -e.dodgeSide; e.dodgeT = 2 * CS_JUMP / CS_GRAVITY; }
+      }
+    } else if (e.abCool === 0 && !e.dash && (stuck || (sees && (e.flinch || dist > K.far + 3 || Math.random() < dt * 0.25)))) {
+      const side = Math.random() < 0.5 ? 1 : -1;
+      const toward = stuck || (sees && dist > K.far + 3 && !e.flinch);
+      const dx1 = toward ? tx : -pz * side, dz1 = toward ? tz : px * side;
+      if (e.ability === 'dash' && !stuck) {
+        e.dash = { x: dx1, z: dz1, t: 0 };
+        e.abCool = 2.5 + Math.random();
+      } else if (e.ability === 'magic' && e.ground) {
+        e.vy = 12; e.ground = false;
+        e.boost = { vx: dx1 * 13, vz: dz1 * 13, t: 0, dur: 1 };
+        e.magicAt = [e.x, e.y + 0.1, e.z];
+        e.abCool = 3.5 + Math.random() * 1.5;
+      }
+      e.flinch = false;
+    }
+    if (e.dash) {
+      e.dash.t += dt;
+      vx = e.dash.x * CS_DASH_SPEED; vz = e.dash.z * CS_DASH_SPEED;
+      if (e.dash.t >= CS_DASH_S) { e.boost = { vx: vx * 0.45, vz: vz * 0.45, t: 0, dur: 0.3 }; e.dash = null; }
+    } else if (e.boost) {
+      e.boost.t += dt * (e.ground && e.boost.t > 0.08 ? 2.5 : 1);
+      const left = Math.max(0, 1 - e.boost.t / e.boost.dur), fade = left * left;
+      vx += e.boost.vx * fade; vz += e.boost.vz * fade;
+      if (left <= 0) e.boost = null;
+    }
+  }
   const step = pace * dt;
-  const moved = csStep(e, blockers, mx * pace, mz * pace, dt);
+  // (It takes a ladder only when walking forward into it: not while backing away from you.)
+  const forward = (vx * Math.sin(e.yaw) - vz * Math.cos(e.yaw)) / (Math.hypot(vx, vz) || 1) > 0.5;
+  const moved = csStep(e, blockers, vx, vz, dt, forward ? solids.ladders : null);
   const wanted = Math.hypot(mx, mz) * step;
   e.stride += moved * 3.2;
   e.legs += ((e.ground && moved > wanted * 0.3 && wanted > 1e-4 ? 1 : 0) - e.legs) * Math.min(1, dt * 8); // how much the legs swing
   if (e.ground && wanted > 1e-4 && moved < wanted * 0.3 && e.detour <= 0) {
     e.stuckT += dt;
-    if (e.stuckT > 0.35) { e.detour = 1.1; e.detourSide = -e.detourSide; e.stuckT = 0; }
+    if (e.stuckT > 0.35) { e.detour = 1.1; e.detourSide = -e.detourSide; e.stuckT = 0; if (e.route) e.route.again = true; }
   } else e.stuckT = 0;
 
   // Throw: once it has seen you for a moment and is facing you.
@@ -658,9 +1118,17 @@ void main() {
 
 const CS_FRAG = `
 precision mediump float;
-uniform vec3 uEye; uniform vec3 uSky; uniform vec3 uAccent; uniform vec3 uCard;
+uniform vec3 uEye; uniform vec3 uSky; uniform vec3 uAccent; uniform vec3 uCard; uniform float uDim;
 varying vec3 vPos; varying vec3 vNrm; varying vec3 vCol; varying vec2 vUv; varying float vKind;
 float line(float v, float w) { float d = abs(fract(v) - 0.5); return smoothstep(0.5 - w, 0.5, d); }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43.7585); }
+// Bricks w long and h high, every other row shifted half a brick: how much mortar (x) and a
+// number for the brick (y, to vary its shade).
+vec2 bricks(vec2 q, float w, float h) {
+  vec2 b = vec2(q.x / w, q.y / h);
+  b.x += 0.5 * mod(floor(b.y), 2.0);
+  return vec2(max(line(b.x, 0.05), line(b.y, 0.09)), hash(floor(b)));
+}
 void main() {
   vec3 c = vCol;
   if (vKind < 0.5) {
@@ -694,15 +1162,34 @@ void main() {
     float edge = min(min(g.x, 10.0 - g.x), min(g.y, 14.0 - g.y));
     float lattice = (mod(g.x + g.y, 4.0) < 0.5 || mod(g.x - g.y + 40.0, 4.0) < 0.5) ? 1.0 : 0.0;
     c = edge < 0.5 ? vec3(0.98) : (edge < 1.5 ? mix(uCard, vec3(1.0), 0.5) : mix(uCard, vec3(1.0), 0.28 * lattice));
+  } else if (vKind > 5.5 && vKind < 6.5 || vKind > 6.5 && vKind < 7.5 && vNrm.y < 0.5) {
+    // Castle stone (and the earth's sides and undersides, in the tunnels): bricks on the sides,
+    // flagstones on top.
+    vec3 n = abs(vNrm);
+    vec2 b = n.y > 0.5 ? bricks(vPos.xz, 1.4, 1.0) : bricks(n.x > 0.5 ? vPos.zy : vPos.xy, 1.0, 0.5);
+    vec3 base = vKind < 6.5 ? c : vec3(0.36, 0.33, 0.31);
+    c = mix(base * (0.88 + 0.18 * b.y), base * 0.62, b.x);
+  } else if (vKind > 6.5 && vKind < 7.5) {
+    // Grass, in patches of slightly different shades.
+    c *= 0.9 + 0.07 * hash(floor(vPos.xz * 0.5)) + 0.07 * hash(floor(vPos.xz * 1.7));
+  } else if (vKind > 7.5 && vKind < 8.5) {
+    // Wood: planks.
+    c *= 0.9 + 0.14 * hash(vec2(floor(vUv.x * 2.0), 3.0));
+    c = mix(c, c * 0.6, line(vUv.x * 2.0, 0.05));
   }
   vec3 sun = normalize(vec3(0.45, 0.85, 0.3));
   float light = 0.55 + 0.45 * max(dot(normalize(vNrm), sun), 0.0);
   c *= light;
-  float fog = smoothstep(18.0, 70.0, distance(vPos, uEye));
-  gl_FragColor = vec4(mix(c, uSky, fog), 1.0);
+  // Below uDim (the tunnels, on the castle map) it's darker, and seen from down there the
+  // distance fades to dark, sooner.
+  c *= 1.0 - 0.4 * (1.0 - smoothstep(uDim - 0.8, uDim + 0.3, vPos.y));
+  float deep = 1.0 - smoothstep(uDim - 0.6, uDim + 0.6, uEye.y), dist = distance(vPos, uEye);
+  float fog = mix(smoothstep(18.0, 70.0, dist), smoothstep(8.0, 40.0, dist), deep);
+  gl_FragColor = vec4(mix(c, mix(uSky, vec3(0.07, 0.06, 0.06), deep), fog), 1.0);
 }`;
 
-function csGl(canvas, meshes, accent) {
+// `dim`: the height below which things are drawn darker (the tunnels; far below for no tunnels).
+function csGl(canvas, meshes, accent, { dim = -100 } = {}) {
   const gl = canvas.getContext('webgl', { antialias: true }) || canvas.getContext('experimental-webgl');
   if (!gl) return null;
   const shader = (type, src) => {
@@ -738,6 +1225,7 @@ function csGl(canvas, meshes, accent) {
   const uViewProj = u('uViewProj'), uModel = u('uModel'), uEye = u('uEye'), uCard = u('uCard');
   gl.uniform3fv(u('uSky'), CS_SKY);
   gl.uniform3fv(u('uAccent'), accent);
+  gl.uniform1f(u('uDim'), dim);
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.CULL_FACE);
 
@@ -917,17 +1405,18 @@ const CS_DMG_MS = 1100;
 // Card Stealer's settings, kept for the whole game.
 function csModeState(mode, rules = CS_DEFAULTS.stealer) {
   const stealer = mode === 'stealer';
-  const at = mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: 0 } : { ...CS_START, yaw: 0 };
+  const at = mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: Math.atan2(-CS_STEALER.player[0].x, CS_STEALER.player[0].z) } : { ...CS_START, yaw: 0 };
   return {
-    mode, player: { x: at.x, y: 0, z: at.z, vy: 0, ground: true }, yaw: at.yaw, pitch: 0,
+    mode, player: { x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, team: 'player' }, yaw: at.yaw, pitch: 0,
     dummy: csNewDummy(), enemy: mode === 'fight' ? csNewEnemy() : null,
     myHp: CS_PLAYER_HP, over: null, endShown: false, fightTime: 0,
     started: false, // set by Fight on the class menu: the round runs from then on
     ...(stealer ? {
       rules: { ...rules },
-      enemies: CS_STEALER.enemies.map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass())),
-      stacks: CS_STEALER.stacks.map(s => ({ x: s.x, z: s.z, count: 0, owner: null, retake: 0 })),
+      enemies: CS_STEALER.enemies.map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass(), csRandomEnemyAbility())),
+      stacks: CS_STEALER.stacks.map(s => ({ x: s.x, y: s.y, z: s.z, where: s.where, count: 0, owner: null, retake: 0 })),
       downT: 0, knockouts: 0, right: 0, wrong: 0,
+      packs: [], // health packs on the ground: { x, y, z, born (game seconds) }
     } : {}),
   };
 }
@@ -956,8 +1445,8 @@ function csRender(box, api) {
   // ---- the view and its overlays ----
   const canvas = h('canvas', { className: 'cs-canvas', tabIndex: 0, 'aria-label': 'Card Shooter arena' });
   const help = h('div', { className: 'cs-help' }, coarse
-    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Jump to jump, Slide to slide, Ability for your ability.' + (stealer ? ' At a card stack, tap Steal.' : ''))]
-    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, right click or V to zoom (Heavy Handed). WASD or arrows to move, mouse to look, Space to jump, C to slide (or crouch), Shift or Q for your ability, M for classes, Esc for the menu.' + (stealer ? ' At a card stack, E takes a card; answer with 1–4 (flip with F).' : ''))]);
+    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Jump to jump, Slide to slide, Ability for your ability.' + (stealer ? ' Walk into a ladder to climb it. At a card stack, tap Steal.' : ''))]
+    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, right click or V to zoom (Heavy Handed). WASD or arrows to move, mouse to look, Space to jump, C to slide (or crouch), Shift or Q for your ability, M for classes, Esc for the menu.' + (stealer ? ' Walk into a ladder to climb it. At a card stack, E takes a card; answer with 1–4 (flip with F).' : ''))]);
   const stickBase = h('div', { className: 'cs-stick', hidden: true }, h('div', { className: 'cs-knob' }));
   const jumpBtn = h('button', { type: 'button', className: 'cs-jump cs-round', hidden: !coarse, 'aria-label': 'Jump' }, 'Jump');
   const scopeBtn = h('button', { type: 'button', className: 'cs-scope-btn cs-round', hidden: true, 'aria-pressed': 'false' }, 'Scope');
@@ -979,6 +1468,7 @@ function csRender(box, api) {
     h('div', { className: 'cs-me-bar' }, h('div', { className: 'cs-me-fill' })),
     h('span', { className: 'cs-me-num' }));
   const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
+  const healFlash = h('div', { className: 'cs-heal', 'aria-hidden': 'true' });
   const hand = csDeck(accentHex);
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
   handBox.append(hand);
@@ -998,7 +1488,7 @@ function csRender(box, api) {
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, scope, crosshair, ...bars.slice(1), ...kinds, ...tags,
+    canvas, hurt, healFlash, scope, crosshair, ...bars.slice(1), ...kinds, ...tags,
     reload, hp, myHp, abilityHud, handBox, stickBase, jumpBtn, slideBtn, abilityBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
@@ -1007,18 +1497,19 @@ function csRender(box, api) {
   csStyleCrosshair(crosshair, settings.ch);
 
   const solids = csWorld(accent, { dummy: !fight && !stealer, mode: d.mode });
-  // The enemy's cards are red, or blue when the class color is already reddish.
-  const enemyColor = Math.hypot(accent[0] - 0.8, accent[1] - 0.2, accent[2] - 0.2) < 0.45 ? [0.2, 0.42, 0.85] : [0.8, 0.2, 0.18];
+  const enemyColor = csEnemyColor(accent); // the enemies' cards
   let gfx = null;
   try {
     gfx = csGl(canvas, {
-      world: csMesh(solids, { floor: solids.size }),
+      world: csMesh(solids.concat(solids.deco || []), { floor: solids.size, floorColor: solids.floor && solids.floor.color, floorKind: solids.floor && solids.floor.kind }),
+      flag: csMesh(CS_FLAG_PARTS, { bottoms: true }),
       stack: csMesh(CS_STACK_PARTS),
+      pack: csMesh(CS_PACK_PARTS, { bottoms: true }),
       dummy: csMesh(CS_DUMMY_PARTS, { bottoms: true }),
       enemy: csMesh(CS_ENEMY_PARTS, { bottoms: true }),
       leg: csMesh(CS_LEG_PARTS, { bottoms: true }),
       card: csMesh(CS_CARD_PARTS, { bottoms: true }),
-    }, accent);
+    }, accent, { dim: stealer ? CS_STEALER.roof : -100 });
   } catch (err) { console.error(err); }
   if (!gfx) {
     wrap.replaceChildren(h('p', { className: 'hint' }, 'Card Shooter needs WebGL, which this browser has turned off or doesn\'t support.'));
@@ -1101,7 +1592,7 @@ function csRender(box, api) {
         h('h3', { className: 'cs-title' }, 'Play'),
         h('div', { className: 'cs-modes' },
           item('Duel', 'Face one enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
-          item('Card Stealer', 'Steal 4 card stacks by answering your flash cards at them, past 5 enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' })),
+          item('Card Stealer', 'Steal 3 card stacks from a castle (on the ground, in the tunnels and up on the walls) by answering your flash cards at them, past 5 enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' })),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('main') }, 'Back')),
       );
@@ -1207,6 +1698,7 @@ function csRender(box, api) {
       renderSettings();
     } else {
       canvas.focus({ preventScroll: true });
+      lockMouse(); // back to playing
     }
   };
   // How to use an ability, in words.
@@ -1236,6 +1728,14 @@ function csRender(box, api) {
     menu.querySelectorAll('.cs-class').forEach(b => b.classList.toggle('chosen', b.dataset.class === id));
   };
   const fightNow = () => { d.started = true; openMenu(null); };
+  // While playing (no menu, no flash card) the mouse stays taken for looking. Browsers only
+  // hand it over just after a click or key press, so this is tried whenever play resumes
+  // (Fight, Resume, Done, a card closing) and on any key or click while playing without it.
+  function lockMouse() {
+    if (coarse || !canvas.requestPointerLock || document.pointerLockElement === canvas) return;
+    if (d.menu || quiz || d.over || retired || !d.mode || !canvas.isConnected) return;
+    try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch {}
+  }
   menuBtn.addEventListener('click', () => openMenu(d.menu === 'main' ? null : 'main'));
   classBtn.addEventListener('click', () => openMenu(d.menu === 'class' ? null : 'class'));
   settingsBtn.addEventListener('click', () => openMenu(d.menu === 'settings' ? null : 'settings'));
@@ -1347,6 +1847,7 @@ function csRender(box, api) {
     if (foe) {
       if (foe.dodgeIn > 0.4 && Math.random() < 0.35) foe.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
       foe.alert = 4; foe.lastX = p.x; foe.lastZ = p.z; // now it's after you
+      foe.flinch = true; // (a dash or magic jump away, if it has one ready)
     }
     if (hit.what === 'dummy' || foe) {
       const dealt = csHitDummy(foe || d.dummy, k.damage, dir);
@@ -1409,14 +1910,18 @@ function csRender(box, api) {
   };
   // The burst flings you (no one else) away from it: harder the nearer you are, always a bit
   // upward. The sideways part fades over CS_BOOST_S; you can steer on top of it.
-  const burst = at => {
+  // The look of a burst: a flash and gold card shards flying out.
+  const burstFx = at => {
     const el = h('div', { className: 'cs-boom' });
     wrap.append(el);
     booms.push({ el, at, born: now });
-    for (let i = 0; i < 8; i++) { // card shards flying out
+    for (let i = 0; i < 8; i++) {
       const a = i / 8 * Math.PI * 2;
       addCard(at, CS_VEC.add(at, [Math.cos(a) * 1.4, 0.6 + (i % 3) * 0.3, Math.sin(a) * 1.4]), [0, 1, 0], null, 9, a, [1, 0.78, 0.25]);
     }
+  };
+  const burst = at => {
+    burstFx(at);
     if (d.downT > 0) return;
     const center = [p.x, p.y + (p.eyeH || CS_EYE) * 0.55, p.z];
     const off = CS_VEC.add(center, at, -1), dist = Math.hypot(...off);
@@ -1431,13 +1936,35 @@ function csRender(box, api) {
   };
 
   // ---- Card Stealer: stacks, flash cards, news ----
-  const stackColor = st => st.owner === 'player' ? accent : st.owner === 'enemy' ? enemyColor : [0.72, 0.69, 0.71];
+  const stackColor = st => st.owner === 'enemy' ? enemyColor : [0.72, 0.69, 0.71];
+  // A stolen stack vanishes: it isn't drawn and its box leaves the world (nothing bumps into
+  // it). One that enemies take back comes back.
+  const stackBoxes = stealer ? solids.filter(b => b.stack !== undefined) : [];
+  const syncStacks = () => d.stacks.forEach((st, i) => {
+    const b = stackBoxes[i], at = solids.indexOf(b), want = st.owner !== 'player';
+    if (want && at < 0) solids.push(b);
+    else if (!want && at >= 0) solids.splice(at, 1);
+  });
+  if (stealer) syncStacks();
+  // A puff of cards where a stack was (or comes back).
+  const poof = (st, color) => {
+    const at = [st.x, st.y + CS_STEALER.dais + CS_STACK_H * 0.6, st.z];
+    const el = h('div', { className: 'cs-boom' });
+    wrap.append(el);
+    booms.push({ el, at, born: now });
+    for (let i = 0; i < 14; i++) {
+      const a = i / 14 * Math.PI * 2, r = 1.6 + (i % 3) * 0.6;
+      addCard(CS_VEC.add(at, [Math.cos(a) * 0.6, (i % 4) * 0.25 - 0.4, Math.sin(a) * 0.6]),
+        CS_VEC.add(at, [Math.cos(a) * r, 1.2 + (i % 4) * 0.5, Math.sin(a) * r]), [0, 1, 0], null, 6, a, color);
+    }
+  };
   const flatDist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  const atStack = (body, st, reach = CS_STEALER.reach) => flatDist(body, st) < reach && Math.abs(body.y - st.y) < 2; // (on its level)
   // The stack you're close enough to take cards from (one you don't hold yet), or null.
   const stackHere = () => {
     if (!stealer || d.downT > 0 || d.over) return null;
     let best = null;
-    d.stacks.forEach(st => { if (st.owner !== 'player' && flatDist(p, st) < CS_STEALER.reach && (!best || flatDist(p, st) < flatDist(p, best))) best = st; });
+    d.stacks.forEach(st => { if (st.owner !== 'player' && atStack(p, st) && (!best || flatDist(p, st) < flatDist(p, best))) best = st; });
     return best;
   };
   let newsUntil = 0;
@@ -1461,13 +1988,10 @@ function csRender(box, api) {
   // The flash card at a stack: { stack, card, choices (multiple choice) or flipped (flip),
   // picked, result: null | 1 | 0, until (when the next card comes up) }.
   let quiz = null;
-  // Closing returns to the game. When the player closed it (×, E or Esc) the mouse is taken
-  // again for looking, where the browser allows that; otherwise a click on the view does it.
-  const closeQuiz = (byPlayer = false) => {
+  // Closing returns to the game and takes the mouse again (see lockMouse).
+  const closeQuiz = () => {
     quiz = null; quizBox.hidden = true; quizBox.replaceChildren();
-    if (byPlayer && !coarse && canvas.requestPointerLock && document.pointerLockElement !== canvas && !d.menu) {
-      try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch {}
-    }
+    lockMouse();
     help.hidden = document.pointerLockElement === canvas || !!d.menu || coarse;
     if (!d.menu) canvas.focus({ preventScroll: true });
   };
@@ -1502,7 +2026,7 @@ function csRender(box, api) {
     const n = d.stacks.indexOf(st) + 1;
     const head = h('div', { className: 'cs-quiz-head' },
       h('span', {}, `Stack ${n} · ${st.count} of ${d.rules.need}`),
-      h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card and go back to the game', title: 'Back to the game (E or Esc)', onclick: () => closeQuiz(true) }, '×'));
+      h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card and go back to the game', title: 'Back to the game (E or Esc)', onclick: () => closeQuiz() }, '×'));
     const face = h('div', { className: 'cs-quiz-face' }, ...richText(!choices && flipped ? card.back : card.front));
     let rows;
     if (choices) {
@@ -1531,11 +2055,12 @@ function csRender(box, api) {
   // After an answer shows for a moment: the stack is stolen, or the next card comes up.
   const stepQuiz = () => {
     if (!quiz) return;
-    if (quiz.stack.owner === 'player' || flatDist(p, quiz.stack) > CS_STEALER.reach + 1) { closeQuiz(); return; }
+    if (quiz.stack.owner === 'player' || !atStack(p, quiz.stack, CS_STEALER.reach + 1)) { closeQuiz(); return; }
     if (quiz.result === null || now < quiz.until) return;
     const st = quiz.stack;
     if (st.count >= d.rules.need) {
       st.owner = 'player'; st.count = d.rules.need; st.retake = 0;
+      syncStacks(); poof(st, accent);
       closeQuiz();
       const mine = d.stacks.filter(x => x.owner === 'player').length;
       if (mine === d.stacks.length) { d.over = 'win'; endAt = now + 1.4; firing = false; news('Every stack is yours!', 'good'); }
@@ -1543,31 +2068,34 @@ function csRender(box, api) {
     } else openQuiz(st);
   };
   const toggleQuiz = () => {
-    if (quiz) { closeQuiz(true); return; }
+    if (quiz) { closeQuiz(); return; }
     const st = stackHere();
     if (st) openQuiz(st);
   };
   stealBtn.addEventListener('click', e => { e.preventDefault(); if (!d.menu) toggleQuiz(); });
-  // Where an enemy walks when it isn't after you: somewhere new on the map, now and then; or,
-  // when enemies may retake stacks, to a stack you hold, to stand beside it.
+  // How enemies find their way around the castle (see csNavBuild), and the spots they wander
+  // to: anywhere they can get to but the spawn rooms, and, for each stack, the spots near it.
+  const nav = stealer ? csNavBuild(solids, 'enemy') : null;
+  const inRoom = n => CS_STEALER.rooms.some(([x0, z0, x1, z1]) => n.x > x0 && n.x < x1 && n.z > z0 && n.z < z1 && n.y >= CS_STEALER.ground);
+  const roam = nav ? csNavReach(nav, CS_STEALER.enemies[0], inRoom) : [];
+  const guardSpots = stealer ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) < 10)) : [];
+  const nextTo = stealer ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) > 2.2 && flatDist(n, st) < CS_STEALER.reach - 0.4)) : [];
+  const anyOf = list => list[Math.floor(Math.random() * list.length)];
+  // Where an enemy walks when it isn't after you: somewhere new now and then, often near a stack
+  // (guarding it); or, when enemies may retake stacks, to a stack you hold, to stand beside it.
   const goalFor = e => {
     const held = d.stacks.filter(st => st.owner === 'player');
     if (e.goal && e.goal.hold && !(d.rules.retake && held.includes(e.goal.stack))) e.goal = null;
     e.goalT -= 1 / 60;
-    if (e.goal && (e.goal.hold || (flatDist(e, e.goal) > 1.2 && e.goalT > 0))) return e.goal;
+    if (e.goal && (e.goal.hold || ((flatDist(e, e.goal) > 1.2 || Math.abs(e.y - e.goal.y) > 1.2) && e.goalT > 0))) return e.goal;
     if (d.rules.retake && held.length && Math.random() < 0.6) {
-      const st = held[Math.floor(Math.random() * held.length)];
-      const side = Math.random() < 0.5;
-      e.goal = side ? { x: st.x - Math.sign(st.x) * 2.3, z: st.z, hold: true, stack: st } : { x: st.x, z: st.z - Math.sign(st.z) * 2.7, hold: true, stack: st };
-      return e.goal;
+      const st = anyOf(held), spot = anyOf(nextTo[d.stacks.indexOf(st)]);
+      if (spot) { e.goal = { x: spot.x, y: spot.y, z: spot.z, hold: true, stack: st }; return e.goal; }
     }
-    const A = CS_STEALER.size - 4;
-    for (let tries = 0; tries < 30; tries++) {
-      const x = (Math.random() * 2 - 1) * A, z = (Math.random() * 2 - 1) * A;
-      if (csFreeSpot(solids, x, z, 1)) { e.goal = { x, z }; break; }
-    }
-    e.goalT = 14; // give up on a goal it can't reach
-    return e.goal || { x: e.x, z: e.z };
+    const spot = anyOf(Math.random() < 0.45 ? anyOf(guardSpots) : roam) || anyOf(roam);
+    e.goal = spot ? { x: spot.x, y: spot.y, z: spot.z } : { x: e.x, y: e.y, z: e.z };
+    e.goalT = 30; // give up on a goal it can't reach
+    return e.goal;
   };
   // A spot to (re)appear: of `spots`, the one farthest from `others` (and clear).
   const farthest = (spots, others) => spots.reduce((best, s) => {
@@ -1575,6 +2103,13 @@ function csRender(box, api) {
     return near > best.near ? { s, near } : best;
   }, { s: spots[0], near: -1 }).s;
   const upFoes = () => foes.filter(e => e.state === 'up');
+
+  // A green "+35" where a health pack was picked up.
+  const healNumber = (amount, at) => {
+    const el = h('div', { className: 'cs-dmg heal' }, `+${amount}`);
+    wrap.append(el);
+    numbers.push({ el, at, born: now });
+  };
 
   // ---- damage numbers ----
   const damageNumber = (amount, at, big) => {
@@ -1603,10 +2138,11 @@ function csRender(box, api) {
   const playing = () => document.pointerLockElement === canvas || wrap.contains(document.activeElement) || wrap.classList.contains('expanded');
   const onKeyDown = e => {
     if (!playing() || document.querySelector('.overlay')) return;
+    if (e.key !== 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) lockMouse(); // lost the mouse while playing: take it back
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.key !== 'Escape') return;
     if (e.key === 'Escape') {
       if (d.menu === 'end') return;
-      if (quiz && !d.menu) { e.preventDefault(); closeQuiz(true); return; }
+      if (quiz && !d.menu) { e.preventDefault(); closeQuiz(); return; }
       if (performance.now() - escMenuAt < 400) return; // the same Esc already opened the menu
       if (d.menu === 'stealer-setup') { e.preventDefault(); openMenu('play'); return; }
       if (d.menu === 'moves' || d.menu === 'play' || (d.menu === 'settings' && !d.mode) || (d.menu === 'class' && !d.started)) { e.preventDefault(); openMenu('main'); return; }
@@ -1834,7 +2370,7 @@ function csRender(box, api) {
     }
     const foeBoxes = e => csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z);
     const upNow = upFoes();
-    const moved = csStep(p, upNow.length ? solids.concat(...upNow.map(foeBoxes)) : solids, vx, vz, dt);
+    const moved = csStep(p, upNow.length ? solids.concat(...upNow.map(foeBoxes)) : solids, vx, vz, dt, solids.ladders);
     if (p.slide && (p.slide.t >= CS_SLIDE_S || !p.ground || moved < slideSpeed * dt * 0.3)) p.slide = null; // done, off an edge, or hit something
     if (p.ground) p.usedDouble = false;
     // Stay inside the arena (a dash or fling could otherwise clear the outer walls).
@@ -1856,26 +2392,28 @@ function csRender(box, api) {
     // Card Stealer: five enemies roam; anyone knocked out comes back after a moment.
     if (stealer && !d.menu && !d.over) {
       d.fightTime += dt;
-      const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor };
+      const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor, route: (e, to) => csNavSteer(nav, e, to) };
       foes.forEach(e => {
         if (e.state === 'up') {
           const others = upNow.filter(o => o !== e).map(foeBoxes);
           const blockers = solids.concat(out ? [] : csPlayerBox(p, false), ...others);
           const shot = csStepEnemy(e, p, solids, blockers, dt, brain);
           if (shot && !out) enemyThrow(shot, e);
+          if (e.magicAt) { burstFx(e.magicAt); e.magicAt = null; } // its magic jump (moves only it)
         } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack) {
-          const at = farthest(CS_STEALER.enemies, [p]);
-          Object.assign(e, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass())); // a new class each time
+          const at = farthest(CS_STEALER.enemies, upFoes()); // back in their spawn room
+          Object.assign(e, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility())); // a new class and ability each time
         }
       });
       // Enemies can take back a stolen stack by standing at it (when the rules allow).
       if (d.rules.retake) {
         d.stacks.forEach(st => {
           if (st.owner !== 'player') return;
-          const guarded = upFoes().some(e => flatDist(e, st) < CS_STEALER.reach);
+          const guarded = upFoes().some(e => atStack(e, st));
           st.retake = guarded ? st.retake + dt : Math.max(0, st.retake - dt * 0.5);
           if (st.retake >= CS_STEALER.retake) {
             st.owner = 'enemy'; st.count = 0; st.retake = 0;
+            syncStacks(); poof(st, enemyColor);
             news('An enemy took back a stack!', 'bad');
           }
         });
@@ -1887,9 +2425,24 @@ function csRender(box, api) {
       } else if (out && (d.downT -= dt) <= 0) {
         d.downT = 0;
         const at = farthest(CS_STEALER.player, upFoes());
-        Object.assign(p, { x: at.x, y: 0, z: at.z, vy: 0, ground: true, slide: null, crouch: false });
+        Object.assign(p, { x: at.x, y: at.y, z: at.z, vy: 0, ground: true, slide: null, crouch: false, boost: null, dash: null });
         d.yaw = Math.atan2(-at.x, at.z); d.pitch = 0; d.myHp = CS_PLAYER_HP;
       }
+      // A knocked out enemy drops a health pack; walking over one heals you (only if you're hurt).
+      foes.forEach(e => {
+        if (e.state !== 'up' && !e.dropped) { e.dropped = true; d.packs.push({ x: e.x, y: e.y, z: e.z, born: d.fightTime }); }
+      });
+      d.packs = d.packs.filter(pk => {
+        if (d.fightTime - pk.born > CS_STEALER.packLife) return false;
+        if (!out && d.myHp < CS_PLAYER_HP && flatDist(p, pk) < 1.2 && Math.abs(p.y - pk.y) < 1.6) {
+          const gain = Math.min(CS_STEALER.heal, CS_PLAYER_HP - d.myHp);
+          d.myHp += gain;
+          healNumber(gain, [pk.x, pk.y + 0.8, pk.z]);
+          healFlash.classList.remove('on'); void healFlash.offsetWidth; healFlash.classList.add('on');
+          return false;
+        }
+        return true;
+      });
       stepQuiz();
     }
     if (d.over && !d.endShown && now >= endAt) openMenu('end');
@@ -1926,7 +2479,15 @@ function csRender(box, api) {
       items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor]);
       items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor]);
     }
-    if (stealer) for (const st of d.stacks) items.push(['stack', CS_MAT.translate(st.x, CS_STEALER.dais, st.z), stackColor(st)]);
+    if (stealer) for (const pk of d.packs) {
+      const age = d.fightTime - pk.born;
+      if (CS_STEALER.packLife - age < 3 && Math.floor(age * 6) % 2) continue; // blinks before it goes
+      items.push(['pack', CS_MAT.chain(CS_MAT.translate(pk.x, pk.y + 0.12 + Math.sin(age * 3) * 0.08, pk.z), CS_MAT.rotate(0, 1, 0, age * 1.5))]);
+    }
+    if (stealer) for (const st of d.stacks) if (st.owner !== 'player') items.push(['stack', CS_MAT.translate(st.x, st.y + CS_STEALER.dais, st.z), stackColor(st)]);
+    for (const fl of solids.flags || []) {
+      items.push(['flag', CS_MAT.chain(CS_MAT.translate(fl.x, fl.y, fl.z), CS_MAT.rotate(0, 1, 0, 0.6 + Math.sin(now * 1.3 + fl.side * 2) * 0.25)), fl.side ? enemyColor : accent]);
+    }
     for (let i = cards.length - 1; i >= 0; i--) {
       const c = cards[i];
       if (!c.stuck) {
@@ -1978,7 +2539,7 @@ function csRender(box, api) {
       if (kind) {
         kind.hidden = !top;
         if (top) {
-          kind.textContent = (CS_ENEMY_CLASSES[target.klass] || CS_ENEMY_CLASSES.poker).kind;
+          kind.textContent = (CS_ENEMY_CLASSES[target.klass] || CS_ENEMY_CLASSES.poker).kind + (target.ability ? ` · ${csAbility(target.ability).name}` : '');
           kind.style.transform = `translate(${top.x}px, ${top.y - 9}px) translate(-50%, -100%)`;
         }
       }
@@ -1986,14 +2547,14 @@ function csRender(box, api) {
     if (stealer) {
       // Each stack's label (seen through walls, so you can find them): how far along you are.
       d.stacks.forEach((st, i) => {
-        const tag = tags[i], at = csProject(vp, [st.x, CS_STEALER.dais + CS_STACK_H + 0.9, st.z], cw, ch);
-        tag.hidden = !at || (quiz && quiz.stack === st); // (the open card shows it)
+        const tag = tags[i], at = csProject(vp, [st.x, st.y + CS_STEALER.dais + CS_STACK_H + 0.9, st.z], cw, ch);
+        tag.hidden = !at || (quiz && quiz.stack === st) || (st.owner === 'player' && st.retake <= 0); // (the open card shows it; a stolen one is gone)
         if (tag.hidden) return;
         tag.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
-        const dist = Math.round(flatDist(p, st));
+        const dist = Math.round(Math.hypot(p.x - st.x, p.y - st.y, p.z - st.z));
         tag.className = 'cs-stack-tag' + (st.owner ? ` ${st.owner}` : '');
-        tag.firstChild.textContent = st.owner === 'player' ? (st.retake > 0 ? 'Being taken back!' : 'Yours')
-          : `${st.owner === 'enemy' ? 'Taken back · ' : ''}${st.count}/${d.rules.need} · ${dist} m`;
+        tag.firstChild.textContent = st.owner === 'player' ? (st.retake > 0 ? `${st.where}: being taken back!` : 'Yours')
+          : `${st.where} · ${st.owner === 'enemy' ? 'Taken back · ' : ''}${st.count}/${d.rules.need} · ${dist} m`;
         const bar = tag.lastChild;
         bar.hidden = st.owner === 'player' ? st.retake <= 0 : st.count === 0;
         bar.firstChild.style.width = `${(st.owner === 'player' ? st.retake / CS_STEALER.retake : st.count / d.rules.need) * 100}%`;
