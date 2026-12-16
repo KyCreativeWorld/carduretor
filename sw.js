@@ -3,13 +3,13 @@
 // in the background. A change you deploy shows up on the *second* open.
 // Bump CACHE when the file list changes.
 
-const CACHE = 'carduretor-v76';
+const CACHE = 'carduretor-v78';
 const FILES = [
   './',
   'index.html',
   'styles.css',
   'db.js',
-  'richtext.js', 'cardency.js', 'cosmetics.js', 'dialogs.js', 'drag.js', 'games.js', 'cardship.js', 'defense.js', 'carddoku.js', 'sweeper.js',
+  'richtext.js', 'cardency.js', 'cosmetics.js', 'dialogs.js', 'drag.js', 'games.js', 'cardship.js', 'defense.js', 'carddoku.js', 'sweeper.js', 'shooter.js',
   'app.js',
   'sync.js',
   'manifest.json',

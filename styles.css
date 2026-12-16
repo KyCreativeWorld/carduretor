@@ -3364,3 +3364,324 @@ button.td-close {
     justify-self: end;
   }
 }
+
+/* ---------- Card Shooter ---------- */
+
+.cs-wrap {
+  --hand-w: min(36%, 250px);
+  position: relative;
+  width: 100%;
+  height: min(70vh, 640px);
+  min-height: 280px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #99b8d6;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.cs-wrap.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  height: auto;
+  border-radius: 0;
+}
+
+.cs-expanded body { overflow: hidden; }
+
+.cs-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+  cursor: pointer;
+}
+
+.cs-wrap.locked .cs-canvas { cursor: none; }
+
+/* A plus with a dark outline, readable on sky, floor and crates alike. */
+.cs-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  background:
+    linear-gradient(#FFFAFA, #FFFAFA) center / 2px 100% no-repeat,
+    linear-gradient(#FFFAFA, #FFFAFA) center / 100% 2px no-repeat;
+  filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000);
+}
+
+
+.cs-help {
+  position: absolute;
+  left: 50%;
+  bottom: 1rem;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  padding: 0.6rem 0.9rem;
+  border-radius: 10px;
+  background: rgba(30, 27, 29, 0.82);
+  color: #FFFAFA;
+  text-align: center;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.9rem;
+}
+
+.cs-help[hidden] { display: none; }
+
+.cs-stick {
+  position: absolute;
+  width: 110px;
+  height: 110px;
+  margin: -55px 0 0 -55px;
+  border-radius: 50%;
+  background: rgba(255, 250, 250, 0.16);
+  border: 2px solid rgba(255, 250, 250, 0.45);
+  pointer-events: none;
+}
+
+.cs-stick[hidden] { display: none; }
+
+.cs-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46px;
+  height: 46px;
+  margin: -23px 0 0 -23px;
+  border-radius: 50%;
+  background: rgba(255, 250, 250, 0.7);
+}
+
+#app .game button.cs-jump {
+  position: absolute;
+  right: 1rem;
+  bottom: calc(var(--hand-w) * 0.96 + 0.5rem);
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  padding: 0;
+  background: rgba(30, 27, 29, 0.6);
+  color: #FFFAFA;
+  border: 2px solid rgba(255, 250, 250, 0.5);
+  touch-action: none;
+}
+
+#app .game button.cs-jump[hidden] { display: none; }
+
+#app .game button.cs-expand {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.6rem;
+  background: rgba(30, 27, 29, 0.6);
+  color: #FFFAFA;
+  border-color: rgba(255, 250, 250, 0.4);
+}
+
+#app .game button.cs-class-btn {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.6rem;
+  background: rgba(30, 27, 29, 0.6);
+  color: #FFFAFA;
+  border-color: rgba(255, 250, 250, 0.4);
+}
+
+/* The deck in the right hand. */
+.cs-hand-box {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--hand-w);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.cs-hand-box.tap {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.cs-hand {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  margin-bottom: -6%; /* the wrist runs off the bottom edge */
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.35));
+}
+
+.cs-flick { opacity: 0; }
+
+.cs-hand.throw .cs-flick {
+  animation: cs-flick 0.22s ease-out;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cs-hand.throw .cs-hand-body {
+  animation: cs-recoil 0.22s ease-out;
+}
+
+@keyframes cs-flick {
+  0% { opacity: 1; transform: rotate(-16deg) translate(0, 0) scale(1); }
+  100% { opacity: 0; transform: rotate(-60deg) translate(-90px, -150px) scale(0.35); }
+}
+
+@keyframes cs-recoil {
+  0%, 100% { transform: translate(0, 0); }
+  35% { transform: translate(-6px, -10px) rotate(-2deg); }
+}
+
+/* Slow throwers see the next card come ready under the crosshair. */
+.cs-reload {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 18px);
+  width: 36px;
+  height: 4px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cs-reload[hidden] { display: none; }
+
+.cs-reload > div {
+  height: 100%;
+  background: #FFFAFA;
+}
+
+/* The dummy's health bar and the damage numbers, placed over the 3D view each frame. */
+.cs-hp {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 70px;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(30, 27, 29, 0.7);
+  border: 1px solid rgba(255, 250, 250, 0.6);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cs-hp[hidden], .cs-dmg[hidden] { display: none; }
+
+.cs-hp-fill {
+  height: 100%;
+  background: #6fcf6a;
+  transition: width 0.15s;
+}
+
+.cs-dmg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-weight: 800;
+  font-size: 1.35rem;
+  color: #FFFAFA;
+  text-shadow: 0 0 3px #000, 0 2px 2px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-dmg {
+  animation: cs-dmg 1.1s ease-out forwards;
+}
+
+.cs-dmg.big {
+  font-size: 2rem;
+  color: #ffd25e;
+}
+
+@keyframes cs-dmg {
+  0% { opacity: 0; scale: 0.6; }
+  15% { opacity: 1; scale: 1.15; }
+  30% { scale: 1; }
+  70% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* The class menu. */
+.cs-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  padding: 1rem;
+  background: rgba(30, 27, 29, 0.78);
+  color: #FFFAFA;
+  overflow-y: auto;
+}
+
+.cs-menu[hidden] { display: none; }
+
+.cs-menu h3 { margin: 0; }
+
+.cs-classes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.7rem;
+  width: min(100%, 680px);
+}
+
+#app .game button.cs-class {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.45rem;
+  padding: 0.9rem;
+  text-align: left;
+  border-radius: 12px;
+  background: #4d464a;
+  color: #FFFAFA;
+  border: 2px solid transparent;
+  height: auto;
+}
+
+#app .game button.cs-class.chosen { border-color: #FFFAFA; }
+
+.cs-class-name { font-weight: 700; font-size: 1.05rem; }
+
+.cs-stat {
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.cs-pips { display: inline-flex; gap: 3px; }
+
+.cs-pips > span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 250, 250, 0.6);
+}
+
+.cs-pips > span.on { background: #FFFAFA; border-color: #FFFAFA; }
+
+.cs-class-note { font-size: 0.85rem; opacity: 0.8; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-hand.throw .cs-flick, .cs-hand.throw .cs-hand-body { animation: none; }
+}
