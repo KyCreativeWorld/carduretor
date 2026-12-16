@@ -17,6 +17,10 @@ const Cosmetics = (() => {
   const toHex = c => `#${c.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('')}`;
   const mix = (a, b, t) => toHex(rgb(a).map((v, i) => v + (rgb(b)[i] - v) * t)); // t = how much of b
   const rgba = (hex, a) => `rgba(${rgb(hex).join(', ')}, ${a})`;
+  const luminance = hex => {
+    const [r, g, b] = rgb(hex).map(v => v / 255).map(v => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
   const url = svg => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 
   // A small repeatable random sequence, so a tile looks the same every time.
@@ -48,25 +52,86 @@ const Cosmetics = (() => {
       + `</style>${body}</svg>`);
   }
 
-  // A tile of little five-petal flowers in `color`, with lighter centers.
-  function flowers(color, { tile, alpha, seed = 7 }) {
+  // A tile of flower sprigs scattered as spots: each a curved green stem with leaves and a
+  // five-petal flower in `color` (with a lighter center). Spots are placed apart so they
+  // don't overlap, at random sizes and tilts; ones near an edge also draw on the far side so
+  // the tile repeats without seams.
+  function sprigs(color, { tile, alpha, seed = 7, count = 5 }) {
     const rand = seeded(seed);
-    const spots = [[0.25, 0.27, 0.15], [0.74, 0.7, 0.11], [0.78, 0.18, 0.07], [0.2, 0.8, 0.08]];
-    const center = mix(color, '#ffffff', 0.55);
-    let body = '';
-    for (const [fx, fy, fr] of spots) {
-      const cx = fx * tile, cy = fy * tile, r = fr * tile, turn = Math.floor(rand() * 72);
+    const center = mix(color, '#ffffff', 0.6);
+    const stemColor = '#4f8f46', leafColor = '#5fa653', veinColor = '#3d7336';
+    const spots = [];
+    for (let tries = 0; spots.length < count && tries < 400; tries++) {
+      const x = rand() * tile, y = rand() * tile, size = tile * (0.2 + rand() * 0.1);
+      const far = spots.every(o => {
+        const dx = Math.min(Math.abs(o.x - x), tile - Math.abs(o.x - x));
+        const dy = Math.min(Math.abs(o.y - y), tile - Math.abs(o.y - y));
+        return Math.hypot(dx, dy) > (o.size + size) * 0.62;
+      });
+      if (far) spots.push({ x, y, size, tilt: -35 + rand() * 70, bend: (rand() < 0.5 ? -1 : 1) * (0.15 + rand() * 0.2), leafSide: rand() < 0.5 ? -1 : 1, turn: rand() * 72 });
+    }
+    const f = n => n.toFixed(1);
+    const sprig = ({ size, tilt, bend, leafSide, turn }) => {
+      // drawn upright around (0, 0): stem from the bottom (0, h/2) up to the flower at (0, -h/2)
+      const h = size, r = size * 0.24, top = -h / 2 + r * 0.6, bottom = h / 2;
+      const cx = bend * h; // stem curve
+      const stem = `<path d="M0 ${f(bottom)}Q${f(cx)} ${f((top + bottom) / 2)} 0 ${f(top)}" fill="none" stroke="${stemColor}" stroke-width="${f(Math.max(1, size * 0.045))}" stroke-linecap="round"/>`;
+      const leaf = (t, side, len) => {
+        // a leaf leaving the stem at fraction t (0 = bottom, 1 = top)
+        const y = bottom + (top - bottom) * t, x = cx * 2 * t * (1 - t);
+        const ang = side * (50 + 15 * t);
+        return `<g transform="translate(${f(x)} ${f(y)}) rotate(${f(ang)})">`
+          + `<path d="M0 0Q${f(len * 0.35)} ${f(-len * 0.5)} 0 ${f(-len)}Q${f(-len * 0.35)} ${f(-len * 0.5)} 0 0Z" fill="${leafColor}"/>`
+          + `<path d="M0 0L0 ${f(-len * 0.85)}" stroke="${veinColor}" stroke-width="${f(Math.max(0.5, size * 0.015))}"/></g>`;
+      };
       let petals = '';
       for (let i = 0; i < 5; i++) {
-        petals += `<ellipse cx="0" cy="${(-r * 0.55).toFixed(1)}" rx="${(r * 0.36).toFixed(1)}" ry="${(r * 0.55).toFixed(1)}" transform="rotate(${i * 72})"/>`;
+        petals += `<ellipse cx="0" cy="${f(-r * 0.55)}" rx="${f(r * 0.4)}" ry="${f(r * 0.58)}" transform="rotate(${i * 72})"/>`;
       }
-      body += `<g transform="translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${turn})"><g fill="${color}">${petals}</g>`
-        + `<circle r="${(r * 0.26).toFixed(1)}" fill="${center}"/></g>`;
+      const flower = `<g transform="translate(0 ${f(top)}) rotate(${f(turn)})"><g fill="${color}">${petals}</g><circle r="${f(r * 0.28)}" fill="${center}"/></g>`;
+      return `<g transform="rotate(${f(tilt)})">${stem}${leaf(0.3, leafSide, size * 0.32)}${leaf(0.55, -leafSide, size * 0.26)}${flower}</g>`;
+    };
+    let body = '';
+    for (const sp of spots) {
+      const art = sprig(sp);
+      for (const ox of [-tile, 0, tile]) {
+        for (const oy of [-tile, 0, tile]) {
+          const x = sp.x + ox, y = sp.y + oy;
+          if (x < -sp.size || x > tile + sp.size || y < -sp.size || y > tile + sp.size) continue;
+          body += `<g transform="translate(${f(x)} ${f(y)})">${art}</g>`;
+        }
+      }
     }
     return url(`<svg xmlns="http://www.w3.org/2000/svg" width="${tile}" height="${tile}" viewBox="0 0 ${tile} ${tile}"><g opacity="${alpha}">${body}</g></svg>`);
   }
 
   const solid = c => `linear-gradient(${c}, ${c})`;
+
+  // Pearl: a soft rainbow sheen stretched over the whole surface, slowly sliding back and
+  // forth (the SVG has no size, so it fills the surface).
+  function pearl(alpha) {
+    const stops = ['#ffd6ec', '#d6e8ff', '#d9ffe9', '#fff3cf', '#f0d9ff', '#ffd6ec']
+      .map((c, i, all) => `<stop offset="${(i / (all.length - 1)).toFixed(2)}" stop-color="${c}"/>`).join('');
+    return url(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none"><style>`
+      + `.p{animation:m 9s ease-in-out infinite alternate}@keyframes m{to{transform:translateX(-100px)}}`
+      + `@media (prefers-reduced-motion:reduce){.p{animation:none}}</style>`
+      + `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="0.35">${stops}</linearGradient>`
+      + `<linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.5"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>`
+      + `<rect class="p" x="0" y="0" width="200" height="100" fill="url(#g)" opacity="${alpha}"/>`
+      + `<rect width="100" height="100" fill="url(#w)" opacity="${(alpha * 0.5).toFixed(2)}"/></svg>`);
+  }
+
+  // Honeycomb: a tile of pointy-top hexagons (radius r) outlined in `line`, the middle one filled with `fill`.
+  function honeycomb({ r, line, fill, width, alpha }) {
+    const w = Math.sqrt(3) * r, h = 3 * r;
+    const hex = (cx, cy) => Array.from({ length: 6 }, (_, k) => {
+      const a = (Math.PI / 180) * (60 * k - 90);
+      return `${(cx + r * Math.cos(a)).toFixed(2)},${(cy + r * Math.sin(a)).toFixed(2)}`;
+    }).join(' ');
+    const cells = [[0, 0], [w, 0], [w / 2, 1.5 * r], [0, h], [w, h]];
+    const body = cells.map(([x, y], i) => `<polygon points="${hex(x, y)}" fill="${i === 2 && fill ? fill : 'none'}" stroke="${line}" stroke-width="${width}"/>`).join('');
+    return url(`<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(2)}" height="${h}" viewBox="0 0 ${w.toFixed(2)} ${h}"><g opacity="${alpha}">${body}</g></svg>`);
+  }
 
   // ---- finishes ----
   function finishLayers(id) {
@@ -88,6 +153,9 @@ const Cosmetics = (() => {
         card: stars({ w: 150, h: 120, count: 7, seed: 31, peak: 0.5, rMin: 1.4, rMax: 2.8 }),
       };
     }
+    if (id === 'pearl') {
+      return { fin: pearl(0.18), soft: pearl(0.08), card: pearl(0.1) };
+    }
     return { fin: 'none', soft: 'none', card: 'none' };
   }
 
@@ -105,11 +173,14 @@ const Cosmetics = (() => {
       };
     }
     if (id === 'floral') {
-      // The bar and buttons get a dark base so the class-colored flowers show; text there is light.
+      // A very dark class color is lifted a little so its flowers still show on black.
+      const bloom = luminance(color) < 0.08 ? mix(color, '#ffffff', 0.3) : color;
+      // Flower sprigs spotted on black (text on it is light). On flash cards the flowers are
+      // dimmer, so the words stay easy to read; behind the page they're faint.
       return {
-        pat: `${flowers(color, { tile: 54, alpha: 0.9 })}, ${solid(mix(color, '#2b2629', 0.84))}`,
-        card: flowers(color, { tile: 84, alpha: 0.2, seed: 13 }),
-        page: flowers(color, { tile: 110, alpha: 0.08, seed: 17 }),
+        pat: `${sprigs(bloom, { tile: 58, alpha: 1, seed: 7, count: 3 })}, ${solid('#000000')}`,
+        card: `${sprigs(bloom, { tile: 150, alpha: 0.4, seed: 13, count: 5 })}, ${solid('#0d0c0d')}`,
+        page: sprigs(bloom, { tile: 190, alpha: 0.1, seed: 17, count: 5 }),
       };
     }
     if (id === 'space') {
@@ -122,6 +193,14 @@ const Cosmetics = (() => {
         pat: `${starsStrong}, ${aura(0.45, 0.3)}, ${solid(mix(color, '#120f18', 0.86))}`,
         card: `${starsCard}, ${aura(0.24, 0.16)}, ${solid(mix(color, '#1d1823', 0.9))}`,
         page: `${starsPage}, ${aura(0.1, 0.07)}`,
+      };
+    }
+    if (id === 'honeycomb') {
+      const dark = mix(color, '#000000', 0.4), light = mix(color, '#ffffff', 0.3);
+      return {
+        pat: honeycomb({ r: 11, line: dark, fill: rgba(light, 0.35), width: 1.6, alpha: 0.75 }),
+        card: honeycomb({ r: 18, line: color, fill: rgba(color, 0.35), width: 1.4, alpha: 0.22 }),
+        page: honeycomb({ r: 26, line: color, fill: '', width: 1.2, alpha: 0.07 }),
       };
     }
     return { pat: 'none', card: 'none', page: 'none' };

@@ -43,5 +43,3 @@ Browser extension that quizes you at planned intervals for optimal memorization
 
 Add memorization methods (match, multiple choice, typing, etc.)
 
-Add cosmetics (through earning currency by memorizing in a certain class) Cosmetic ideas: class colors, class backgrounds, class buttons, fonts, animations
-

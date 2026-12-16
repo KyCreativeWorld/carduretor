@@ -19,13 +19,13 @@
  * Do NOT commit your real token.
  *
  * Cardency (the in-game currency) lives in a second tab per person, "Cardency - <name>":
- *   class | device | earned | spent | updated_at | owned | finish | finish_at | pattern | pattern_at
+ *   class | device | earned | spent | updated_at | owned | finish | finish_at | pattern | pattern_at | win | win_at
  * One row per class per device. The numbers only go up; the app and the sheet each keep
  * the larger, so devices can earn offline at the same time. A class's balance is the sum
  * of earned - spent over its rows.
  *   owned: cosmetics bought on that device, comma-separated (only ever grows)
- *   finish / finish_at, pattern / pattern_at: the color finish and pattern last chosen there,
- *   and when (for each, the latest choice on any device wins)
+ *   finish / finish_at, pattern / pattern_at, win / win_at: the color finish, pattern and win
+ *   effect last chosen there, and when (for each, the latest choice on any device wins)
  *
  * Upgrading from the single "Cards" tab: rename that tab to "Cards - <your name>"
  * (the name you'll type in the app) so your cards stay yours.
@@ -35,9 +35,10 @@ const TOKEN = 'CHANGE-ME';
 const API_VERSION = 4; // 2 = folders, 3 = class colors, 4 = Cardency
 const TAB_PREFIX = 'Cards - '; // + the person's name
 const WALLET_PREFIX = 'Cardency - '; // + the person's name
-const WALLET_HEADERS = ['class', 'device', 'earned', 'spent', 'updated_at', 'owned', 'finish', 'finish_at', 'pattern', 'pattern_at'];
-const WALLET_TEXT_COLUMNS = [1, 2, 5, 6, 7, 8, 9, 10];
-const COSMETIC_SLOTS = ['finish', 'pattern']; // each has <slot> and <slot>_at columns
+const COSMETIC_SLOTS = ['finish', 'pattern', 'win']; // each has <slot> and <slot>_at columns, in this order after "owned"
+const WALLET_HEADERS = ['class', 'device', 'earned', 'spent', 'updated_at', 'owned']
+  .concat(...COSMETIC_SLOTS.map(slot => [slot, slot + '_at']));
+const WALLET_TEXT_COLUMNS = WALLET_HEADERS.map((h, i) => i + 1).filter(col => col !== 3 && col !== 4);
 const WALLET_LIMIT = 1e9;
 const MAX_NAME = 30;
 const HEADERS = ['id', 'class', 'set', 'front', 'back', 'status', 'updated_at', 'status_updated_at', 'deleted', 'class_folder', 'set_folder', 'class_color'];
@@ -263,17 +264,18 @@ function walletFromRows_(values, firstRow) {
   values.forEach((r, i) => {
     const device = str_(r[1]).trim();
     if (!device) return;
-    rows.push({
+    const row = {
       class: str_(r[0]), device, earned: walletCount_(r[2]), spent: walletCount_(r[3]), updated_at: toIso_(r[4]),
-      owned: cosmeticList_(r[5]), finish: cosmeticId_(r[6]), finish_at: toIso_(r[7]),
-      pattern: cosmeticId_(r[8]), pattern_at: toIso_(r[9]), _row: firstRow + i, _dirty: false,
-    });
+      owned: cosmeticList_(r[5]), _row: firstRow + i, _dirty: false,
+    };
+    COSMETIC_SLOTS.forEach((slot, k) => { row[slot] = cosmeticId_(r[6 + k * 2]); row[slot + '_at'] = toIso_(r[7 + k * 2]); });
+    rows.push(row);
   });
   return rows;
 }
 
 // Merge a device's rows in: each number becomes the larger of the two, owned cosmetics are
-// combined, and in each slot (finish, pattern) the newer choice wins. Bad rows are skipped.
+// combined, and in each slot (finish, pattern, win) the newer choice wins. Bad rows are skipped.
 function mergeWallet_(rows, incoming, nowIso) {
   const byKey = {};
   rows.forEach(r => { byKey[walletKey_(r.class, r.device)] = r; });
@@ -314,15 +316,14 @@ function mergeWallet_(rows, incoming, nowIso) {
 }
 
 function walletToRow_(r) {
-  return [r.class, r.device, r.earned, r.spent, r.updated_at, (r.owned || []).join(','),
-    r.finish || '', r.finish_at || '', r.pattern || '', r.pattern_at || ''];
+  return [r.class, r.device, r.earned, r.spent, r.updated_at, (r.owned || []).join(',')]
+    .concat(...COSMETIC_SLOTS.map(slot => [r[slot] || '', r[slot + '_at'] || '']));
 }
 
 function publicWallet_(r) {
-  return {
-    class: r.class, device: r.device, earned: r.earned, spent: r.spent, owned: r.owned || [],
-    finish: r.finish || '', finish_at: r.finish_at || '', pattern: r.pattern || '', pattern_at: r.pattern_at || '',
-  };
+  const out = { class: r.class, device: r.device, earned: r.earned, spent: r.spent, owned: r.owned || [] };
+  COSMETIC_SLOTS.forEach(slot => { out[slot] = r[slot] || ''; out[slot + '_at'] = r[slot + '_at'] || ''; });
+  return out;
 }
 
 // ====================================================================

@@ -2066,6 +2066,144 @@ button.td-close {
   100% { opacity: 0; transform: translate(var(--dx), calc(var(--up) * -1 + 70vh)) rotate(var(--spin)); }
 }
 
+/* ---------- Win effects (cosmetics; drawn by WIN_EFFECT_DRAW in games.js) ---------- */
+
+/* Balloons float up from the bottom, swaying, each on a string. */
+.balloon {
+  position: absolute;
+  left: var(--x);
+  bottom: -90px;
+  border-radius: 50% 50% 48% 48% / 55% 55% 45% 45%;
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.55) 0 10%, transparent 26%), var(--b);
+  box-shadow: inset -6px -8px 14px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  animation: balloon var(--dur) ease-in var(--delay) forwards;
+}
+
+.balloon::before { /* the knot */
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 8px;
+  height: 7px;
+  margin-left: -4px;
+  background: var(--b);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.balloon::after { /* the string */
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1.5px;
+  height: 46px;
+  margin-top: 4px;
+  background: rgba(255, 250, 250, 0.55);
+  transform-origin: top;
+  animation: balloon-string 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes balloon {
+  0% { opacity: 1; transform: translate(0, 0) rotate(var(--tilt)); }
+  50% { transform: translate(var(--sway), -60vh) rotate(calc(var(--tilt) * -1)); }
+  85% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(var(--sway) * -0.5), -125vh) rotate(var(--tilt)); }
+}
+
+@keyframes balloon-string {
+  from { transform: rotate(-8deg); }
+  to { transform: rotate(8deg); }
+}
+
+/* Petals drift down from the top, tumbling. */
+.petal {
+  position: absolute;
+  left: var(--x);
+  top: -24px;
+  border-radius: 80% 0 80% 0;
+  opacity: 0;
+  animation: petal var(--dur) linear var(--delay) forwards;
+}
+
+@keyframes petal {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0) rotateX(0); }
+  10% { opacity: 0.95; }
+  50% { transform: translate(calc(var(--dx) * -0.6), 50vh) rotate(calc(var(--spin) * 0.5)) rotateX(180deg); }
+  85% { opacity: 0.9; }
+  100% { opacity: 0; transform: translate(var(--dx), 105vh) rotate(var(--spin)) rotateX(360deg); }
+}
+
+/* Cardency coins rain down, spinning. */
+.coin-drop {
+  position: absolute;
+  left: var(--x);
+  top: -40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffe89a, #f2b632 55%, #c98a12);
+  box-shadow: inset 0 0 0 2px rgba(150, 95, 0, 0.55);
+  color: #6b4500;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: normal;
+  font-weight: 800;
+  opacity: 0;
+  animation: coin-fall var(--dur) cubic-bezier(0.45, 0, 0.9, 0.6) var(--delay) forwards, coin-flip var(--flip) linear infinite;
+}
+
+@keyframes coin-fall {
+  0% { opacity: 1; top: -40px; }
+  88% { opacity: 1; }
+  100% { opacity: 0; top: 104vh; }
+}
+
+@keyframes coin-flip {
+  0%, 100% { transform: scaleX(1); }
+  50% { transform: scaleX(0.12); }
+}
+
+/* Fireworks: a rocket climbs to its spot, then sparks burst out and fall away. */
+.rocket {
+  position: absolute;
+  left: var(--x);
+  top: 100vh;
+  width: 4px;
+  height: 14px;
+  margin-left: -2px;
+  border-radius: 2px;
+  opacity: 0;
+  box-shadow: 0 6px 10px rgba(255, 230, 160, 0.6);
+  animation: rocket 0.55s ease-out var(--delay) forwards;
+}
+
+@keyframes rocket {
+  0% { opacity: 1; top: 100vh; }
+  90% { opacity: 1; }
+  100% { opacity: 0; top: var(--y); }
+}
+
+.spark {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  opacity: 0;
+  box-shadow: 0 0 8px 1px rgba(255, 240, 200, 0.55);
+  animation: spark 1.5s cubic-bezier(0.1, 0.7, 0.3, 1) var(--delay) forwards;
+}
+
+@keyframes spark {
+  0% { opacity: 1; transform: rotate(var(--a)) translateX(0) scale(1.2); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--a)) translateX(var(--d)) translateY(26px) scale(0.5); }
+}
+
 .defeat-vignette {
   position: absolute;
   inset: 0;
@@ -2930,11 +3068,12 @@ button.td-close {
 /* ---------- Cosmetics: color finishes and patterns ----------
    Inside a class that uses any, <html> gets "cos", finish-<id> and pattern-<id>, and the
    layers from cosmetics.js as custom properties. A finish sits on top of a pattern.
-   Strong surfaces: the top bar and the class's buttons. Soft: text boxes, list rows and
+   Strong surfaces: the top bar, the Back button and the class's buttons. Soft: text boxes, list rows and
    card tiles (finish only, faint). Flash cards and the page behind get their own faint
    versions, so text stays easy to read whatever the class color. */
 
 .cos .appbar,
+.cos #back,
 .cos #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button) {
   background-image: var(--cos-fin, none), var(--cos-pat, none);
 }
@@ -2958,13 +3097,15 @@ button.td-close {
 
 /* Glass: the surface lets a little of what's behind it through, with a thin bright edge. */
 .finish-glass .appbar,
+.finish-glass #back,
 .finish-glass #app button:not(.open):not(.card-tile):not(.flashcard):not(.cardency-btn):not(.secondary):not(.answer button):not(.game button) {
   -webkit-backdrop-filter: blur(8px) saturate(1.3);
   backdrop-filter: blur(8px) saturate(1.3);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 
-.finish-glass.pattern-none .appbar {
+.finish-glass.pattern-none .appbar,
+.finish-glass.pattern-none #back {
   background-color: color-mix(in srgb, var(--bar) 88%, transparent);
 }
 
@@ -2986,7 +3127,9 @@ button.td-close {
 
 /* Floral and space give the bar and buttons a dark base, so their text is light. */
 .pattern-floral .appbar,
-.pattern-space .appbar {
+.pattern-space .appbar,
+.pattern-floral #back,
+.pattern-space #back {
   --bar-text: #FFFAFA;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
@@ -3020,6 +3163,10 @@ button.td-close {
   opacity: 0.88;
   background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.45) 0 28%, rgba(255, 255, 255, 0.06) 55%);
   box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.45), 0 0 0 2px rgba(255, 250, 250, 0.18);
+}
+
+.swatch.fx-pearl {
+  background-image: linear-gradient(135deg, rgba(255, 214, 236, 0.55), rgba(214, 232, 255, 0.5) 45%, rgba(217, 255, 233, 0.5) 70%, rgba(255, 243, 207, 0.55));
 }
 
 .swatch.fx-glitter {
@@ -3103,6 +3250,33 @@ button.td-close {
 
 #app button.finish-buy:disabled {
   opacity: 0.5;
+}
+
+.win-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-height: 4.5rem;
+  border-radius: 10px;
+  background:
+    radial-gradient(circle at 25% 30%, color-mix(in srgb, var(--fx-color) 45%, transparent) 0 6%, transparent 7%),
+    radial-gradient(circle at 75% 70%, rgba(255, 209, 102, 0.5) 0 5%, transparent 6%),
+    radial-gradient(circle at 70% 25%, rgba(255, 250, 250, 0.35) 0 4%, transparent 5%),
+    var(--bg);
+}
+
+#app .win-preview button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 34px;
+  padding: 0.2em 0.7em;
+}
+
+#app .win-preview button .icon {
+  width: 0.9rem;
+  height: 0.9rem;
 }
 
 .cos-preview {

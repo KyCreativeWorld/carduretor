@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.9.1';
+const APP_VERSION = '1.9.3';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -265,14 +265,17 @@ function renderCosmetics(cards) {
   const base = color || '#4d464a'; // the bar's color when the class has none
   const owned = Cardency.owned(cls);
   const wallet = Cardency.balance(cls);
-  const chosen = { finish: Cardency.finishOf(cls), pattern: Cardency.patternOf(cls) };
+  const chosen = { finish: Cardency.finishOf(cls), pattern: Cardency.patternOf(cls), win: Cardency.winEffectOf(cls) };
 
   // A tile per cosmetic, previewed with what the class uses in the other slot.
   const tile = item => {
     const have = owned.has(item.id);
     const short = item.price - wallet;
     const look = { ...chosen, [item.slot]: item.id };
-    const preview = h('div', {
+    const preview = item.slot === 'win'
+      ? h('div', { className: 'win-preview', style: `--fx-color:${base}` },
+        h('button', { type: 'button', className: 'small secondary', onclick: () => playOutcome('win', item.id, color) }, icon('play'), 'Preview'))
+      : h('div', {
       className: 'cos-preview', 'aria-hidden': 'true',
       style: `--fx-color:${base};--fx-text:${readableOn(base)}`,
     },
@@ -281,7 +284,7 @@ function renderCosmetics(cards) {
       h('div', { className: 'fp-strong fp-btn' }, 'Play'),
       h('div', { className: 'fp-soft fp-box' }, 'Text')),
     h('div', { className: 'fp-card' }, 'Flash card'));
-    Cosmetics.apply(preview, { ...look, color });
+    if (item.slot !== 'win') Cosmetics.apply(preview, { ...look, color });
     let action;
     if (item.id === chosen[item.slot]) action = h('span', { className: 'finish-using' }, icon('check'), 'Using');
     else if (have) action = h('button', { className: 'small', onclick: () => { Cardency.choose(cls, item.id); render(); } }, 'Use');
@@ -301,13 +304,16 @@ function renderCosmetics(cards) {
 
   show(
     titleWithWallet(title('Cosmetics'), cls),
-    h('p', { className: 'hint' }, `Spend ${cls}'s Cardency on looks for ${cls}. Study its cards to earn more. ${cls} can use one finish and one pattern at a time.`),
+    h('p', { className: 'hint' }, `Spend ${cls}'s Cardency on looks for ${cls}. Study its cards to earn more. ${cls} can use one of each kind at a time.`),
     section('Color finish'),
     h('p', { className: 'hint finish-hint' }, 'A coat on the class color: the top bar, the color dot, the class\'s buttons, its text boxes and its flash cards.'),
     h('ul', { className: 'finish-list' }, FINISHES.map(tile)),
     section('Pattern'),
     h('p', { className: 'hint finish-hint' }, 'A design in the class color: the top bar, the page behind it, the class\'s buttons and its flash cards (kept light there, so cards stay easy to read).'),
     h('ul', { className: 'finish-list' }, PATTERNS.map(tile)),
+    section('Win effect'),
+    h('p', { className: 'hint finish-hint' }, 'The celebration when you win a game with this class\'s cards. Tap Preview to watch one.'),
+    h('ul', { className: 'finish-list' }, WIN_EFFECTS.map(tile)),
   );
 }
 

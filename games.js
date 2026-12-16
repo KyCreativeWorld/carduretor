@@ -240,7 +240,10 @@ function renderGameResults() {
   if (outcome && !game.results.celebrated) { // once, not again on Back / Forward
     game.results.celebrated = true;
     if (game.results.winBonus) Cardency.float(game.results.winBonus, null, 'win bonus');
-    playOutcome(outcome);
+    // A win plays the win effect of the class most of the cards are from, in its color.
+    const cls = mainClass(game.cards);
+    const color = (game.cards.find(c => c.class === cls && c.class_color) || {}).class_color || '';
+    playOutcome(outcome, Cardency.winEffectOf(cls), color);
   }
 }
 
@@ -403,7 +406,9 @@ function clearOutcome() {
   if (app) app.classList.remove('outcome-win', 'outcome-lose');
 }
 
-function playOutcome(outcome) {
+// The win or lose animation over the screen. A win plays `effect` (a win effect cosmetic:
+// confetti, balloons, petals, coins or fireworks) in `color` (default: the accent).
+function playOutcome(outcome, effect = 'confetti', color = '') {
   const app = document.getElementById('app');
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   app.classList.remove('outcome-win', 'outcome-lose');
@@ -414,24 +419,9 @@ function playOutcome(outcome) {
 
   const layer = h('div', { className: `outcome-layer ${outcome}`, 'aria-hidden': 'true' });
   if (outcome === 'win') {
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#FFFAFA';
-    const colors = [accent, '#ffd166', '#6fd99a', '#8fd3ff', '#ff8fb1', '#FFFAFA'];
-    for (let i = 0; i < 90; i++) {
-      const bit = h('i', { className: 'confetti' });
-      const fromLeft = i % 2 === 0;
-      bit.style.cssText = [
-        `--x:${fromLeft ? 4 + Math.random() * 18 : 78 + Math.random() * 18}vw`,
-        `--dx:${(fromLeft ? 1 : -1) * (10 + Math.random() * 40)}vw`,
-        `--up:${30 + Math.random() * 45}vh`,
-        `--spin:${(Math.random() < 0.5 ? -1 : 1) * (360 + Math.random() * 720)}deg`,
-        `--delay:${Math.random() * 0.35}s`,
-        `--dur:${1.9 + Math.random() * 1.1}s`,
-        `background:${colors[i % colors.length]}`,
-        `width:${6 + Math.random() * 6}px`,
-        `height:${8 + Math.random() * 8}px`,
-      ].join(';');
-      layer.append(bit);
-    }
+    const accent = /^#[0-9a-fA-F]{6}$/.test(color) ? color
+      : getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#FFFAFA';
+    (WIN_EFFECT_DRAW[effect] || WIN_EFFECT_DRAW.confetti)(layer, accent);
   } else {
     layer.append(h('div', { className: 'defeat-vignette' }));
     for (let i = 0; i < 26; i++) {
@@ -441,5 +431,101 @@ function playOutcome(outcome) {
     }
   }
   document.body.append(layer);
-  setTimeout(() => layer.remove(), OUTCOME_MS + 400);
+  setTimeout(() => layer.remove(), OUTCOME_MS + 900);
 }
+
+// Win effects: each fills the outcome layer with pieces that animate (see "Win effects" in styles.css).
+const WIN_EFFECT_DRAW = (() => {
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const pick = list => list[Math.floor(Math.random() * list.length)];
+  const piece = (cls, vars) => { // an <i> with these style properties
+    const el = h('i', { className: cls });
+    el.style.cssText = Object.entries(vars).map(([k, v]) => `${k}:${v}`).join(';');
+    return el;
+  };
+  return {
+    confetti(layer, accent) {
+      const colors = [accent, '#ffd166', '#6fd99a', '#8fd3ff', '#ff8fb1', '#FFFAFA'];
+      for (let i = 0; i < 90; i++) {
+        const fromLeft = i % 2 === 0;
+        layer.append(piece('confetti', {
+          '--x': `${fromLeft ? rnd(4, 22) : rnd(78, 96)}vw`,
+          '--dx': `${(fromLeft ? 1 : -1) * rnd(10, 50)}vw`,
+          '--up': `${rnd(30, 75)}vh`,
+          '--spin': `${(Math.random() < 0.5 ? -1 : 1) * rnd(360, 1080)}deg`,
+          '--delay': `${rnd(0, 0.35)}s`,
+          '--dur': `${rnd(1.9, 3)}s`,
+          background: colors[i % colors.length],
+          width: `${rnd(6, 12)}px`,
+          height: `${rnd(8, 16)}px`,
+        }));
+      }
+    },
+    balloons(layer, accent) {
+      const colors = [accent, Cosmetics.mix(accent, '#ffffff', 0.35), Cosmetics.mix(accent, '#000000', 0.25), Cosmetics.mix(accent, '#ffffff', 0.6), '#ffd166'];
+      for (let i = 0; i < 16; i++) {
+        const size = rnd(38, 60);
+        layer.append(piece('balloon', {
+          '--x': `${(i / 16) * 100 + rnd(-3, 3)}vw`,
+          '--sway': `${rnd(-6, 6)}vw`,
+          '--tilt': `${rnd(-12, 12)}deg`,
+          '--delay': `${rnd(0, 0.9)}s`,
+          '--dur': `${rnd(2.8, 3.8)}s`,
+          '--b': colors[i % colors.length],
+          width: `${size}px`,
+          height: `${size * 1.2}px`,
+        }));
+      }
+    },
+    petals(layer, accent) {
+      const colors = [accent, Cosmetics.mix(accent, '#ffffff', 0.4), Cosmetics.mix(accent, '#ffffff', 0.7), Cosmetics.mix(accent, '#000000', 0.2)];
+      for (let i = 0; i < 70; i++) {
+        const size = rnd(9, 16);
+        layer.append(piece('petal', {
+          '--x': `${rnd(-5, 100)}vw`,
+          '--dx': `${rnd(-18, 18)}vw`,
+          '--spin': `${(Math.random() < 0.5 ? -1 : 1) * rnd(180, 540)}deg`,
+          '--delay': `${rnd(0, 1.2)}s`,
+          '--dur': `${rnd(2.4, 3.6)}s`,
+          background: pick(colors),
+          width: `${size}px`,
+          height: `${size * 0.75}px`,
+        }));
+      }
+    },
+    coins(layer) {
+      for (let i = 0; i < 40; i++) {
+        const size = rnd(20, 32);
+        const coin = piece('coin-drop', {
+          '--x': `${rnd(0, 96)}vw`,
+          '--delay': `${rnd(0, 1.1)}s`,
+          '--dur': `${rnd(1.6, 2.6)}s`,
+          '--flip': `${rnd(0.35, 0.7)}s`,
+          width: `${size}px`,
+          height: `${size}px`,
+          'font-size': `${size * 0.55}px`,
+        });
+        coin.textContent = 'C';
+        layer.append(coin);
+      }
+    },
+    fireworks(layer, accent) {
+      const colors = [accent, Cosmetics.mix(accent, '#ffffff', 0.45), '#ffd166', '#FFFAFA'];
+      for (let burst = 0; burst < 6; burst++) {
+        const x = rnd(15, 85), y = rnd(14, 52), delay = burst * 0.42 + rnd(0, 0.2);
+        const color = burst % 2 ? '#ffd166' : accent;
+        layer.append(piece('rocket', { '--x': `${x}vw`, '--y': `${y}vh`, '--delay': `${delay}s`, background: color }));
+        const sparks = 32;
+        for (let i = 0; i < sparks; i++) {
+          layer.append(piece('spark', {
+            '--x': `${x}vw`, '--y': `${y}vh`,
+            '--a': `${(i / sparks) * 360 + rnd(-4, 4)}deg`,
+            '--d': `${rnd(90, 170)}px`,
+            '--delay': `${delay + 0.55}s`,
+            background: i % 3 ? color : pick(colors),
+          }));
+        }
+      }
+    },
+  };
+})();

@@ -24,23 +24,32 @@ const CARDENCY = {
   winBonus: 5,
 };
 
-// Cosmetics, in two slots (see cosmetics.js for how they look):
+// Cosmetics, in three slots (see cosmetics.js and playOutcome in games.js for how they look):
 //   finish:  a coat on the class color (top bar, color dot, class buttons, text boxes, flash cards)
 //   pattern: a design in the class color (top bar, page background, class buttons, flash cards)
+//   win:     the celebration when a game with the class's cards is won
 // The first of each slot is the free default. Each costs more than the one before it.
 const COSMETICS = [
   { id: 'plain', slot: 'finish', name: 'Plain', price: 0, note: 'The class color as it is.' },
   { id: 'gloss', slot: 'finish', name: 'Gloss', price: 150, note: 'A soft, polished shine.' },
   { id: 'glass', slot: 'finish', name: 'Glass', price: 400, note: 'Lightly frosted, with a bright edge.' },
   { id: 'glitter', slot: 'finish', name: 'Glitter', price: 1000, note: 'Tiny sparkles that twinkle like stars.' },
+  { id: 'pearl', slot: 'finish', name: 'Pearl', price: 1500, note: 'A soft rainbow sheen that slowly shifts.' },
   { id: 'none', slot: 'pattern', name: 'None', price: 0, note: 'No design.' },
   { id: 'plaid', slot: 'pattern', name: 'Plaid', price: 300, note: 'Crossing stripes in shades of the class color.' },
-  { id: 'floral', slot: 'pattern', name: 'Floral', price: 600, note: 'Little flowers in the class color.' },
+  { id: 'floral', slot: 'pattern', name: 'Floral', price: 600, note: 'Flowers on stems with leaves, spotted on black. The flowers are the class color.' },
   { id: 'space', slot: 'pattern', name: 'Space', price: 1200, note: 'A glowing aura in the class color, with blinking stars.' },
+  { id: 'honeycomb', slot: 'pattern', name: 'Honeycomb', price: 1500, note: 'Hexagons in shades of the class color.' },
+  { id: 'confetti', slot: 'win', name: 'Confetti', price: 0, note: 'Confetti bursts in from both sides.' },
+  { id: 'balloons', slot: 'win', name: 'Balloons', price: 250, note: 'Balloons in shades of the class color float up.' },
+  { id: 'petals', slot: 'win', name: 'Petal shower', price: 500, note: 'Petals in the class color drift down.' },
+  { id: 'coins', slot: 'win', name: 'Coin rain', price: 800, note: 'Spinning Cardency coins rain down.' },
+  { id: 'fireworks', slot: 'win', name: 'Fireworks', price: 1500, note: 'Fireworks burst in the class color and gold.' },
 ];
-const COSMETIC_SLOTS = { finish: 'plain', pattern: 'none' }; // slot -> its free default
+const COSMETIC_SLOTS = { finish: 'plain', pattern: 'none', win: 'confetti' }; // slot -> its free default
 const FINISHES = COSMETICS.filter(c => c.slot === 'finish');
 const PATTERNS = COSMETICS.filter(c => c.slot === 'pattern');
+const WIN_EFFECTS = COSMETICS.filter(c => c.slot === 'win');
 
 const Cardency = (() => {
   const KEY = 'carduretor_cardency';
@@ -56,11 +65,14 @@ const Cardency = (() => {
     .map(x => String(x).trim()).filter(x => BY_ID.has(x) && !FREE.has(x)))].sort();
   const slotId = (slot, v) => (BY_ID.has(String(v)) && BY_ID.get(String(v)).slot === slot ? String(v) : '');
   const stamp = v => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT/.test(v) ? v : '');
-  const cleanRow = r => ({
-    earned: count(r.earned), spent: count(r.spent), owned: ownedList(r.owned),
-    finish: slotId('finish', r.finish), finish_at: stamp(r.finish_at),
-    pattern: slotId('pattern', r.pattern), pattern_at: stamp(r.pattern_at),
-  });
+  const cleanRow = r => {
+    const row = { earned: count(r.earned), spent: count(r.spent), owned: ownedList(r.owned) };
+    for (const slot of Object.keys(COSMETIC_SLOTS)) {
+      row[slot] = slotId(slot, r[slot]);
+      row[`${slot}_at`] = stamp(r[`${slot}_at`]);
+    }
+    return row;
+  };
 
   const count = v => {
     const n = Math.floor(Number(v));
@@ -143,6 +155,7 @@ const Cardency = (() => {
   }
   const finishOf = cls => using(cls, 'finish');
   const patternOf = cls => using(cls, 'pattern');
+  const winEffectOf = cls => using(cls, 'win');
 
   function setSlot(m, id) {
     const { slot } = BY_ID.get(id);
@@ -254,5 +267,5 @@ const Cardency = (() => {
     setTimeout(() => el.remove(), 2000); // in case animations are off
   }
 
-  return Object.assign(api, { earn, transfer, balance, rows, applyServer, reset, owned, finishOf, patternOf, choose, buy, badge, coin, float });
+  return Object.assign(api, { earn, transfer, balance, rows, applyServer, reset, owned, using, finishOf, patternOf, winEffectOf, choose, buy, badge, coin, float });
 })();

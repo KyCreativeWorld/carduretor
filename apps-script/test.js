@@ -287,7 +287,7 @@ test('wallet: bad rows are skipped, numbers cleaned', () => {
   api.mergeWallet_(rows, [null, 'x', W('Bio', '', 5, 0), W('Bio', 'd', -4, 'abc'), W('Bio', 'e', 2.9, 1e12), W('Bio', 'f', 0, 0)], NOW);
   assert.strictEqual(rows.length, 1);
   assert.deepStrictEqual([rows[0].device, rows[0].earned, rows[0].spent], ['e', 2, 1e9]);
-  assert.strictEqual(JSON.stringify(api.walletToRow_(rows[0])), JSON.stringify(['Bio', 'e', 2, 1e9, NOW, '', '', '', '', '']));
+  assert.strictEqual(JSON.stringify(api.walletToRow_(rows[0])), JSON.stringify(['Bio', 'e', 2, 1e9, NOW, '', '', '', '', '', '', '']));
 });
 
 test('wallet: cosmetics combine, and the newest finish choice wins', () => {
@@ -315,6 +315,16 @@ test('wallet: the pattern slot is kept apart from the finish slot', () => {
   assert.deepStrictEqual([rows[0].pattern, rows[0].finish], ['floral', 'plain'], 'older pattern loses, newer finish wins');
   const out = api.walletToRow_(rows[0]);
   assert.strictEqual(JSON.stringify([out[8], out[9]]), JSON.stringify(['floral', T(5)]));
+});
+
+test('wallet: the win effect slot syncs like the others', () => {
+  const rows = api.walletFromRows_([['Bio', 'phone', 900, 250, T(1), 'balloons', '', '', '', '', 'balloons', T(2)]], 2);
+  assert.deepStrictEqual([rows[0].win, rows[0].win_at], ['balloons', T(2)]);
+  api.mergeWallet_(rows, [{ class: 'Bio', device: 'phone', earned: 900, spent: 750, owned: ['petals'], win: 'petals', win_at: T(4) }], NOW);
+  assert.deepStrictEqual([rows[0].win, rows[0].owned.join()], ['petals', 'balloons,petals']);
+  const out = api.walletToRow_(rows[0]);
+  assert.strictEqual(out.length, 12);
+  assert.strictEqual(JSON.stringify([out[10], out[11]]), JSON.stringify(['petals', T(4)]));
 });
 
 let failed = 0;
