@@ -4291,3 +4291,58 @@ button.td-close {
   0% { opacity: 1; scale: 0.2; }
   100% { opacity: 0; scale: 1.6; }
 }
+
+/* Card Stealer's setup screen */
+.cs-stealer-set {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  width: min(100%, 480px);
+  padding: 0.8rem 1rem;
+  border-radius: 12px;
+  background: #4d464a;
+}
+.cs-stealer-set .cs-set-row { grid-template-columns: 8rem 1fr; }
+
+/* The class menu's Fight button */
+#app .game button.cs-fight { min-width: 9rem; font-size: 1.05rem; }
+
+/* The flash card at a stack, large in the middle of the view (the mouse is free to click) */
+.cs-quiz {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(94%, 760px);
+  max-height: min(86%, 640px);
+  gap: 0.8rem;
+  padding: 1rem 1.25rem 1.25rem;
+  border-radius: 16px;
+  background: rgba(51, 47, 49, 0.97);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+.cs-quiz-head { font-size: 0.95rem; }
+#app .game button.cs-quiz-close {
+  width: 2.4rem;
+  height: 2.4rem;
+  padding: 0;
+  justify-content: center;
+  font-size: 1.5rem;
+  line-height: 1;
+  border-radius: 50%;
+}
+.cs-quiz-side { font-size: 0.8rem; }
+.cs-quiz-face {
+  font-size: clamp(1.2rem, 3.2vw, 1.8rem);
+  line-height: 1.35;
+  min-height: 4.5rem;
+  padding: 1rem;
+  border-radius: 12px;
+  background: #4d464a;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.cs-choices { gap: 0.6rem; }
+#app .game button.cs-choice { min-height: 3.4rem; padding: 0.6rem 0.8rem; font-size: 1.05rem; background: #3d383b; }
+#app .game button.cs-choice:not(:disabled):hover { border-color: rgba(255, 250, 250, 0.6); }
+.cs-quiz-keys { margin: 0; font-size: 0.8rem; opacity: 0.7; text-align: center; }
+@media (max-width: 520px) { .cs-choices { grid-template-columns: 1fr; } }

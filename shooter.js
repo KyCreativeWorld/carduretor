@@ -11,7 +11,7 @@
 //   Phone:    drag on the left side to move (a stick appears under your thumb), drag on the
 //             right side to look, tap the deck to throw, Jump jumps, Slide slides, Scope
 //             zooms the sniper.
-// Modes: Test (a dummy), Fight (one enemy) and Card Stealer (a big map: steal four card stacks
+// Modes: Test (a dummy), and under Play: Duel (one enemy; 'fight' in the code) and Card Stealer (a big map: steal four card stacks
 // by answering flash cards at them, past five roaming enemies; E at a stack shows a card,
 // 1-4 answers it, F flips it).
 // A thrown card flies so you can see it, but the hit counts the moment it leaves your hand.
@@ -59,10 +59,10 @@ const csAbility = id => CS_ABILITIES.find(a => a.id === id) || CS_ABILITIES[2];
 const CS_DASH_SPEED = 26, CS_DASH_S = 0.16;  // m/s; how long the burst lasts
 const CS_MAGIC_SPEED = 32;   // m/s the magic card flies
 const CS_MAGIC_RANGE = 40;   // it bursts only on something within this
-const CS_MAGIC_RADIUS = 5;   // you're flung if you're this near the burst
-const CS_MAGIC_PUSH = 20;    // m/s it flings you at (right at the burst; half that at the edge)
-const CS_MAGIC_UP = 13;      // the most of that which goes upward (about 3 m high)
-const CS_BOOST_S = 0.9;      // seconds the fling's extra speed takes to fade
+const CS_MAGIC_RADIUS = 6;   // you're flung if you're this near the burst
+const CS_MAGIC_PUSH = 34;    // m/s it flings you at (right at the burst; half that at the edge)
+const CS_MAGIC_UP = 19;      // the most of that which goes upward (about 7 m high)
+const CS_BOOST_S = 1.2;      // seconds the fling's extra speed takes to fade
 
 // =====================================================================
 // Small math helpers (column-major 4x4 matrices, as WebGL expects)
@@ -922,6 +922,7 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
     mode, player: { x: at.x, y: 0, z: at.z, vy: 0, ground: true }, yaw: at.yaw, pitch: 0,
     dummy: csNewDummy(), enemy: mode === 'fight' ? csNewEnemy() : null,
     myHp: CS_PLAYER_HP, over: null, endShown: false, fightTime: 0,
+    started: false, // set by Fight on the class menu: the round runs from then on
     ...(stealer ? {
       rules: { ...rules },
       enemies: CS_STEALER.enemies.map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass())),
@@ -1068,6 +1069,7 @@ function csRender(box, api) {
     [1, 2, 3, 4, 5].map(i => h('span', { className: i <= n ? 'on' : '' })));
   const openMenu = which => {
     if (!which && (!d.mode || d.over)) which = d.over ? 'end' : 'main'; // nothing to go back to
+    else if (!which && !d.started) which = 'class'; // the round starts with Fight
     d.menu = which || null;
     menu.hidden = !which;
     help.hidden = !!which || document.pointerLockElement === canvas;
@@ -1078,22 +1080,59 @@ function csRender(box, api) {
       if (document.pointerLockElement === canvas) document.exitPointerLock();
     }
     menu.dataset.menu = which || '';
+    const item = (label, note, run, extra = {}) => h('button', { type: 'button', className: 'cs-mode', onclick: run, ...extra },
+      h('span', { className: 'cs-mode-name' }, label), h('span', { className: 'cs-mode-note' }, note));
     if (which === 'main') {
-      const item = (label, note, run, extra = {}) => h('button', { type: 'button', className: 'cs-mode', onclick: run, ...extra },
-        h('span', { className: 'cs-mode-name' }, label), h('span', { className: 'cs-mode-note' }, note));
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Card Shooter'),
         h('div', { className: 'cs-modes' },
-          d.mode && !d.over ? item('Resume', `Back to ${d.mode === 'fight' ? 'the fight' : d.mode === 'stealer' ? 'Card Stealer' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
+          d.mode && !d.over && d.started ? item('Resume', `Back to ${d.mode === 'fight' ? 'the duel' : d.mode === 'stealer' ? 'Card Stealer' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
           item('Test', 'Practice in the arena with a target dummy.', () => startMode('test'), { 'data-mode': 'test' }),
-          item('Fight', 'Face an enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
-          item('Card Stealer', `Steal 4 card stacks by answering ${settings.stealer.need} flash cards right at each, past 5 enemies. (Rules in Settings.)`, () => startMode('stealer'), { 'data-mode': 'stealer' }),
+          item('Play', 'A duel, or Card Stealer.', () => openMenu('play'), { 'data-mode': 'play' }),
           item('How to move', 'Jumping, sliding and dodging.', () => openMenu('moves'), { 'data-mode': 'moves' }),
           item('Settings', 'Look sensitivity and the crosshair.', () => openMenu('settings'), { 'data-mode': 'settings' }),
           item('Exit', 'Leave Card Shooter.', () => { retired = true; leaveGame(); }, { 'data-mode': 'exit' })),
       );
       const first = menu.querySelector('.cs-mode');
       if (first) first.focus({ preventScroll: true });
+    } else if (which === 'play') {
+      // Play: the games against enemies.
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, 'Play'),
+        h('div', { className: 'cs-modes' },
+          item('Duel', 'Face one enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
+          item('Card Stealer', 'Steal 4 card stacks by answering your flash cards at them, past 5 enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' })),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('main') }, 'Back')),
+      );
+      menu.querySelector('.cs-mode').focus({ preventScroll: true });
+    } else if (which === 'stealer-setup') {
+      // Card Stealer's rules, set before the game starts (kept for next time).
+      const sr = settings.stealer;
+      const choice = (label, options, get, set) => {
+        const group = h('div', { className: 'cs-seg', role: 'group', 'aria-label': label },
+          options.map(([value, name]) => h('button', {
+            type: 'button', className: 'cs-seg-btn', 'data-value': String(value), 'aria-pressed': String(get() === value),
+            onclick: e => {
+              set(value);
+              group.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+              csSaveSettings(settings);
+            },
+          }, name)));
+        return h('div', { className: 'cs-set-row' }, h('span', {}, label), group);
+      };
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, 'Card Stealer'),
+        h('p', { className: 'cs-end-note' }, 'Steal all 4 card stacks to win. At a stack, answer flash cards right to take it (they don’t have to be in a row). 5 enemies roam the map, and everyone comes back after a knockout.'),
+        h('div', { className: 'cs-stealer-set' },
+          choice('Cards per stack', [[5, '5'], [10, '10']], () => sr.need, v => { sr.need = v; }),
+          choice('Answer by', [['choice', 'Multiple choice'], ['flip', 'Flip the card']], () => sr.answer, v => { sr.answer = v; }),
+          choice('Knocked out', [[false, 'Keep everything'], [true, 'Enemies can retake']], () => sr.retake, v => { sr.retake = v; })),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('play') }, 'Back'),
+          h('button', { type: 'button', className: 'primary cs-continue', onclick: () => startMode('stealer') }, 'Continue')),
+      );
+      menu.querySelector('.cs-continue').focus({ preventScroll: true });
     } else if (which === 'moves') {
       const key = (pc, phone) => coarse ? phone : pc;
       const tip = (name, how) => h('li', {}, h('strong', {}, name), ' ', how);
@@ -1130,14 +1169,14 @@ function csRender(box, api) {
           ? `You beat the enemy in ${Math.round(d.fightTime)} seconds with ${d.myHp} health left.`
           : `The enemy had ${d.enemy.hp} of ${CS_ENEMY_HP} health left.`),
         h('div', { className: 'cs-menu-actions' },
-          h('button', { type: 'button', className: 'primary', onclick: () => startMode('fight') }, 'Fight again'),
+          h('button', { type: 'button', className: 'primary', onclick: () => startMode('fight') }, 'Duel again'),
           h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
       );
       menu.querySelector('button').focus({ preventScroll: true });
     } else if (which === 'class') {
       menu.replaceChildren(
         h('h3', {}, 'Choose your class'),
-        h('p', { className: 'cs-class-hint' }, 'Pick a movement ability below, then a class to play.'),
+        h('p', { className: 'cs-class-hint' }, 'Pick a class and a movement ability, then Fight.'),
         h('div', { className: 'cs-classes' }, CS_CLASSES.map(c => h('button', {
           type: 'button',
           className: 'cs-class' + (c.id === d.klass ? ' chosen' : ''),
@@ -1159,6 +1198,8 @@ function csRender(box, api) {
         h('span', { className: 'cs-ability-opt-name' }, a.name),
         h('span', { className: 'cs-ability-opt-key' }, abilityKeys(a) + (a.cooldown ? ` · ${a.cooldown} s cooldown` : ' · no cooldown')),
         h('span', { className: 'cs-class-note' }, a.note)))),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'primary cs-fight', onclick: () => fightNow() }, 'Fight')),
       );
       const chosen = menu.querySelector('.cs-class.chosen');
       if (chosen) chosen.focus({ preventScroll: true });
@@ -1185,14 +1226,16 @@ function csRender(box, api) {
     menu.querySelectorAll('.cs-ability-opt').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.ability === id)));
     showAbility();
   };
+  // Choosing a class only marks it; Fight starts (or goes back to) the round.
   const pick = id => {
     d.klass = id;
     cooldown = 0;
     bloom = 0;
     try { localStorage.setItem(CS_CLASS_KEY, id); } catch {}
     showClassBtn();
-    openMenu(null);
+    menu.querySelectorAll('.cs-class').forEach(b => b.classList.toggle('chosen', b.dataset.class === id));
   };
+  const fightNow = () => { d.started = true; openMenu(null); };
   menuBtn.addEventListener('click', () => openMenu(d.menu === 'main' ? null : 'main'));
   classBtn.addEventListener('click', () => openMenu(d.menu === 'class' ? null : 'class'));
   settingsBtn.addEventListener('click', () => openMenu(d.menu === 'settings' ? null : 'settings'));
@@ -1242,20 +1285,6 @@ function csRender(box, api) {
     };
     custom.addEventListener('input', () => setColor(custom.value));
     const times = v => `${v.toFixed(2)}×`;
-    // A row of choices for one Card Stealer rule.
-    const choice = (label, options, get, set) => {
-      const group = h('div', { className: 'cs-seg', role: 'group', 'aria-label': label },
-        options.map(([value, name]) => h('button', {
-          type: 'button', className: 'cs-seg-btn', 'data-value': String(value), 'aria-pressed': String(get() === value),
-          onclick: e => {
-            set(value);
-            group.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
-            save();
-          },
-        }, name)));
-      return h('div', { className: 'cs-set-row' }, h('span', {}, label), group);
-    };
-    const sr = st.stealer;
     menu.replaceChildren(
       h('h3', {}, 'Settings'),
       h('div', { className: 'cs-settings' },
@@ -1278,19 +1307,10 @@ function csRender(box, api) {
           toggle('Dark outline', () => ch.outline, v => { ch.outline = v; }),
           toggle('Grow with spread', () => ch.dynamic, v => { ch.dynamic = v; }),
         ),
-        h('section', { className: 'cs-stealer-set' },
-          h('h4', {}, 'Card Stealer'),
-          h('p', { className: 'cs-set-note' }, stealer && !d.over
-            ? 'These take effect when your next Card Stealer game starts.'
-            : 'Set these before a Card Stealer game starts.'),
-          choice('Cards per stack', [[5, '5'], [10, '10']], () => sr.need, v => { sr.need = v; }),
-          choice('Answer by', [['choice', 'Multiple choice'], ['flip', 'Flip the card']], () => sr.answer, v => { sr.answer = v; }),
-          choice('Knocked out', [[false, 'Keep everything'], [true, 'Enemies can retake']], () => sr.retake, v => { sr.retake = v; }),
-        ),
       ),
       h('div', { className: 'cs-menu-actions' },
         h('button', { type: 'button', className: 'secondary', onclick: () => {
-          Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)));
+          Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)), { stealer: settings.stealer }); // (Card Stealer's rules live on its own screen)
           csSaveSettings(settings);
           csStyleCrosshair(crosshair, settings.ch, 0);
           renderSettings();
@@ -1441,15 +1461,29 @@ function csRender(box, api) {
   // The flash card at a stack: { stack, card, choices (multiple choice) or flipped (flip),
   // picked, result: null | 1 | 0, until (when the next card comes up) }.
   let quiz = null;
-  const closeQuiz = () => { quiz = null; quizBox.hidden = true; quizBox.replaceChildren(); };
+  // Closing returns to the game. When the player closed it (×, E or Esc) the mouse is taken
+  // again for looking, where the browser allows that; otherwise a click on the view does it.
+  const closeQuiz = (byPlayer = false) => {
+    quiz = null; quizBox.hidden = true; quizBox.replaceChildren();
+    if (byPlayer && !coarse && canvas.requestPointerLock && document.pointerLockElement !== canvas && !d.menu) {
+      try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch {}
+    }
+    help.hidden = document.pointerLockElement === canvas || !!d.menu || coarse;
+    if (!d.menu) canvas.focus({ preventScroll: true });
+  };
   const openQuiz = st => {
     const card = nextCard();
     const backs = [...new Set(api.cards.map(c => plain(c.back)).filter(b => b && b !== plain(card.back)))];
     // Multiple choice needs other answers to choose from; with too few, the card is flipped instead.
     const choices = d.rules.answer === 'choice' && backs.length >= 1
       ? shuffle([plain(card.back), ...shuffle(backs).slice(0, 3)]) : null;
+    const first = !quiz;
     quiz = { stack: st, card, choices, flipped: false, picked: null, result: null, until: 0 };
     drawQuiz();
+    // The card fills much of the screen and frees the mouse to click an answer (without
+    // opening the menu, as losing the mouse otherwise would).
+    if (first && document.pointerLockElement === canvas) document.exitPointerLock();
+    help.hidden = true;
   };
   const answerQuiz = (result, picked = null) => {
     if (!quiz || quiz.result !== null) return;
@@ -1468,7 +1502,7 @@ function csRender(box, api) {
     const n = d.stacks.indexOf(st) + 1;
     const head = h('div', { className: 'cs-quiz-head' },
       h('span', {}, `Stack ${n} · ${st.count} of ${d.rules.need}`),
-      h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card', onclick: () => closeQuiz() }, '×', kbd('E')));
+      h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card and go back to the game', title: 'Back to the game (E or Esc)', onclick: () => closeQuiz(true) }, '×'));
     const face = h('div', { className: 'cs-quiz-face' }, ...richText(!choices && flipped ? card.back : card.front));
     let rows;
     if (choices) {
@@ -1489,7 +1523,9 @@ function csRender(box, api) {
         h('button', { type: 'button', className: 'cs-choice missed', disabled: result !== null, onclick: () => answerQuiz(0) }, kbd('2'), h('span', {}, 'I missed it')));
     }
     quizBox.className = 'cs-quiz' + (result === 1 ? ' right' : result === 0 ? ' wrong' : '');
-    quizBox.replaceChildren(head, h('div', { className: 'cs-quiz-side' }, !choices && flipped ? 'Back' : 'Front'), face, rows);
+    quizBox.replaceChildren(head, h('div', { className: 'cs-quiz-side' }, !choices && flipped ? 'Back' : 'Front'), face, rows,
+      coarse ? null : h('p', { className: 'cs-quiz-keys' }, choices ? 'Click an answer or press 1–4. Esc, E or × goes back to the game.'
+        : (flipped ? 'Press 1 if you got it, 2 if you missed it. ' : 'Press F to flip. ') + 'Esc, E or × goes back to the game.'));
     quizBox.hidden = false;
   }
   // After an answer shows for a moment: the stack is stolen, or the next card comes up.
@@ -1507,7 +1543,7 @@ function csRender(box, api) {
     } else openQuiz(st);
   };
   const toggleQuiz = () => {
-    if (quiz) { closeQuiz(); return; }
+    if (quiz) { closeQuiz(true); return; }
     const st = stackHere();
     if (st) openQuiz(st);
   };
@@ -1570,9 +1606,10 @@ function csRender(box, api) {
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.key !== 'Escape') return;
     if (e.key === 'Escape') {
       if (d.menu === 'end') return;
-      if (quiz && !d.menu && document.pointerLockElement !== canvas) { e.preventDefault(); closeQuiz(); return; }
+      if (quiz && !d.menu) { e.preventDefault(); closeQuiz(true); return; }
       if (performance.now() - escMenuAt < 400) return; // the same Esc already opened the menu
-      if (d.menu === 'moves' || (d.menu === 'settings' && !d.mode)) { e.preventDefault(); openMenu('main'); return; }
+      if (d.menu === 'stealer-setup') { e.preventDefault(); openMenu('play'); return; }
+      if (d.menu === 'moves' || d.menu === 'play' || (d.menu === 'settings' && !d.mode) || (d.menu === 'class' && !d.started)) { e.preventDefault(); openMenu('main'); return; }
       if (d.menu) { e.preventDefault(); openMenu(null); return; }
       // (Esc with the mouse free opens the menu.)
       if (d.mode && document.pointerLockElement !== canvas) { e.preventDefault(); openMenu('main'); return; }
@@ -1611,8 +1648,9 @@ function csRender(box, api) {
   const onLockChange = () => {
     const locked = document.pointerLockElement === canvas;
     wrap.classList.toggle('locked', locked);
-    help.hidden = locked || !!d.menu;
+    help.hidden = locked || !!d.menu || !!quiz;
     if (!locked) { keys.clear(); firing = false; scoped = false; }
+    if (!locked && quiz) return; // the flash card freed the mouse on purpose
     // While playing, the browser takes the first Esc to free the mouse (the page never sees
     // that key press), so losing the mouse that way opens the menu, as Esc should.
     if (!locked && !d.menu && !d.over && !retired && canvas.isConnected) { openMenu('main'); escMenuAt = performance.now(); }
@@ -1627,7 +1665,7 @@ function csRender(box, api) {
   // pressed while the first is held: throwing while holding the zoom.
   canvas.addEventListener('mousedown', e => {
     canvas.focus({ preventScroll: true });
-    if (d.menu) return;
+    if (d.menu || quiz) return;
     if (document.pointerLockElement === canvas) {
       if (e.button === 0) startFiring();
       else if (e.button === 2 && klass().scope) scoped = true;
