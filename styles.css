@@ -3368,7 +3368,7 @@ button.td-close {
 /* ---------- Card Shooter ---------- */
 
 .cs-wrap {
-  --hand-w: min(36%, 250px);
+  --hand-w: min(26%, 170px);
   position: relative;
   width: 100%;
   height: min(70vh, 640px);
@@ -3401,21 +3401,83 @@ button.td-close {
 
 .cs-wrap.locked .cs-canvas { cursor: none; }
 
-/* A plus with a dark outline, readable on sky, floor and crates alike. */
+/* The crosshair: a zero-size point in the middle; its pieces are placed around it. Sizes and
+   colors come from the player's settings (see csStyleCrosshair in shooter.js). */
 .cs-crosshair {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 22px;
-  height: 22px;
-  transform: translate(-50%, -50%);
+  width: 0;
+  height: 0;
   pointer-events: none;
-  background:
-    linear-gradient(#FFFAFA, #FFFAFA) center / 2px 100% no-repeat,
-    linear-gradient(#FFFAFA, #FFFAFA) center / 100% 2px no-repeat;
-  filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000);
+  opacity: var(--ch-op, 1);
+  z-index: 1;
 }
 
+.cs-crosshair .ch-piece {
+  position: absolute;
+  display: none;
+  background: var(--ch-color, #FFFAFA);
+}
+
+.cs-crosshair.outline .ch-piece { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85); }
+
+.cs-crosshair.style-cross .ch-line { display: block; }
+.cs-crosshair .ch-line.t, .cs-crosshair .ch-line.b { width: var(--ch-thick); height: var(--ch-len); left: calc(var(--ch-thick) / -2); }
+.cs-crosshair .ch-line.t { bottom: var(--ch-gap); }
+.cs-crosshair .ch-line.b { top: var(--ch-gap); }
+.cs-crosshair .ch-line.l, .cs-crosshair .ch-line.r { height: var(--ch-thick); width: var(--ch-len); top: calc(var(--ch-thick) / -2); }
+.cs-crosshair .ch-line.l { right: var(--ch-gap); }
+.cs-crosshair .ch-line.r { left: var(--ch-gap); }
+
+.cs-crosshair.style-dot .ch-dot, .cs-crosshair.with-dot .ch-dot { display: block; }
+.cs-crosshair .ch-dot {
+  width: var(--ch-dot);
+  height: var(--ch-dot);
+  left: calc(var(--ch-dot) / -2);
+  top: calc(var(--ch-dot) / -2);
+  border-radius: 50%;
+}
+
+.cs-crosshair.style-circle .ch-ring { display: block; }
+.cs-crosshair .ch-ring {
+  width: var(--ch-ring);
+  height: var(--ch-ring);
+  left: calc(var(--ch-ring) / -2);
+  top: calc(var(--ch-ring) / -2);
+  border-radius: 50%;
+  background: none;
+  border: var(--ch-thick) solid var(--ch-color, #FFFAFA);
+  box-sizing: border-box;
+}
+
+.cs-crosshair.outline .ch-ring { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(0, 0, 0, 0.85); }
+
+/* Zoomed in (Heavy Handed Player): a round scope, dark around the edges. */
+.cs-scope {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cs-scope[hidden] { display: none; }
+
+.cs-scope-lens {
+  width: min(86%, 86vh);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: 0 0 0 200vmax rgba(10, 9, 10, 0.92), inset 0 0 40px 12px rgba(0, 0, 0, 0.55);
+  border: 3px solid #111;
+  background:
+    linear-gradient(#111, #111) center / 2px 100% no-repeat,
+    linear-gradient(#111, #111) center / 100% 2px no-repeat;
+}
+
+.cs-wrap.zoomed .cs-crosshair,
+.cs-wrap.zoomed .cs-hand-box { visibility: hidden; }
 
 .cs-help {
   position: absolute;
@@ -3465,7 +3527,7 @@ button.td-close {
 #app .game button.cs-jump {
   position: absolute;
   right: 1rem;
-  bottom: calc(var(--hand-w) * 0.96 + 0.5rem);
+  bottom: calc(var(--hand-w) * 1.1 + 0.5rem);
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -3487,19 +3549,27 @@ button.td-close {
   border-color: rgba(255, 250, 250, 0.4);
 }
 
-#app .game button.cs-class-btn {
+.cs-top-left {
   position: absolute;
   top: 0.6rem;
   left: 0.6rem;
+  display: flex;
+  gap: 0.4rem;
+  z-index: 3;
+}
+
+#app .game .cs-top-left button.cs-settings-btn { padding-inline: 0.55rem; }
+
+#app .game .cs-top-left button {
   background: rgba(30, 27, 29, 0.6);
   color: #FFFAFA;
   border-color: rgba(255, 250, 250, 0.4);
 }
 
-/* The deck in the right hand. */
+/* The pixel art deck in the bottom right. */
 .cs-hand-box {
   position: absolute;
-  right: 0;
+  right: 4%;
   bottom: 0;
   width: var(--hand-w);
   pointer-events: none;
@@ -3512,35 +3582,50 @@ button.td-close {
   cursor: pointer;
 }
 
-.cs-hand {
-  display: block;
-  width: 100%;
-  height: auto;
-  overflow: visible;
-  margin-bottom: -6%; /* the wrist runs off the bottom edge */
-  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.35));
+.cs-deck {
+  position: relative;
+  aspect-ratio: var(--deck-ratio);
+  margin-bottom: -18%; /* held low, partly below the edge */
+  transform: rotate(-8deg);
+  transform-origin: bottom right;
 }
 
-.cs-flick { opacity: 0; }
+.cs-deck canvas {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.cs-deck-body {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.25));
+}
+
+.cs-flick {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--flick-w);
+  opacity: 0;
+}
 
 .cs-hand.throw .cs-flick {
-  animation: cs-flick 0.22s ease-out;
-  transform-box: fill-box;
-  transform-origin: center;
+  animation: cs-flick 0.2s steps(4, end);
 }
 
-.cs-hand.throw .cs-hand-body {
-  animation: cs-recoil 0.22s ease-out;
+.cs-hand.throw .cs-deck-body {
+  animation: cs-recoil 0.2s steps(3, end);
 }
 
 @keyframes cs-flick {
-  0% { opacity: 1; transform: rotate(-16deg) translate(0, 0) scale(1); }
-  100% { opacity: 0; transform: rotate(-60deg) translate(-90px, -150px) scale(0.35); }
+  0% { opacity: 1; transform: translate(0, 0) rotate(0) scale(1); }
+  100% { opacity: 0; transform: translate(-90%, -120%) rotate(-30deg) scale(0.4); }
 }
 
 @keyframes cs-recoil {
   0%, 100% { transform: translate(0, 0); }
-  35% { transform: translate(-6px, -10px) rotate(-2deg); }
+  40% { transform: translate(-4%, 6%); }
 }
 
 /* Slow throwers see the next card come ready under the crosshair. */
@@ -3619,7 +3704,7 @@ button.td-close {
 .cs-menu {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3683,5 +3768,186 @@ button.td-close {
 .cs-class-note { font-size: 0.85rem; opacity: 0.8; }
 
 @media (prefers-reduced-motion: reduce) {
-  .cs-hand.throw .cs-flick, .cs-hand.throw .cs-hand-body { animation: none; }
+  .cs-hand.throw .cs-flick, .cs-hand.throw .cs-deck-body { animation: none; }
+}
+
+/* Jump and Scope (phone): round buttons on the right. */
+#app .game button.cs-scope-btn {
+  position: absolute;
+  right: calc(1rem + 84px);
+  bottom: calc(var(--hand-w) * 1.1 + 0.5rem);
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  padding: 0;
+  background: rgba(30, 27, 29, 0.6);
+  color: #FFFAFA;
+  border: 2px solid rgba(255, 250, 250, 0.5);
+  touch-action: none;
+}
+
+#app .game button.cs-scope-btn[hidden] { display: none; }
+#app .game button.cs-scope-btn[aria-pressed="true"] { background: rgba(255, 250, 250, 0.85); color: #1e1b1d; }
+
+.cs-kind {
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  vertical-align: middle;
+  background: rgba(255, 250, 250, 0.16);
+}
+
+/* Settings */
+.cs-menu { justify-content: flex-start; }
+.cs-menu > h3 { margin-top: auto; }
+.cs-menu > :last-child { margin-bottom: auto; }
+
+.cs-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+  width: min(100%, 680px);
+}
+
+.cs-settings section {
+  display: flex;
+  flex-direction: column;
+  align-self: start;
+  gap: 0.45rem;
+  padding: 0.9rem;
+  border-radius: 12px;
+  background: #4d464a;
+}
+
+.cs-settings h4 { margin: 0 0 0.2rem; }
+
+.cs-set-row {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr auto;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.9rem;
+}
+
+.cs-set-row > :nth-child(2):last-child { grid-column: 2 / 4; }
+.cs-set-row output { min-width: 3.2rem; text-align: right; font-variant-numeric: tabular-nums; }
+.cs-set-row input[type="range"] { width: 100%; }
+.cs-check input { justify-self: end; grid-column: 3; width: 1.2rem; height: 1.2rem; }
+
+.cs-seg { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+
+#app .game button.cs-seg-btn {
+  min-height: 0;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.85rem;
+  background: rgba(255, 250, 250, 0.1);
+  color: #FFFAFA;
+  border: 1px solid rgba(255, 250, 250, 0.35);
+}
+
+#app .game button.cs-seg-btn[aria-pressed="true"] { background: #FFFAFA; color: #1e1b1d; }
+
+.cs-colors { display: flex; gap: 0.35rem; flex-wrap: wrap; align-items: center; }
+
+#app .game button.cs-color {
+  width: 1.6rem;
+  height: 1.6rem;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(0, 0, 0, 0.4);
+}
+
+#app .game button.cs-color[aria-pressed="true"] { outline: 2px solid #FFFAFA; outline-offset: 2px; }
+
+.cs-colors input[type="color"] { width: 2rem; height: 1.7rem; padding: 0; border: none; background: none; }
+
+.cs-ch-preview {
+  position: relative;
+  height: 70px;
+  border-radius: 8px;
+  background: linear-gradient(#99b8d6 0 50%, #6a6467 50% 100%);
+  overflow: hidden;
+}
+
+.cs-menu-actions { display: flex; gap: 0.6rem; justify-content: center; }
+
+/* Main menu and the end of a fight */
+.cs-title { font-family: Georgia, 'Times New Roman', serif; font-size: 1.6rem; }
+
+.cs-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(100%, 360px);
+}
+
+#app .game button.cs-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  height: auto;
+  padding: 0.75rem 1rem;
+  text-align: left;
+  border-radius: 12px;
+  background: #4d464a;
+  color: #FFFAFA;
+  border: 2px solid transparent;
+}
+
+#app .game button.cs-mode:hover,
+#app .game button.cs-mode:focus-visible { border-color: #FFFAFA; }
+
+.cs-mode-name { font-weight: 700; font-size: 1.05rem; }
+.cs-mode-note { font-size: 0.85rem; opacity: 0.8; }
+
+.cs-end-note { margin: 0; text-align: center; max-width: 34ch; }
+
+/* Fight: your health, bottom left */
+.cs-me {
+  position: absolute;
+  left: 0.8rem;
+  bottom: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 10px;
+  background: rgba(30, 27, 29, 0.7);
+  color: #FFFAFA;
+  font-size: 0.85rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.cs-me[hidden] { display: none; }
+
+.cs-me-bar {
+  width: min(28vw, 140px);
+  height: 9px;
+  border-radius: 5px;
+  background: rgba(255, 250, 250, 0.2);
+  overflow: hidden;
+}
+
+.cs-me-fill { height: 100%; background: #6fcf6a; transition: width 0.15s; }
+.cs-me.low .cs-me-fill { background: #ef4444; }
+.cs-me-num { min-width: 2ch; font-variant-numeric: tabular-nums; }
+
+.cs-hurt {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: inset 0 0 90px 30px rgba(220, 30, 30, 0.75);
+}
+
+.cs-hurt.on { animation: cs-hurt 0.45s ease-out; }
+
+@keyframes cs-hurt {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
 }

@@ -1,27 +1,44 @@
-// Card Shooter: a first person 3D arena where you throw playing cards. You hold a deck in
-// your right hand; a class (picked from a menu) sets how often you can throw and how hard each
-// card hits. A practice dummy stands in the arena: it has CS_DUMMY_HP health, falls over at 0
-// and gets back up. Damage numbers fade in and out where a card hits.
-//   Computer: click the view to take the mouse, then click to throw (hold to keep throwing);
-//             WASD or the arrow keys move, the mouse looks, Space jumps, Shift runs, C opens
-//             the class menu, Esc lets go of the mouse.
+// Card Shooter: a first person 3D arena where you throw playing cards. A pixel art deck sits in
+// the bottom right of the view. Each class throws like a kind of gun (SMG, sniper, AR): how
+// often, how hard, how accurately, how much it kicks. A practice dummy stands in the arena:
+// it has CS_DUMMY_HP health, falls over at 0 and gets back up. Damage numbers fade in and out
+// where a card hits. A settings menu sets look sensitivity and the crosshair.
+//   Computer: click the view to take the mouse, then click to throw (hold to keep throwing with
+//             the SMG and AR); right click (hold) zooms the sniper. WASD or the arrow keys move,
+//             the mouse looks, Space jumps (again in the air to double jump), Shift runs,
+//             C opens the class menu, M the main menu, Esc lets go of the mouse.
 //   Phone:    drag on the left side to move (a stick appears under your thumb), drag on the
-//             right side to look, tap the deck to throw, the Jump button jumps.
-// A thrown card flies so you can see it, but the hit counts the moment it leaves your hand
-// (whatever is under the crosshair). Drawn with plain WebGL (no libraries) so it works offline.
-// Registered in GAMES (see games.js).
+//             right side to look, tap the deck to throw, Jump jumps (tap again in the air to double jump), Scope
+//             zooms the sniper.
+// A thrown card flies so you can see it, but the hit counts the moment it leaves your hand.
+// Drawn with plain WebGL (no libraries) so it works offline. Registered in GAMES (see games.js).
 
 // =====================================================================
 // Classes
 // =====================================================================
 
-// speed is out of 5: how often the class can throw (CS_INTERVAL gives the seconds between throws).
+// Each class throws like a kind of gun. speed is out of 5 (shown as dots); interval is the
+// seconds between throws. Aim: a card leaves within `spread` radians of the crosshair; each
+// throw adds `bloom` (up to maxSpread), which settles back when you stop. recoil kicks the
+// view up; it eases back down. auto: hold to keep throwing. scope: hold to zoom in (sniper).
 const CS_CLASSES = [
-  { id: 'speed', name: 'Speed Dealer', speed: 5, damage: 15, note: 'Quick flicks, light hits.' },
-  { id: 'heavy', name: 'Heavy Handed Player', speed: 1, damage: 150, note: 'Slow throws that hit like a truck.' },
-  { id: 'poker', name: 'Poker Face', speed: 3, damage: 25, note: 'Steady, middle of the road.' },
+  {
+    id: 'speed', name: 'Speed Dealer', kind: 'SMG', speed: 5, damage: 15,
+    interval: 0.09, auto: true, spread: 0.02, bloom: 0.006, maxSpread: 0.065, recoil: 0.007,
+    note: 'Sprays cards like an SMG. Hold to throw; the spray widens the longer you hold.',
+  },
+  {
+    id: 'heavy', name: 'Heavy Handed Player', kind: 'Sniper', speed: 1, damage: 150,
+    interval: 1.4, auto: false, spread: 0.06, bloom: 0, maxSpread: 0.06, recoil: 0.07, scope: 4,
+    note: 'A sniper: one card per click. Zoom in to throw dead on; without the scope it wanders.',
+  },
+  {
+    id: 'poker', name: 'Poker Face', kind: 'AR', speed: 3, damage: 25,
+    interval: 0.16, auto: true, spread: 0.004, bloom: 0.004, maxSpread: 0.035, recoil: 0.012,
+    note: 'An AR: accurate in short bursts, drifts if you hold it.',
+  },
 ];
-const CS_INTERVAL = { 1: 1.5, 2: 1.05, 3: 0.65, 4: 0.4, 5: 0.25 };
+const CS_MOVE_SPREAD = 0.015, CS_AIR_SPREAD = 0.03; // extra spread while moving / in the air
 const CS_CLASS_KEY = 'carduretor_shooter_class';
 const csClass = id => CS_CLASSES.find(c => c.id === id) || CS_CLASSES[0];
 
@@ -101,14 +118,16 @@ const CS_EYE = 1.6;       // eye height above the feet
 const CS_RADIUS = 0.35;   // how wide the player is
 const CS_STEP = 0.4;      // ledges this low are stepped up onto
 const CS_WALK = 4.5, CS_RUN = 7.5, CS_JUMP = 5.2, CS_GRAVITY = 14;
-const CS_START = { x: 0, z: 4 };
+const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
+const CS_FIGHT_PLAYER = { x: 0, z: 22, yaw: 0 };     // Fight: the two sides of the arena
+const CS_FIGHT_ENEMY = { x: 0, z: -22, yaw: Math.PI };
 const CS_DUMMY_AT = { x: 0, z: -4 };
 const CS_DUMMY_HP = 150;
 
 // Box kinds, for the shader: 0 floor (grid lines), 1 crate (framed), 2 plain (bands every
 // meter), 3 target (rings), 4 card (class color back with a white border), 5 plain, no bands.
 // A box with `ghost` is solid to walk into but not drawn and not hit by cards.
-function csWorld(accent) {
+function csWorld(accent, { dummy = true } = {}) {
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const solids = [];
@@ -122,8 +141,9 @@ function csWorld(accent) {
   box(A, 0, -A, A + 1, CS_WALL_H, A, wall, 2);
 
   // The dummy's footprint, so it can't be walked through (and crates keep clear of it).
+  // (In Fight there's no dummy, but crates still keep clear of its spot, so the arena is the same.)
   const D = CS_DUMMY_AT;
-  box(D.x - 0.32, 0, D.z - 0.32, D.x + 0.32, 2, D.z + 0.32, wall, 2, { ghost: true });
+  if (dummy) box(D.x - 0.32, 0, D.z - 0.32, D.x + 0.32, 2, D.z + 0.32, wall, 2, { ghost: true });
 
   // Pillars in the class color, in a ring.
   const pillar = accent.map(v => v * 0.85);
@@ -149,6 +169,7 @@ function csWorld(accent) {
     const x = (rnd() * 2 - 1) * (A - 3), z = (rnd() * 2 - 1) * (A - 3);
     const s = 0.5 + Math.floor(rnd() * 3) * 0.25; // half size 0.5, 0.75 or 1
     if (Math.hypot(x, z) < 5 || (Math.abs(x) < 2.5 && z < 6 && z > -7) || !clear(x, z, s)) continue;
+    if (Math.hypot(x - CS_FIGHT_PLAYER.x, z - CS_FIGHT_PLAYER.z) < 3.5 || Math.hypot(x - CS_FIGHT_ENEMY.x, z - CS_FIGHT_ENEMY.z) < 3.5) continue;
     box(x - s, 0, z - s, x + s, s * 2, z + s, crate(), 1);
     if (rnd() < 0.35) { // a smaller crate on top
       const t = s * 0.6, ox = (rnd() - 0.5) * (s - t), oz = (rnd() - 0.5) * (s - t);
@@ -173,12 +194,15 @@ const CS_DUMMY_PARTS = (() => {
     { x0: -0.17, y0: 1.64, z0: -0.16, x1: 0.17, y1: 1.97, z1: 0.16, color: burlap, kind: 5 },
   ];
 })();
+// Boxes (in local space, at the origin) moved to (x, y, z) in the world.
+const csPlace = (boxes, x, y, z) => boxes.map(b => ({ x0: b.x0 + x, x1: b.x1 + x, y0: b.y0 + y, y1: b.y1 + y, z0: b.z0 + z, z1: b.z1 + z }));
 const CS_DUMMY_HITBOXES = [
   { x0: -0.32, y0: 0.92, z0: -0.2, x1: 0.32, y1: 1.99, z1: 0.2 },
   { x0: -0.09, y0: 0, z0: -0.09, x1: 0.09, y1: 0.95, z1: 0.09 },
 ];
-// A playing card, lying flat and centered on the origin (long side along z).
-const CS_CARD_PARTS = [{ x0: -0.09, y0: -0.003, z0: -0.125, x1: 0.09, y1: 0.003, z1: 0.125, color: [1, 1, 1], kind: 4 }];
+// A playing card, lying flat and centered on the origin (long side along z). Big enough to see
+// in flight; its face is drawn as pixel art in the shader.
+const CS_CARD_PARTS = [{ x0: -0.11, y0: -0.004, z0: -0.15, x1: 0.11, y1: 0.004, z1: 0.15, color: [1, 1, 1], kind: 4 }];
 
 // The triangles for a list of boxes (plus the floor if asked). `bottoms` adds the underside,
 // which the world never shows but a falling dummy or a flying card does.
@@ -238,6 +262,52 @@ function csMove(p, solids, dx, dz, dt) {
   if (p.y <= floor) { p.y = floor; p.vy = 0; p.ground = true; } else if (p.y > floor + 0.02) p.ground = false;
 }
 
+// Jumping and momentum, for the player and the enemy. On the ground a body moves at the speed
+// it wants (snappy); in the air it keeps the speed it jumped with and can only steer a little
+// (CS_AIR_STEER). The second jump, in the air, is a full jump that swings the movement toward
+// the held direction at once, plus a burst (CS_DASH) that fades over about half a second.
+// Walking off a ledge leaves the double jump still to use.
+const CS_AIR_STEER = 3.5;  // m/s² of steering in the air
+const CS_DASH = 5;         // m/s of extra speed from a double jump
+const CS_DASH_FADE = 6;    // how fast that burst fades (per second)
+
+// Jump (or double jump) toward the unit direction (dirX, dirZ) at `speed` m/s. True if it jumped.
+function csJump(b, dirX, dirZ, speed) {
+  if (b.ground) {
+    b.vy = CS_JUMP; b.ground = false; b.jumps = 1;
+    return true;
+  }
+  if ((b.jumps || 0) >= 2) return false;
+  b.vy = CS_JUMP; b.jumps = 2;
+  if (Math.hypot(dirX, dirZ) > 0.1) {
+    b.vx = dirX * speed; b.vz = dirZ * speed;
+    b.dashX = dirX * CS_DASH; b.dashZ = dirZ * CS_DASH;
+  }
+  return true;
+}
+
+// Move a body for dt, wanting velocity (wantX, wantZ) in m/s. Returns how far it moved.
+function csStep(b, solids, wantX, wantZ, dt) {
+  b.vx = b.vx || 0; b.vz = b.vz || 0; b.dashX = b.dashX || 0; b.dashZ = b.dashZ || 0;
+  if (b.ground) {
+    b.vx = wantX; b.vz = wantZ;
+  } else {
+    const reach = CS_AIR_STEER * dt;
+    b.vx += Math.max(-reach, Math.min(reach, wantX - b.vx));
+    b.vz += Math.max(-reach, Math.min(reach, wantZ - b.vz));
+    if (!b.jumps) b.jumps = 1; // walked off a ledge: the double jump is still there
+  }
+  const fade = Math.exp(-dt * CS_DASH_FADE);
+  b.dashX *= fade; b.dashZ *= fade;
+  const dx = (b.vx + b.dashX) * dt, dz = (b.vz + b.dashZ) * dt, x0 = b.x, z0 = b.z;
+  csMove(b, solids, dx, dz, dt);
+  // Running into something stops that part of the momentum.
+  if (Math.abs(b.x - x0) < Math.abs(dx) * 0.5) { b.vx = 0; b.dashX = 0; }
+  if (Math.abs(b.z - z0) < Math.abs(dz) * 0.5) { b.vz = 0; b.dashZ = 0; }
+  if (b.ground) b.jumps = 0;
+  return Math.hypot(b.x - x0, b.z - z0);
+}
+
 // Where a ray from `o` along unit `dir` first enters box b, or Infinity.
 function csRayBox(o, dir, b) {
   let near = 0, far = Infinity;
@@ -256,8 +326,9 @@ function csRayBox(o, dir, b) {
   return near;
 }
 
-// What a card thrown from `o` along `dir` hits first: { t, what: 'dummy' | 'solid' | 'floor' | null }.
-function csRay(o, dir, solids, dummyStanding) {
+// What a card thrown from `o` along `dir` hits first: { t, what }, where what is 'solid',
+// 'floor', the id of one of `targets` ({ id, boxes: [world boxes] }), or null (nothing in range).
+function csRay(o, dir, solids, targets = []) {
   const range = 80;
   let best = { t: range, what: null };
   if (dir[1] < 0) {
@@ -269,11 +340,10 @@ function csRay(o, dir, solids, dummyStanding) {
     const t = csRayBox(o, dir, b);
     if (t < best.t) best = { t, what: 'solid' };
   }
-  if (dummyStanding) {
-    const D = CS_DUMMY_AT;
-    for (const h of CS_DUMMY_HITBOXES) {
-      const t = csRayBox(o, dir, { x0: h.x0 + D.x, x1: h.x1 + D.x, y0: h.y0, y1: h.y1, z0: h.z0 + D.z, z1: h.z1 + D.z });
-      if (t < best.t) best = { t, what: 'dummy' };
+  for (const target of targets) {
+    for (const b of target.boxes) {
+      const t = csRayBox(o, dir, b);
+      if (t < best.t) best = { t, what: target.id };
     }
   }
   return best;
@@ -285,9 +355,10 @@ function csRay(o, dir, solids, dummyStanding) {
 
 const CS_FALL_S = 0.5, CS_DOWN_S = 3, CS_RISE_S = 0.8;
 
-const csNewDummy = () => ({ hp: CS_DUMMY_HP, state: 'up', t: 0, axis: [1, 0, 0], wobble: 9 });
+const csNewDummy = (hp = CS_DUMMY_HP) => ({ hp, max: hp, state: 'up', t: 0, axis: [1, 0, 0], wobble: 9 });
 
-// A card hits the dummy for `damage`, thrown along `dir`. Returns the damage dealt.
+// A card hits the dummy (or the enemy, which falls the same way) for `damage`, thrown along
+// `dir`. Returns the damage dealt.
 function csHitDummy(dm, damage, dir) {
   if (dm.state !== 'up') return 0;
   const [dx, , dz] = CS_VEC.norm([dir[0], 0, dir[2]]);
@@ -303,13 +374,125 @@ function csStepDummy(dm, dt) {
   dm.t += dt;
   dm.wobble += dt;
   if (dm.state === 'falling' && dm.t >= CS_FALL_S) { dm.state = 'down'; dm.t = 0; }
-  else if (dm.state === 'down' && dm.t >= CS_DOWN_S) { dm.state = 'rising'; dm.t = 0; }
-  else if (dm.state === 'rising' && dm.t >= CS_RISE_S) { Object.assign(dm, csNewDummy()); }
+  else if (dm.state === 'down' && dm.t >= CS_DOWN_S && !dm.stays) { dm.state = 'rising'; dm.t = 0; }
+  else if (dm.state === 'rising' && dm.t >= CS_RISE_S) { Object.assign(dm, csNewDummy(dm.max)); }
   const flat = Math.PI / 2;
   if (dm.state === 'falling') return flat * (dm.t / CS_FALL_S) ** 2;
   if (dm.state === 'down') return flat;
   if (dm.state === 'rising') return flat * (1 - dm.t / CS_RISE_S) ** 3;
   return Math.sin(dm.wobble * 18) * 0.16 * Math.exp(-dm.wobble * 5); // a wobble after a hit
+}
+
+// =====================================================================
+// The enemy (Fight): turns to point at you, walks, and throws cards (no DOM)
+// =====================================================================
+
+const CS_ENEMY_HP = 150, CS_PLAYER_HP = 100;
+const CS_ENEMY = {
+  turn: 3.5,       // radians per second it can turn
+  walk: 3.2,       // m/s
+  near: 6,         // backs off when closer than this
+  far: 14,         // walks in when farther than this (or when it can't see you)
+  react: 0.5,      // seconds it has to see you before it starts throwing
+  interval: 0.75,  // seconds between throws (plus up to 0.35 s at random)
+  spread: 0.045,   // radians
+  damage: 10,
+};
+
+// A card soldier facing +z with its feet at the origin: a playing card for a body, a pale head
+// with two dark eyes, one arm out holding a deck. Legs are drawn apart so they can swing.
+const CS_ENEMY_PARTS = (() => {
+  const dark = [0.18, 0.16, 0.17], pale = [0.92, 0.86, 0.76];
+  return [
+    { x0: -0.3, y0: 0.85, z0: -0.1, x1: 0.3, y1: 1.55, z1: 0.1, color: [1, 1, 1], kind: 4 },
+    { x0: -0.05, y0: 1.55, z0: -0.05, x1: 0.05, y1: 1.59, z1: 0.05, color: dark, kind: 5 },
+    { x0: -0.16, y0: 1.59, z0: -0.15, x1: 0.16, y1: 1.91, z1: 0.15, color: pale, kind: 5 },
+    { x0: -0.1, y0: 1.73, z0: 0.15, x1: -0.04, y1: 1.79, z1: 0.165, color: dark, kind: 5 },
+    { x0: 0.04, y0: 1.73, z0: 0.15, x1: 0.1, y1: 1.79, z1: 0.165, color: dark, kind: 5 },
+    { x0: -0.42, y0: 0.95, z0: -0.06, x1: -0.3, y1: 1.5, z1: 0.06, color: dark, kind: 5 },
+    { x0: 0.3, y0: 1.3, z0: -0.06, x1: 0.42, y1: 1.42, z1: 0.5, color: dark, kind: 5 },
+    { x0: 0.29, y0: 1.42, z0: 0.34, x1: 0.45, y1: 1.47, z1: 0.56, color: [1, 1, 1], kind: 4 },
+  ];
+})();
+const CS_LEG_PARTS = [{ x0: -0.08, y0: -0.85, z0: -0.08, x1: 0.08, y1: 0, z1: 0.08, color: [0.18, 0.16, 0.17], kind: 5 }];
+const CS_ENEMY_HAND = [0.37, 1.44, 0.5]; // where its cards leave from (local)
+const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.92, z1: 0.34 }];
+const CS_PLAYER_HITBOX = [{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: 1.8, z1: 0.3 }];
+
+function csNewEnemy() {
+  return {
+    ...csNewDummy(CS_ENEMY_HP), stays: true,
+    x: CS_FIGHT_ENEMY.x, y: 0, z: CS_FIGHT_ENEMY.z, vy: 0, ground: true, yaw: CS_FIGHT_ENEMY.yaw,
+    cool: 1.2, seen: 0, stride: 0, legs: 0, clock: 0, dodgeIn: 4, dodgeSide: 0, detour: 0, detourSide: 1, stuckT: 0,
+  };
+}
+
+const csAngle = a => Math.atan2(Math.sin(a), Math.cos(a)); // wrapped to -pi..pi
+// A local point on a figure at (x, y, z) turned to `yaw`, in world space.
+function csLocalToWorld([lx, ly, lz], x, y, z, yaw) {
+  const th = Math.PI - yaw, c = Math.cos(th), s = Math.sin(th);
+  return [x + lx * c + lz * s, y + ly, z - lx * s + lz * c];
+}
+
+// One step of the enemy's thinking. `solids` block its sight; `blockers` (solids plus the
+// player) block its walking. Returns a throw { from, dir } when it throws, else null.
+function csStepEnemy(e, p, solids, blockers, dt) {
+  if (e.state !== 'up') return null;
+  e.clock += dt;
+  const dx = p.x - e.x, dz = p.z - e.z, dist = Math.hypot(dx, dz) || 1e-6;
+  const ux = dx / dist, uz = dz / dist;
+
+  // Point: turn toward the player.
+  const diff = csAngle(Math.atan2(dx, -dz) - e.yaw);
+  e.yaw = csAngle(e.yaw + Math.max(-CS_ENEMY.turn * dt, Math.min(CS_ENEMY.turn * dt, diff)));
+
+  // Can it see the player's chest?
+  const eye = [e.x, e.y + 1.7, e.z], chest = [p.x, p.y + 1.2, p.z];
+  const span = Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]);
+  const look = [(chest[0] - eye[0]) / span, (chest[1] - eye[1]) / span, (chest[2] - eye[2]) / span];
+  const sees = csRay(eye, look, solids).t >= span - 0.2;
+  e.seen = sees ? e.seen + dt : 0;
+
+  // Walk: in when far or out of sight, back when close, side to side in between. When stuck
+  // on something, sidestep for a moment (alternating sides).
+  let mx, mz;
+  if (e.detour > 0) {
+    e.detour -= dt;
+    mx = -uz * e.detourSide + ux * 0.3; mz = ux * e.detourSide + uz * 0.3;
+  } else if (!sees || dist > CS_ENEMY.far) { mx = ux; mz = uz; }
+  else if (dist < CS_ENEMY.near) { mx = -ux * 0.7; mz = -uz * 0.7; }
+  else { const side = Math.sin(e.clock * 0.9) * 0.6; mx = -uz * side; mz = ux * side; }
+  // Dodge: now and then (sooner after being hit) it jumps, then near the top of the jump
+  // double jumps to one side.
+  e.dodgeIn -= dt;
+  if (sees && e.ground && e.dodgeIn <= 0) {
+    csJump(e, 0, 0, 0);
+    e.dodgeSide = Math.random() < 0.5 ? 1 : -1;
+    e.dodgeIn = 3 + Math.random() * 3.5;
+  } else if (!e.ground && e.jumps === 1 && e.dodgeSide && e.vy < 1.5) {
+    csJump(e, -uz * e.dodgeSide, ux * e.dodgeSide, CS_ENEMY.walk);
+    e.dodgeSide = 0;
+  }
+  const step = CS_ENEMY.walk * dt;
+  const moved = csStep(e, blockers, mx * CS_ENEMY.walk, mz * CS_ENEMY.walk, dt);
+  const wanted = Math.hypot(mx, mz) * step;
+  e.stride += moved * 3.2;
+  e.legs += ((e.ground && moved > wanted * 0.3 && wanted > 1e-4 ? 1 : 0) - e.legs) * Math.min(1, dt * 8); // how much the legs swing
+  if (e.ground && wanted > 1e-4 && moved < wanted * 0.3 && e.detour <= 0) {
+    e.stuckT += dt;
+    if (e.stuckT > 0.35) { e.detour = 1.1; e.detourSide = -e.detourSide; e.stuckT = 0; }
+  } else e.stuckT = 0;
+
+  // Throw: once it has seen you for a moment and is facing you.
+  e.cool -= dt;
+  if (!sees || e.seen < CS_ENEMY.react || Math.abs(diff) > 0.2 || e.cool > 0) return null;
+  e.cool = CS_ENEMY.interval + Math.random() * 0.35;
+  const pitch = Math.atan2(chest[1] - eye[1], dist);
+  const f = [Math.sin(e.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(e.yaw) * Math.cos(pitch)];
+  const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
+  const a = Math.random() * Math.PI * 2, r = CS_ENEMY.spread * Math.sqrt(Math.random());
+  const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
+  return { eye, dir, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
 }
 
 // =====================================================================
@@ -330,7 +513,7 @@ void main() {
 
 const CS_FRAG = `
 precision mediump float;
-uniform vec3 uEye; uniform vec3 uSky; uniform vec3 uAccent;
+uniform vec3 uEye; uniform vec3 uSky; uniform vec3 uAccent; uniform vec3 uCard;
 varying vec3 vPos; varying vec3 vNrm; varying vec3 vCol; varying vec2 vUv; varying float vKind;
 float line(float v, float w) { float d = abs(fract(v) - 0.5); return smoothstep(0.5 - w, 0.5, d); }
 void main() {
@@ -360,9 +543,12 @@ void main() {
     vec3 target = mix(vec3(0.78, 0.16, 0.14), vec3(0.95, 0.9, 0.8), ring);
     c = r < 1.0 ? target : c;
   } else if (vKind < 4.5) {
-    // Card: the class color with a white border (the back), on both faces.
-    vec2 m = min(vUv, vec2(1.0) - vUv);
-    c = min(m.x, m.y) < 0.12 ? vec3(0.98) : uAccent;
+    // Card: pixel art, like the deck in hand: a white border around the class color with a
+    // diamond lattice, on a grid of 11 x 15 big pixels.
+    vec2 g = floor(vUv * vec2(11.0, 15.0));
+    float edge = min(min(g.x, 10.0 - g.x), min(g.y, 14.0 - g.y));
+    float lattice = (mod(g.x + g.y, 4.0) < 0.5 || mod(g.x - g.y + 40.0, 4.0) < 0.5) ? 1.0 : 0.0;
+    c = edge < 0.5 ? vec3(0.98) : (edge < 1.5 ? mix(uCard, vec3(1.0), 0.5) : mix(uCard, vec3(1.0), 0.28 * lattice));
   }
   vec3 sun = normalize(vec3(0.45, 0.85, 0.3));
   float light = 0.55 + 0.45 * max(dot(normalize(vNrm), sun), 0.0);
@@ -404,13 +590,14 @@ function csGl(canvas, meshes, accent) {
   const gpu = Object.fromEntries(Object.entries(meshes).map(([k, m]) => [k, upload(m)]));
 
   const u = name => gl.getUniformLocation(prog, name);
-  const uViewProj = u('uViewProj'), uModel = u('uModel'), uEye = u('uEye');
+  const uViewProj = u('uViewProj'), uModel = u('uModel'), uEye = u('uEye'), uCard = u('uCard');
   gl.uniform3fv(u('uSky'), CS_SKY);
   gl.uniform3fv(u('uAccent'), accent);
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.CULL_FACE);
 
-  const drawMesh = (m, model) => {
+  const drawMesh = (m, model, cardColor) => {
+    gl.uniform3fv(uCard, cardColor || accent);
     m.bufs.forEach((buf, i) => {
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.vertexAttribPointer(locs[i], ATTRS[i][2], gl.FLOAT, false, 0, 0);
@@ -420,18 +607,24 @@ function csGl(canvas, meshes, accent) {
   };
 
   return {
-    // Draws the scene: `items` are [meshName, modelMatrix]. Returns the view-projection matrix.
-    draw(eye, f, items) {
+    // Draws the scene: `items` are [meshName, modelMatrix, cardColor?] (cardColor colors card
+    // faces, default the class color). Returns the view-projection matrix.
+    draw(eye, f, items, fov = 75) {
       const w = canvas.width, hgt = canvas.height;
       gl.viewport(0, 0, w, hgt);
       gl.clearColor(...CS_SKY, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const proj = CS_MAT.perspective(75 * Math.PI / 180, w / Math.max(1, hgt), 0.05, 200);
+      const proj = CS_MAT.perspective(fov * Math.PI / 180, w / Math.max(1, hgt), 0.05, 200);
       const vp = CS_MAT.multiply(proj, CS_MAT.look(eye, f));
       gl.uniformMatrix4fv(uViewProj, false, vp);
       gl.uniform3fv(uEye, eye);
-      for (const [name, model] of items) drawMesh(gpu[name], model);
+      for (const [name, model, cardColor] of items) drawMesh(gpu[name], model, cardColor);
       return vp;
+    },
+    // Free the GPU context (the screen is being rebuilt or left).
+    dispose() {
+      const ext = gl.getExtension('WEBGL_lose_context');
+      if (ext) ext.loseContext();
     },
   };
 }
@@ -446,53 +639,113 @@ function csProject(vp, [x, y, z], w, hgt) {
 }
 
 // =====================================================================
-// The hand: a deck of cards held in the right hand (SVG, bottom right of the view)
+// The deck: pixel art cards held in the bottom right of the view
 // =====================================================================
 
-function csHand(accentHex) {
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 240 230');
-  svg.setAttribute('class', 'cs-hand');
-  svg.setAttribute('aria-hidden', 'true');
-  const back = (x, y) => `
-    <rect x="${x}" y="${y}" width="92" height="128" rx="8" fill="#FFFAFA" stroke="#cfc7cb" stroke-width="1.5"/>
-    <rect x="${x + 7}" y="${y + 7}" width="78" height="114" rx="4" fill="${accentHex}"/>
-    <rect x="${x + 7}" y="${y + 7}" width="78" height="114" rx="4" fill="url(#cs-lattice)"/>
-    <rect x="${x + 12}" y="${y + 12}" width="68" height="104" rx="3" fill="none" stroke="#FFFAFA" stroke-opacity="0.55" stroke-width="1.5"/>`;
-  svg.innerHTML = `
-    <defs>
-      <pattern id="cs-lattice" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-        <path d="M0 0H10M0 0V10" stroke="#FFFAFA" stroke-opacity="0.28" stroke-width="1.6"/>
-      </pattern>
-      <linearGradient id="cs-skin" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#e2b08c"/><stop offset="1" stop-color="#c48a64"/>
-      </linearGradient>
-    </defs>
-    <g class="cs-hand-body">
-      <!-- fingers curled around the far edge of the deck -->
-      <g transform="rotate(-16 120 120)">
-        <rect x="160" y="46" width="22" height="30" rx="11" fill="url(#cs-skin)" stroke="#a8724f" stroke-width="1.2"/>
-        <rect x="162" y="74" width="22" height="30" rx="11" fill="url(#cs-skin)" stroke="#a8724f" stroke-width="1.2"/>
-        <rect x="163" y="102" width="21" height="28" rx="10.5" fill="url(#cs-skin)" stroke="#a8724f" stroke-width="1.2"/>
-      </g>
-      <!-- the deck: edges under a face-down top card -->
-      <g transform="rotate(-16 120 120)">
-        <rect x="80" y="62" width="92" height="128" rx="8" fill="#e7e1e4" stroke="#b9b0b4" stroke-width="1.5"/>
-        <rect x="78" y="59" width="92" height="128" rx="8" fill="#f1ecee" stroke="#c4bbc0" stroke-width="1.5"/>
-        <rect x="76" y="56" width="92" height="128" rx="8" fill="#f6f2f4" stroke="#c4bbc0" stroke-width="1.5"/>
-        ${back(74, 53)}
-      </g>
-      <!-- palm and wrist from the corner, thumb across the near edge -->
-      <path d="M150 230 C150 196 160 178 178 168 C196 158 214 150 240 150 L240 230 Z" fill="url(#cs-skin)" stroke="#a8724f" stroke-width="1.2"/>
-      <path d="M176 172 C160 166 140 168 120 180 C110 186 108 196 116 200 C124 204 140 196 156 192 C168 189 178 188 186 186 Z" fill="url(#cs-skin)" stroke="#a8724f" stroke-width="1.2"/>
-      <path d="M118 182 C116 186 115 192 117 196" fill="none" stroke="#f0cdb2" stroke-width="2" stroke-linecap="round"/>
-      <path d="M196 230 L196 200 C204 186 222 178 240 176 L240 230 Z" fill="#4d464a"/>
-      <path d="M196 200 C204 186 222 178 240 176" fill="none" stroke="#6a6266" stroke-width="3"/>
-    </g>
-    <!-- the card that flies off on a throw -->
-    <g class="cs-flick" transform="rotate(-16 120 120)">${back(74, 53)}</g>`;
-  return svg;
+const CS_CARD_W = 22, CS_CARD_H = 30; // one card back, in art pixels
+
+// Paint a card back with its top-left corner at (x, y) on a 2D canvas, one art pixel per unit.
+function csPaintCardBack(ctx, x, y, accentHex) {
+  const [r, g, b] = CS_HEX(accentHex).map(v => Math.round(v * 255));
+  const tint = t => `rgb(${Math.round(r + (255 - r) * t)},${Math.round(g + (255 - g) * t)},${Math.round(b + (255 - b) * t)})`;
+  const shade = t => `rgb(${Math.round(r * t)},${Math.round(g * t)},${Math.round(b * t)})`;
+  const W = CS_CARD_W, H = CS_CARD_H;
+  const px = (col, i, j, w = 1, hgt = 1) => { ctx.fillStyle = col; ctx.fillRect(x + i, y + j, w, hgt); };
+  // A dark outline with the corners cut, then a white border.
+  px('#2a2528', 1, 0, W - 2, 1); px('#2a2528', 1, H - 1, W - 2, 1);
+  px('#2a2528', 0, 1, 1, H - 2); px('#2a2528', W - 1, 1, 1, H - 2);
+  px('#FFFAFA', 1, 1, W - 2, H - 2);
+  // The colored middle with a diamond lattice and a light inner frame.
+  px(shade(0.9), 3, 3, W - 6, H - 6);
+  for (let j = 4; j < H - 4; j++) {
+    for (let i = 4; i < W - 4; i++) {
+      if ((i + j) % 6 === 0 || (i - j + 600) % 6 === 0) px(tint(0.25), i, j);
+    }
+  }
+  px(tint(0.55), 3, 3, W - 6, 1); px(tint(0.55), 3, H - 4, W - 6, 1);
+  px(tint(0.55), 3, 3, 1, H - 6); px(tint(0.55), W - 4, 3, 1, H - 6);
+  // A white diamond in the middle, outlined.
+  const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
+  for (let k = -3; k <= 3; k++) {
+    const span = 3 - Math.abs(k);
+    px(shade(0.45), cx - span - 1, cy + k, span * 2 + 3, 1);
+  }
+  for (let k = -2; k <= 2; k++) {
+    const span = 2 - Math.abs(k);
+    px('#FFFAFA', cx - span, cy + k, span * 2 + 1, 1);
+  }
+  // A shine along the top-left of the white border.
+  px('#ffffff', 2, 1, 4, 1); px('#ffffff', 1, 2, 1, 3);
+}
+
+// The held deck: a few card edges under the top card, plus a copy of the top card that flicks
+// away on a throw. Drawn small and scaled up with crisp pixels.
+function csDeck(accentHex) {
+  const edges = 4, W = CS_CARD_W + edges, H = CS_CARD_H + edges;
+  const canvas = (w, hgt) => { const c = document.createElement('canvas'); c.width = w; c.height = hgt; return c; };
+  const deck = canvas(W, H), ctx = deck.getContext('2d');
+  // The cards underneath, showing their edges: one dark outline around the bottom card, then
+  // thin layers in two shades of white.
+  ctx.fillStyle = '#2a2528';
+  ctx.fillRect(edges + 1, edges, CS_CARD_W - 2, CS_CARD_H);
+  ctx.fillRect(edges, edges + 1, CS_CARD_W, CS_CARD_H - 2);
+  for (let e = edges; e >= 1; e--) {
+    ctx.fillStyle = e % 2 ? '#cfc6cb' : '#eee8eb';
+    ctx.fillRect(e + 1, e + 1, CS_CARD_W - 2, CS_CARD_H - 2);
+  }
+  csPaintCardBack(ctx, 0, 0, accentHex);
+  const top = canvas(CS_CARD_W, CS_CARD_H);
+  csPaintCardBack(top.getContext('2d'), 0, 0, accentHex);
+  deck.className = 'cs-deck-body';
+  top.className = 'cs-flick';
+  const box = document.createElement('div');
+  box.className = 'cs-hand cs-deck';
+  box.style.setProperty('--deck-ratio', `${W} / ${H}`);
+  box.style.setProperty('--flick-w', `${CS_CARD_W / W * 100}%`);
+  box.append(deck, top);
+  return box;
+}
+
+// =====================================================================
+// Settings: look sensitivity and the crosshair (kept on this device)
+// =====================================================================
+
+const CS_SETTINGS_KEY = 'carduretor_shooter_settings';
+const CS_DEFAULTS = {
+  sens: 1,          // look sensitivity (times the normal speed)
+  scopedSens: 1,    // extra factor while zoomed in
+  invert: false,    // up/down reversed
+  ch: { style: 'cross', color: '#FFFAFA', size: 10, thick: 2, gap: 3, dot: false, outline: true, opacity: 1, dynamic: true },
+};
+const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#ef4444'];
+
+function csLoadSettings() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(CS_SETTINGS_KEY)) || {}; } catch {}
+  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) } };
+}
+function csSaveSettings(st) {
+  try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(st)); } catch {}
+}
+
+// The crosshair: lines, a center dot and a ring, shown or hidden by style. `spreadPx` widens
+// it to show where cards may land (when the "show spread" setting is on).
+function csCrosshairEl() {
+  return h('div', { className: 'cs-crosshair', 'aria-hidden': 'true' },
+    ['t', 'b', 'l', 'r'].map(side => h('span', { className: `ch-piece ch-line ${side}` })),
+    h('span', { className: 'ch-piece ch-dot' }),
+    h('span', { className: 'ch-piece ch-ring' }));
+}
+function csStyleCrosshair(el, ch, spreadPx = 0) {
+  const extra = ch.dynamic ? spreadPx : 0;
+  el.className = `cs-crosshair style-${ch.style}${ch.dot ? ' with-dot' : ''}${ch.outline ? ' outline' : ''}`;
+  el.style.setProperty('--ch-color', ch.color);
+  el.style.setProperty('--ch-op', ch.opacity);
+  el.style.setProperty('--ch-len', `${ch.size}px`);
+  el.style.setProperty('--ch-thick', `${ch.thick}px`);
+  el.style.setProperty('--ch-gap', `${ch.gap + extra}px`);
+  el.style.setProperty('--ch-dot', `${ch.style === 'dot' ? Math.max(ch.thick * 2, ch.size * 0.5) : Math.max(2, ch.thick * 1.5)}px`);
+  el.style.setProperty('--ch-ring', `${(ch.size + extra) * 2}px`);
 }
 
 // =====================================================================
@@ -504,11 +757,22 @@ const CS_KEYS = {
   KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r',
   ShiftLeft: 'run', ShiftRight: 'run', Space: 'jump',
 };
-const CS_MOUSE_SPEED = 0.0024; // radians per pixel
+const CS_MOUSE_SPEED = 0.0024; // radians per pixel at sensitivity 1
 const CS_TOUCH_SPEED = 0.006;
+const CS_FOV = 75;
 const CS_CARD_SPEED = 38;      // m/s, for the card you see fly (the hit already counted)
 const CS_STUCK_S = 4;          // how long a card stays stuck where it landed
 const CS_DMG_MS = 1100;
+
+// A fresh round of `mode` (null = nothing started yet, shown behind the main menu).
+function csModeState(mode) {
+  const at = mode === 'fight' ? CS_FIGHT_PLAYER : { ...CS_START, yaw: 0 };
+  return {
+    mode, player: { x: at.x, y: 0, z: at.z, vy: 0, ground: true }, yaw: at.yaw, pitch: 0,
+    dummy: csNewDummy(), enemy: mode === 'fight' ? csNewEnemy() : null,
+    myHp: CS_PLAYER_HP, over: null, endShown: false, fightTime: 0,
+  };
+}
 
 function csRender(box, api) {
   const cls = mainClass(api.cards);
@@ -516,45 +780,61 @@ function csRender(box, api) {
   const accent = CS_HEX(accentHex);
   const coarse = window.matchMedia && matchMedia('(pointer: coarse)').matches;
   const d = api.data;
+  // d.mode: null (main menu, nothing started), 'test' or 'fight'. d.menu: which overlay is
+  // open: 'main', 'class', 'settings', 'end' (a fight is over) or null (playing).
   if (!d.player) {
     let saved = null;
     try { saved = localStorage.getItem(CS_CLASS_KEY); } catch {}
-    Object.assign(d, {
-      player: { x: CS_START.x, y: 0, z: CS_START.z, vy: 0, ground: true }, yaw: 0, pitch: 0,
-      klass: csClass(saved).id, dummy: csNewDummy(), menu: true,
-    });
+    Object.assign(d, csModeState(null), { klass: csClass(saved).id, menu: 'main' });
   }
   const p = d.player;
+  const fight = d.mode === 'fight';
+  const settings = csLoadSettings();
 
   // ---- the view and its overlays ----
   const canvas = h('canvas', { className: 'cs-canvas', tabIndex: 0, 'aria-label': 'Card Shooter arena' });
-  const helpText = () => coarse
-    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw.')]
-    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw. WASD or arrows to move, mouse to look, Space to jump, Shift to run, C for classes. Esc lets go of the mouse.')];
-  const help = h('div', { className: 'cs-help' }, helpText());
+  const help = h('div', { className: 'cs-help' }, coarse
+    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Jump twice to double jump.')]
+    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, right click to zoom (Heavy Handed). WASD or arrows to move, mouse to look, Space to jump (twice to double jump), Shift to run, C for classes, M for the menu. Esc lets go of the mouse.')]);
   const stickBase = h('div', { className: 'cs-stick', hidden: true }, h('div', { className: 'cs-knob' }));
-  const jumpBtn = h('button', { type: 'button', className: 'cs-jump', hidden: !coarse, 'aria-label': 'Jump' }, 'Jump');
+  const jumpBtn = h('button', { type: 'button', className: 'cs-jump cs-round', hidden: !coarse, 'aria-label': 'Jump' }, 'Jump');
+  const scopeBtn = h('button', { type: 'button', className: 'cs-scope-btn cs-round', hidden: true, 'aria-pressed': 'false' }, 'Scope');
   const expandBtn = h('button', { type: 'button', className: 'cs-expand small secondary' }, 'Full screen');
-  const classBtn = h('button', { type: 'button', className: 'cs-class-btn small secondary' });
+  const menuBtn = h('button', { type: 'button', className: 'cs-menu-btn small secondary' }, 'Menu');
+  const classBtn = h('button', { type: 'button', className: 'cs-class-btn small secondary', title: 'Class' });
+  const settingsBtn = h('button', { type: 'button', className: 'cs-settings-btn small secondary', 'aria-label': 'Settings', title: 'Settings' }, icon('gear'));
+  const crosshair = csCrosshairEl();
+  const scope = h('div', { className: 'cs-scope', hidden: true, 'aria-hidden': 'true' }, h('div', { className: 'cs-scope-lens' }));
   const reload = h('div', { className: 'cs-reload', hidden: true }, h('div', {}));
   const hp = h('div', { className: 'cs-hp', hidden: true }, h('div', { className: 'cs-hp-fill' }));
-  const hand = csHand(accentHex);
+  // Fight: your health (bottom left) and a red flash when you're hit.
+  const myHp = h('div', { className: 'cs-me', hidden: !fight },
+    h('span', { className: 'cs-me-label' }, 'You'),
+    h('div', { className: 'cs-me-bar' }, h('div', { className: 'cs-me-fill' })),
+    h('span', { className: 'cs-me-num' }));
+  const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
+  const hand = csDeck(accentHex);
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
   handBox.append(hand);
   const menu = h('div', { className: 'cs-menu', hidden: true });
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas,
-    h('div', { className: 'cs-crosshair', 'aria-hidden': 'true' }),
-    reload, hp, handBox, stickBase, jumpBtn, help, classBtn, expandBtn, menu,
+    canvas, hurt, scope, crosshair,
+    reload, hp, myHp, handBox, stickBase, jumpBtn, scopeBtn, help,
+    h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), expandBtn, menu,
   );
   box.append(wrap);
+  csStyleCrosshair(crosshair, settings.ch);
 
-  const solids = csWorld(accent);
+  const solids = csWorld(accent, { dummy: !fight });
+  // The enemy's cards are red, or blue when the class color is already reddish.
+  const enemyColor = Math.hypot(accent[0] - 0.8, accent[1] - 0.2, accent[2] - 0.2) < 0.45 ? [0.2, 0.42, 0.85] : [0.8, 0.2, 0.18];
   let gfx = null;
   try {
     gfx = csGl(canvas, {
       world: csMesh(solids, { floor: true }),
       dummy: csMesh(CS_DUMMY_PARTS, { bottoms: true }),
+      enemy: csMesh(CS_ENEMY_PARTS, { bottoms: true }),
+      leg: csMesh(CS_LEG_PARTS, { bottoms: true }),
       card: csMesh(CS_CARD_PARTS, { bottoms: true }),
     }, accent);
   } catch (err) { console.error(err); }
@@ -565,24 +845,80 @@ function csRender(box, api) {
 
   const keys = new Set();
   let jumpQueued = false, firing = false, cooldown = 0, bob = 0;
+  let punch = 0; // a quick widening of the view on a double jump, fading
+  let bloom = 0;      // extra spread from throwing, settles back to 0
+  let kick = 0;       // recoil: how far the view is kicked up, eases back to 0
+  let scoped = false; // wants to zoom in
+  let zoom = 0;       // 0 (normal) .. 1 (zoomed all the way)
   const stick = { id: null, x0: 0, y0: 0, dx: 0, dy: 0 };
   const looks = new Map(); // touch pointerId -> last x, y
-  const cards = [];        // flying and stuck cards: { from, to, t, dur, spin, yaw, stuck, until }
+  const cards = [];        // flying and stuck cards
   const numbers = [];      // damage numbers: { el, at, born }
   let now = 0;
+  let retired = false; // set when a new round replaces this screen
+  let endAt = 0; // when the end-of-fight screen shows (a moment after someone falls)
+  const klass = () => csClass(d.klass);
 
-  // ---- class menu ----
-  const showClassBtn = () => { classBtn.textContent = `Class: ${csClass(d.klass).name}`; };
+  // How wide the aim is right now, in radians.
+  const moving = () => Math.hypot((keys.has('r') ? 1 : 0) - (keys.has('l') ? 1 : 0) + stick.dx, (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0) - stick.dy) > 0.05;
+  const spreadNow = () => {
+    const k = klass();
+    let s = k.scope && zoom > 0.95 ? 0 : k.spread + bloom;
+    if (!p.ground) s += CS_AIR_SPREAD;
+    else if (moving()) s += k.scope && zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD;
+    return s;
+  };
+  const fov = () => CS_FOV / (1 + ((klass().scope || 1) - 1) * zoom) + 7 * punch;
+
+  // ---- menus: main, class, settings, and the end of a fight ----
+  const showClassBtn = () => { classBtn.textContent = klass().name; };
+  // Start Test or Fight: a fresh round in that arena, then pick a class.
+  const startMode = mode => {
+    retired = true; // this screen's loop stops now (the new one may take a moment to appear)
+    Object.assign(d, csModeState(mode), { menu: 'class' });
+    api.rerender(); // rebuilds the screen (the arena differs: Fight has no dummy)
+  };
   const pips = n => h('span', { className: 'cs-pips', 'aria-label': `${n} out of 5` },
     [1, 2, 3, 4, 5].map(i => h('span', { className: i <= n ? 'on' : '' })));
-  const openMenu = on => {
-    d.menu = on;
-    menu.hidden = !on;
-    help.hidden = on || document.pointerLockElement === canvas;
-    if (on) {
+  const openMenu = which => {
+    if (!which && (!d.mode || d.over)) which = d.over ? 'end' : 'main'; // nothing to go back to
+    d.menu = which || null;
+    menu.hidden = !which;
+    help.hidden = !!which || document.pointerLockElement === canvas;
+    if (which) {
       firing = false;
+      scoped = false;
       keys.clear();
       if (document.pointerLockElement === canvas) document.exitPointerLock();
+    }
+    menu.dataset.menu = which || '';
+    if (which === 'main') {
+      const item = (label, note, run, extra = {}) => h('button', { type: 'button', className: 'cs-mode', onclick: run, ...extra },
+        h('span', { className: 'cs-mode-name' }, label), h('span', { className: 'cs-mode-note' }, note));
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, 'Card Shooter'),
+        h('div', { className: 'cs-modes' },
+          d.mode && !d.over ? item('Resume', `Back to ${d.mode === 'fight' ? 'the fight' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
+          item('Test', 'Practice in the arena with a target dummy.', () => startMode('test'), { 'data-mode': 'test' }),
+          item('Fight', 'Face an enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
+          item('Settings', 'Look sensitivity and the crosshair.', () => openMenu('settings'), { 'data-mode': 'settings' })),
+      );
+      const first = menu.querySelector('.cs-mode');
+      if (first) first.focus({ preventScroll: true });
+    } else if (which === 'end') {
+      d.endShown = true;
+      const won = d.over === 'win';
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, won ? 'You win!' : 'Knocked out'),
+        h('p', { className: 'cs-end-note' }, won
+          ? `You beat the enemy in ${Math.round(d.fightTime)} seconds with ${d.myHp} health left.`
+          : `The enemy had ${d.enemy.hp} of ${CS_ENEMY_HP} health left.`),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'primary', onclick: () => startMode('fight') }, 'Fight again'),
+          h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
+      );
+      menu.querySelector('button').focus({ preventScroll: true });
+    } else if (which === 'class') {
       menu.replaceChildren(
         h('h3', {}, 'Choose your class'),
         h('div', { className: 'cs-classes' }, CS_CLASSES.map(c => h('button', {
@@ -591,13 +927,15 @@ function csRender(box, api) {
           'data-class': c.id,
           onclick: () => pick(c.id),
         },
-        h('span', { className: 'cs-class-name' }, c.name),
+        h('span', { className: 'cs-class-name' }, c.name, h('span', { className: 'cs-kind' }, c.kind)),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Throwing speed'), pips(c.speed)),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Damage'), h('strong', {}, String(c.damage))),
         h('span', { className: 'cs-class-note' }, c.note)))),
       );
       const chosen = menu.querySelector('.cs-class.chosen');
       if (chosen) chosen.focus({ preventScroll: true });
+    } else if (which === 'settings') {
+      renderSettings();
     } else {
       canvas.focus({ preventScroll: true });
     }
@@ -605,12 +943,94 @@ function csRender(box, api) {
   const pick = id => {
     d.klass = id;
     cooldown = 0;
+    bloom = 0;
     try { localStorage.setItem(CS_CLASS_KEY, id); } catch {}
     showClassBtn();
-    openMenu(false);
+    openMenu(null);
   };
-  classBtn.addEventListener('click', () => openMenu(!d.menu));
+  menuBtn.addEventListener('click', () => openMenu(d.menu === 'main' ? null : 'main'));
+  classBtn.addEventListener('click', () => openMenu(d.menu === 'class' ? null : 'class'));
+  settingsBtn.addEventListener('click', () => openMenu(d.menu === 'settings' ? null : 'settings'));
   showClassBtn();
+
+  function renderSettings() {
+    const st = settings, ch = st.ch;
+    const preview = csCrosshairEl();
+    const save = () => {
+      csSaveSettings(st);
+      csStyleCrosshair(preview, ch, 0);
+      csStyleCrosshair(crosshair, ch, 0);
+    };
+    const slider = (label, get, set, min, max, step, fmt) => {
+      const out = h('output', {}, fmt(get()));
+      const input = h('input', {
+        type: 'range', min, max, step, value: get(), 'aria-label': label,
+        oninput: () => { set(Number(input.value)); out.textContent = fmt(get()); save(); },
+      });
+      return h('label', { className: 'cs-set-row' }, h('span', {}, label), input, out);
+    };
+    const toggle = (label, get, set) => {
+      const input = h('input', { type: 'checkbox', checked: get(), onchange: () => { set(input.checked); save(); } });
+      return h('label', { className: 'cs-set-row cs-check' }, h('span', {}, label), input);
+    };
+    const styles = h('div', { className: 'cs-seg', role: 'group', 'aria-label': 'Crosshair style' },
+      [['cross', 'Cross'], ['dot', 'Dot'], ['circle', 'Circle']].map(([id, name]) => h('button', {
+        type: 'button', className: 'cs-seg-btn', 'aria-pressed': String(ch.style === id),
+        onclick: e => {
+          ch.style = id;
+          styles.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+          save();
+        },
+      }, name)));
+    const custom = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(ch.color) ? ch.color : '#fffafa', 'aria-label': 'Custom crosshair color' });
+    const colors = h('div', { className: 'cs-colors' },
+      CS_CH_COLORS.map(c => h('button', {
+        type: 'button', className: 'cs-color', style: `background:${c}`, 'aria-label': c, 'aria-pressed': String(ch.color.toLowerCase() === c.toLowerCase()),
+        onclick: () => setColor(c),
+      })),
+      custom);
+    const setColor = c => {
+      ch.color = c;
+      colors.querySelectorAll('.cs-color').forEach(b => b.setAttribute('aria-pressed', String(b.getAttribute('aria-label').toLowerCase() === c.toLowerCase())));
+      save();
+    };
+    custom.addEventListener('input', () => setColor(custom.value));
+    const times = v => `${v.toFixed(2)}×`;
+    menu.replaceChildren(
+      h('h3', {}, 'Settings'),
+      h('div', { className: 'cs-settings' },
+        h('section', {},
+          h('h4', {}, 'Looking'),
+          slider('Sensitivity', () => st.sens, v => { st.sens = v; }, 0.1, 3, 0.05, times),
+          slider('Zoomed sensitivity', () => st.scopedSens, v => { st.scopedSens = v; }, 0.1, 2, 0.05, times),
+          toggle('Invert up and down', () => st.invert, v => { st.invert = v; }),
+        ),
+        h('section', {},
+          h('h4', {}, 'Crosshair'),
+          h('div', { className: 'cs-ch-preview' }, preview),
+          h('div', { className: 'cs-set-row' }, h('span', {}, 'Style'), styles),
+          h('div', { className: 'cs-set-row' }, h('span', {}, 'Color'), colors),
+          slider('Size', () => ch.size, v => { ch.size = v; }, 2, 30, 1, v => `${v}`),
+          slider('Thickness', () => ch.thick, v => { ch.thick = v; }, 1, 6, 0.5, v => `${v}`),
+          slider('Gap', () => ch.gap, v => { ch.gap = v; }, 0, 15, 1, v => `${v}`),
+          slider('Opacity', () => ch.opacity, v => { ch.opacity = v; }, 0.2, 1, 0.05, v => `${Math.round(v * 100)}%`),
+          toggle('Center dot', () => ch.dot, v => { ch.dot = v; }),
+          toggle('Dark outline', () => ch.outline, v => { ch.outline = v; }),
+          toggle('Widen with spread', () => ch.dynamic, v => { ch.dynamic = v; }),
+        ),
+      ),
+      h('div', { className: 'cs-menu-actions' },
+        h('button', { type: 'button', className: 'secondary', onclick: () => {
+          Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)));
+          csSaveSettings(settings);
+          csStyleCrosshair(crosshair, settings.ch, 0);
+          renderSettings();
+        } }, 'Reset to defaults'),
+        h('button', { type: 'button', className: 'primary', onclick: () => openMenu(d.mode && !d.over ? null : 'main') }, 'Done'),
+      ),
+    );
+    save();
+  }
 
   // ---- throwing ----
   const flick = () => {
@@ -619,34 +1039,62 @@ function csRender(box, api) {
     hand.classList.add('throw');
   };
   const view = () => {
-    const f = [Math.sin(d.yaw) * Math.cos(d.pitch), Math.sin(d.pitch), -Math.cos(d.yaw) * Math.cos(d.pitch)];
+    const pitch = Math.max(-1.55, Math.min(1.55, d.pitch + kick));
+    const f = [Math.sin(d.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(d.yaw) * Math.cos(pitch)];
     const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0]));
     const up = CS_VEC.cross(right, f);
     return { eye: [p.x, p.y + CS_EYE, p.z], f, right, up };
   };
   const throwCard = () => {
-    const k = csClass(d.klass);
-    cooldown = CS_INTERVAL[k.speed];
+    const k = klass();
+    cooldown = k.interval;
     const { eye, f, right, up } = view();
-    const hit = csRay(eye, f, solids, d.dummy.state === 'up');
-    const at = CS_VEC.add(eye, f, hit.t);
-    if (hit.what === 'dummy') {
-      const dealt = csHitDummy(d.dummy, k.damage, f);
+    // The card leaves somewhere inside the spread cone around the crosshair.
+    const spread = spreadNow(), a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+    const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
+    const targets = [];
+    if (!fight && d.dummy.state === 'up') targets.push({ id: 'dummy', boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
+    if (fight && d.enemy.state === 'up') targets.push({ id: 'enemy', boxes: csPlace(CS_ENEMY_HITBOX, d.enemy.x, d.enemy.y, d.enemy.z) });
+    const hit = csRay(eye, dir, solids, targets);
+    const at = CS_VEC.add(eye, dir, hit.t);
+    if (hit.what === 'enemy' && d.enemy.dodgeIn > 0.4 && Math.random() < 0.35) d.enemy.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
+    if (hit.what === 'dummy' || hit.what === 'enemy') {
+      const dealt = csHitDummy(hit.what === 'dummy' ? d.dummy : d.enemy, k.damage, dir);
       if (dealt) damageNumber(dealt, at, k.damage >= 100);
     }
-    // The card you see starts at the hand and flies to where the hit landed.
-    const from = CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
-    const dist = Math.hypot(at[0] - from[0], at[1] - from[1], at[2] - from[2]);
-    // Stop just short of a surface so a stuck card pokes out of it.
-    const to = hit.what ? CS_VEC.add(at, f, hit.what === 'floor' ? 0 : -0.04) : at;
-    if (hit.what === 'floor') to[1] = 0.004;
-    cards.push({ from, to, t: 0, dur: Math.max(0.05, dist / CS_CARD_SPEED), spin: 0, yaw: d.yaw, stuck: false, sticks: hit.what === 'solid' || hit.what === 'floor' });
-    if (cards.length > 40) cards.shift();
+    bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
+    kick += k.recoil;
+    d.yaw += (Math.random() - 0.5) * k.recoil * 0.5; // a little sideways jump that stays
+    // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
+    const from = zoom > 0.5 ? CS_VEC.add(CS_VEC.add(eye, up, -0.15), f, 0.4)
+      : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
+    addCard(from, at, dir, hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null);
     flick();
   };
-
-  // A press throws right away (so a quick tap counts) and keeps throwing while held.
+  // A card you can see, flying from `from` to `at` (where the ray along `dir` hit `what`).
+  // It sticks in walls, crates and the floor for a while; one that hit someone disappears.
+  const addCard = (from, at, dir, what, speed, yaw, color) => {
+    const dist = Math.hypot(at[0] - from[0], at[1] - from[1], at[2] - from[2]);
+    const to = what ? CS_VEC.add(at, dir, what === 'floor' ? 0 : -0.04) : at; // poke out of a surface
+    if (what === 'floor') to[1] = 0.004;
+    cards.push({ from, to, t: 0, dur: Math.max(0.04, dist / speed), spin: 0, yaw, color, stuck: false, sticks: what === 'solid' || what === 'floor' });
+    if (cards.length > 80) cards.shift();
+  };
+  // Fight: the enemy throws. A hit costs you health and flashes the view red.
+  const enemyThrow = shot => {
+    const hit = csRay(shot.eye, shot.dir, solids, [{ id: 'player', boxes: csPlace(CS_PLAYER_HITBOX, p.x, p.y, p.z) }]);
+    const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
+    if (hit.what === 'player') {
+      d.myHp = Math.max(0, d.myHp - CS_ENEMY.damage);
+      hurt.classList.remove('on');
+      void hurt.offsetWidth; // restart the flash
+      hurt.classList.add('on');
+    }
+    addCard(shot.from, at, shot.dir, hit.what, CS_CARD_SPEED * 0.8, d.enemy.yaw, enemyColor);
+  };
+  // A press throws right away (so a quick tap counts); automatic classes keep throwing while held.
   const startFiring = () => {
+    if (d.over || retired) return;
     firing = true;
     if (cooldown === 0) throwCard();
   };
@@ -666,50 +1114,70 @@ function csRender(box, api) {
     if (canvas.width !== w || canvas.height !== hgt) { canvas.width = w; canvas.height = hgt; }
   };
 
+  // ---- looking ----
+  const turn = (dx, dy, base) => {
+    const zoomed = 1 / (1 + ((klass().scope || 1) - 1) * zoom); // slower when zoomed in
+    const s = base * settings.sens * (zoom > 0 ? zoomed * settings.scopedSens : 1);
+    d.yaw += dx * s;
+    d.pitch = Math.max(-1.5, Math.min(1.5, d.pitch - dy * s * (settings.invert ? -1 : 1)));
+  };
+
   // ---- keyboard ----
   const playing = () => document.pointerLockElement === canvas || wrap.contains(document.activeElement) || wrap.classList.contains('expanded');
   const onKeyDown = e => {
     if (!playing() || document.querySelector('.overlay')) return;
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.key !== 'Escape') return;
     if (e.key === 'Escape') {
-      if (d.menu) { e.preventDefault(); openMenu(false); return; }
+      if (d.menu === 'end') return;
+      if (d.menu) { e.preventDefault(); openMenu(null); return; }
       if (wrap.classList.contains('expanded') && document.pointerLockElement !== canvas) { expandBtn.click(); return; }
     }
-    if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); openMenu(!d.menu); return; }
+    if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey && d.mode && !d.over) { e.preventDefault(); openMenu(d.menu === 'class' ? null : 'class'); return; }
+    if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); openMenu(d.menu === 'main' ? null : 'main'); return; }
     const k = CS_KEYS[e.code];
     if (!k || d.menu) return;
     e.preventDefault();
     if (k === 'jump') { if (!e.repeat) jumpQueued = true; } else keys.add(k);
   };
   const onKeyUp = e => { const k = CS_KEYS[e.code]; if (k) keys.delete(k); };
-  const onBlur = () => { keys.clear(); firing = false; };
+  const onBlur = () => { keys.clear(); firing = false; scoped = false; };
 
   // ---- mouse ----
   const onMouseMove = e => {
     if (document.pointerLockElement !== canvas) return;
-    d.yaw += e.movementX * CS_MOUSE_SPEED;
-    d.pitch = Math.max(-1.5, Math.min(1.5, d.pitch - e.movementY * CS_MOUSE_SPEED));
+    turn(e.movementX, e.movementY, CS_MOUSE_SPEED);
   };
   const onLockChange = () => {
     const locked = document.pointerLockElement === canvas;
     wrap.classList.toggle('locked', locked);
-    help.hidden = locked || d.menu;
-    if (!locked) { keys.clear(); firing = false; }
+    help.hidden = locked || !!d.menu;
+    if (!locked) { keys.clear(); firing = false; scoped = false; }
   };
-  const onMouseUp = e => { if (e.button === 0) firing = false; };
+  const onMouseUp = e => {
+    if (e.button === 0) firing = false;
+    if (e.button === 2) scoped = false;
+  };
 
   // ---- touch (and mouse) on the view ----
-  canvas.addEventListener('pointerdown', e => {
+  // Mouse buttons come through mousedown, which (unlike pointerdown) fires for a second button
+  // pressed while the first is held: throwing while holding the zoom.
+  canvas.addEventListener('mousedown', e => {
     canvas.focus({ preventScroll: true });
     if (d.menu) return;
-    if (e.pointerType === 'mouse') {
-      if (e.button !== 0) return;
-      if (document.pointerLockElement === canvas) { startFiring(); return; }
-      if (canvas.requestPointerLock) {
-        const r = canvas.requestPointerLock();
-        if (r && r.catch) r.catch(() => {});
-      }
+    if (document.pointerLockElement === canvas) {
+      if (e.button === 0) startFiring();
+      else if (e.button === 2 && klass().scope) scoped = true;
       return;
     }
+    if (e.button === 0 && canvas.requestPointerLock) {
+      const r = canvas.requestPointerLock();
+      if (r && r.catch) r.catch(() => {});
+    }
+  });
+  canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse') return; // (see mousedown)
+    canvas.focus({ preventScroll: true });
+    if (d.menu) return;
     e.preventDefault();
     help.hidden = true;
     try { canvas.setPointerCapture(e.pointerId); } catch {} // (keeps the drag when the finger slides off)
@@ -734,8 +1202,7 @@ function csRender(box, api) {
       stickBase.firstChild.style.transform = `translate(${dx}px, ${dy}px)`;
     } else if (looks.has(e.pointerId)) {
       const [lx, ly] = looks.get(e.pointerId);
-      d.yaw += (e.clientX - lx) * CS_TOUCH_SPEED;
-      d.pitch = Math.max(-1.5, Math.min(1.5, d.pitch - (e.clientY - ly) * CS_TOUCH_SPEED));
+      turn(e.clientX - lx, e.clientY - ly, CS_TOUCH_SPEED);
       looks.set(e.pointerId, [e.clientX, e.clientY]);
     }
   });
@@ -747,6 +1214,8 @@ function csRender(box, api) {
   canvas.addEventListener('pointercancel', release);
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   jumpBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) jumpQueued = true; });
+  // On a phone the scope is a toggle button.
+  scopeBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) scoped = !scoped; });
   // On a phone the deck is the throw button: tap, or hold to keep throwing.
   if (coarse) {
     handBox.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) { help.hidden = true; startFiring(); } });
@@ -785,39 +1254,79 @@ function csRender(box, api) {
   // ---- the loop ----
   let last = null;
   const frame = ts => {
-    if (!canvas.isConnected) { stop(); return; } // left the game screen
+    if (retired || !canvas.isConnected) { stop(); gfx.dispose(); return; } // left the game screen (or it was rebuilt)
     const dt = last === null ? 0 : Math.min(0.05, (ts - last) / 1000);
     last = ts;
     now += dt;
     fit();
+    const k = klass();
 
     // Moving. Wanted direction, relative to where the player faces: x = right, z = forward.
     let mx = 0, mz = 0;
-    if (!d.menu) {
+    if (!d.menu && !d.over) {
       mx = (keys.has('r') ? 1 : 0) - (keys.has('l') ? 1 : 0) + stick.dx;
       mz = (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0) - stick.dy;
     }
     const len = Math.hypot(mx, mz);
     if (len > 1) { mx /= len; mz /= len; }
-    const run = keys.has('run') || Math.hypot(stick.dx, stick.dy) > 0.95;
-    const speed = (run ? CS_RUN : CS_WALK) * dt;
+    const run = (keys.has('run') || Math.hypot(stick.dx, stick.dy) > 0.95) && zoom < 0.5;
+    const speed = (run ? CS_RUN : CS_WALK) * (zoom > 0.5 ? 0.55 : 1); // m/s, slower while zoomed in
     const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
-    const dx = (mx * cos + mz * sin) * speed, dz = (mx * sin - mz * cos) * speed;
-    if (jumpQueued && p.ground) { p.vy = CS_JUMP; p.ground = false; }
+    const wx = (mx * cos + mz * sin), wz = (mx * sin - mz * cos); // the held direction, in the world
+    if (jumpQueued && !d.menu && !d.over) {
+      const l = Math.hypot(wx, wz) || 1;
+      const wasAir = !p.ground;
+      // (A double jump always goes at running speed, so the swing is the same walking or running.)
+      if (csJump(p, wx / l, wz / l, wasAir ? CS_RUN : speed) && wasAir) punch = 1;
+    }
     jumpQueued = false;
-    csMove(p, solids, dx, dz, dt);
+    const enemyUp = fight && d.enemy.state === 'up';
+    csStep(p, enemyUp ? solids.concat(csPlace(CS_ENEMY_HITBOX, d.enemy.x, d.enemy.y, d.enemy.z)) : solids, wx * speed, wz * speed, dt);
+    punch *= Math.exp(-dt * 6);
 
-    // Throwing.
+    // Fight: the enemy acts; the round ends when one of you is down.
+    if (fight && !d.menu && !d.over) {
+      d.fightTime += dt;
+      const blockers = solids.concat(csPlace(CS_PLAYER_HITBOX, p.x, p.y, p.z));
+      const shot = csStepEnemy(d.enemy, p, solids, blockers, dt);
+      if (shot) enemyThrow(shot);
+      if (d.enemy.state !== 'up') { d.over = 'win'; endAt = now + CS_FALL_S + 0.6; }
+      else if (d.myHp <= 0) { d.over = 'lose'; endAt = now + 0.9; firing = false; }
+    }
+    if (d.over && !d.endShown && now >= endAt) openMenu('end');
+
+    // Zooming (only the sniper has a scope).
+    const wantZoom = scoped && !!k.scope && !d.menu;
+    zoom = Math.max(0, Math.min(1, zoom + (wantZoom ? dt : -dt) / 0.15));
+    scopeBtn.hidden = !coarse || !k.scope;
+    scopeBtn.setAttribute('aria-pressed', String(scoped));
+    scope.hidden = zoom < 0.9;
+    wrap.classList.toggle('zoomed', zoom >= 0.9);
+
+    // Throwing, spread settling and recoil easing back.
     cooldown = Math.max(0, cooldown - dt);
-    if (firing && cooldown === 0 && !d.menu) throwCard();
-    const full = CS_INTERVAL[csClass(d.klass).speed];
-    reload.hidden = cooldown === 0 || full < 0.6; // only the slow throwers need to see it fill
-    if (!reload.hidden) reload.firstChild.style.width = `${(1 - cooldown / full) * 100}%`;
+    if (firing && cooldown === 0 && !d.menu && !d.over && k.auto) throwCard();
+    if (!firing || !k.auto) bloom = Math.max(0, bloom - dt * k.maxSpread * 4);
+    kick *= Math.exp(-dt * (k.scope ? 5 : 10));
+    if (kick < 1e-4) kick = 0;
+    reload.hidden = cooldown === 0 || k.interval < 0.6; // only the slow throwers need to see it fill
+    if (!reload.hidden) reload.firstChild.style.width = `${(1 - cooldown / k.interval) * 100}%`;
 
     // The dummy and the cards.
-    const lean = csStepDummy(d.dummy, dt);
-    const D = CS_DUMMY_AT, ax = d.dummy.axis;
-    const items = [['world', CS_MAT.identity()], ['dummy', CS_MAT.multiply(CS_MAT.translate(D.x, 0, D.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean))]];
+    const D = CS_DUMMY_AT;
+    const items = [['world', CS_MAT.identity()]];
+    if (!fight) {
+      const lean = csStepDummy(d.dummy, dt), ax = d.dummy.axis;
+      items.push(['dummy', CS_MAT.multiply(CS_MAT.translate(D.x, 0, D.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean))]);
+    } else {
+      // The enemy: body turned to its yaw, leaning when hit or falling; legs swing as it walks.
+      const e = d.enemy, lean = csStepDummy(e, dt), ax = e.axis;
+      const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw));
+      const swing = Math.sin(e.stride) * 0.6 * e.legs;
+      items.push(['enemy', base, enemyColor]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor]);
+    }
     for (let i = cards.length - 1; i >= 0; i--) {
       const c = cards[i];
       if (!c.stuck) {
@@ -829,21 +1338,32 @@ function csRender(box, api) {
           c.until = now + CS_STUCK_S;
         }
       } else if (now >= c.until) { cards.splice(i, 1); continue; }
-      const k = Math.min(1, c.t / c.dur);
-      const at = CS_VEC.add(c.from, CS_VEC.add(c.to, c.from, -1), k);
-      items.push(['card', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, -c.yaw + c.spin), CS_MAT.rotate(1, 0, 0, 0.08))]);
+      const t = Math.min(1, c.t / c.dur);
+      const at = CS_VEC.add(c.from, CS_VEC.add(c.to, c.from, -1), t);
+      items.push(['card', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, -c.yaw + c.spin), CS_MAT.rotate(1, 0, 0, 0.08)), c.color]);
     }
 
     const { eye, f } = view();
-    const vp = gfx.draw(eye, f, items);
+    const vp = gfx.draw(eye, f, items, fov());
+
+    // The crosshair widens with the spread (how far from the middle a card may land, in pixels).
+    const cw = canvas.clientWidth, ch = canvas.clientHeight;
+    const spreadPx = Math.tan(spreadNow()) / Math.tan(fov() * Math.PI / 360) * ch / 2;
+    csStyleCrosshair(crosshair, settings.ch, Math.max(0, spreadPx - 1));
 
     // Overlays placed over the 3D view: the dummy's health bar and the damage numbers.
-    const cw = canvas.clientWidth, ch = canvas.clientHeight;
-    const top = d.dummy.state === 'up' ? csProject(vp, [D.x, 2.2, D.z], cw, ch) : null;
+    const target = fight ? d.enemy : d.dummy;
+    const head = fight ? [d.enemy.x, d.enemy.y + 2.25, d.enemy.z] : [D.x, 2.2, D.z];
+    const top = target.state === 'up' ? csProject(vp, head, cw, ch) : null;
     hp.hidden = !top;
     if (top) {
       hp.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
-      hp.firstChild.style.width = `${d.dummy.hp / CS_DUMMY_HP * 100}%`;
+      hp.firstChild.style.width = `${target.hp / target.max * 100}%`;
+    }
+    if (fight) {
+      myHp.querySelector('.cs-me-fill').style.width = `${d.myHp / CS_PLAYER_HP * 100}%`;
+      myHp.querySelector('.cs-me-num').textContent = String(d.myHp);
+      myHp.classList.toggle('low', d.myHp <= 30);
     }
     for (let i = numbers.length - 1; i >= 0; i--) {
       const n = numbers[i], age = (now - n.born) * 1000;
@@ -854,14 +1374,14 @@ function csRender(box, api) {
     }
 
     // The hand bobs while walking.
-    const moving = len > 0.05 && p.ground;
-    bob += moving ? dt * (run ? 13 : 9) : 0;
-    const amp = moving ? 1 : 0;
+    const walking = len > 0.05 && p.ground;
+    bob += walking ? dt * (run ? 13 : 9) : 0;
+    const amp = walking ? 1 : 0;
     handBox.style.transform = `translate(${Math.sin(bob) * 5 * amp}px, ${Math.abs(Math.cos(bob)) * 6 * amp + (p.ground ? 0 : -6)}px)`;
 
     requestAnimationFrame(frame);
   };
-  openMenu(!!d.menu);
+  openMenu(d.menu || null);
   requestAnimationFrame(frame);
 }
 
