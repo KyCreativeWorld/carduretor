@@ -757,28 +757,34 @@ function csMesh(solids, { floor = false, bottoms = false, floorColor = [0.44, 0.
 function csMove(p, solids, dx, dz, dt) {
   const overlaps = (b, x, z) => x + CS_RADIUS > b.x0 && x - CS_RADIUS < b.x1 && z + CS_RADIUS > b.z0 && z - CS_RADIUS < b.z1 && !(b.pass && b.pass === p.team);
   const blocks = b => b.y1 > p.y + CS_STEP && b.y0 < p.y + CS_EYE + 0.1;
-  // One axis at a time, so the player slides along walls instead of sticking.
+  // One axis at a time, so the player slides along walls instead of sticking. A box it was
+  // already in before the step (one that just came back, say) doesn't push it: pushing it out
+  // to an edge could put it through a wall.
+  const x0 = p.x;
   p.x += dx;
   for (const b of solids) {
-    if (!blocks(b) || !overlaps(b, p.x, p.z)) continue;
+    if (!blocks(b) || !overlaps(b, p.x, p.z) || overlaps(b, x0, p.z)) continue;
     p.x = dx > 0 ? b.x0 - CS_RADIUS - 1e-4 : b.x1 + CS_RADIUS + 1e-4;
   }
+  const z0 = p.z;
   p.z += dz;
   for (const b of solids) {
-    if (!blocks(b) || !overlaps(b, p.x, p.z)) continue;
+    if (!blocks(b) || !overlaps(b, p.x, p.z) || overlaps(b, p.x, z0)) continue;
     p.z = dz > 0 ? b.z0 - CS_RADIUS - 1e-4 : b.z1 + CS_RADIUS + 1e-4;
   }
   // The highest surface under the player that is low enough to stand on.
   let floor = 0;
   for (const b of solids) if (b.y1 <= p.y + CS_STEP && overlaps(b, p.x, p.z)) floor = Math.max(floor, b.y1);
-  // Bumping a ceiling (the underside of a stacked crate) stops a jump.
+  // Bumping a ceiling (the underside of a stacked crate, a tunnel's roof) stops a jump, a dash or
+  // a climb, with the head kept just under it (any higher and the ceiling would count as a wall).
+  p.vy -= CS_GRAVITY * dt;
+  const head = p.y + CS_EYE + 0.1;
+  p.y += p.vy * dt;
   if (p.vy > 0) {
     for (const b of solids) {
-      if (b.y0 >= p.y + CS_EYE && b.y0 < p.y + CS_EYE + p.vy * dt + 0.1 && overlaps(b, p.x, p.z)) { p.vy = 0; break; }
+      if (b.y0 >= head - 1e-6 && b.y0 < p.y + CS_EYE + 0.1 && overlaps(b, p.x, p.z)) { p.y = b.y0 - CS_EYE - 0.1 - 1e-4; p.vy = 0; }
     }
   }
-  p.vy -= CS_GRAVITY * dt;
-  p.y += p.vy * dt;
   if (p.y <= floor) { p.y = floor; p.vy = 0; p.ground = true; } else if (p.y > floor + 0.02) p.ground = false;
 }
 
@@ -808,7 +814,8 @@ function csLadderAt(b, ladders, wantX, wantZ) {
   if (!ladders || sp < 0.5) return null;
   for (const L of ladders) {
     if (b.y < L.y0 - 0.5 || b.y >= L.y1) continue;
-    if (b.x + reach < L.x0 || b.x - reach > L.x1 || b.z + reach < L.z0 || b.z - reach > L.z1) continue;
+    const rx = L.nx ? reach : 0, rz = L.nz ? reach : 0; // (out from the face it may be a step away; along it, in front of the ladder)
+    if (b.x + rx < L.x0 || b.x - rx > L.x1 || b.z + rz < L.z0 || b.z - rz > L.z1) continue;
     if ((wantX * L.nx + wantZ * L.nz) / sp < -0.5) return L;
   }
   return null;
@@ -1534,6 +1541,8 @@ function csRender(box, api) {
   let now = 0;
   let retired = false; // set when a new round replaces this screen
   let escMenuAt = -1e9; // when an Esc the browser kept for itself opened the menu
+  let freeing = false;  // the game itself is letting go of the mouse (a menu or a flash card)
+  const freeMouse = () => { if (document.pointerLockElement === canvas) { freeing = true; document.exitPointerLock(); } };
   let endAt = 0; // when the end-of-fight screen shows (a moment after someone falls)
   const klass = () => csClass(d.klass);
 
@@ -1568,7 +1577,7 @@ function csRender(box, api) {
       firing = false;
       scoped = false;
       keys.clear();
-      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      freeMouse();
     }
     menu.dataset.menu = which || '';
     const item = (label, note, run, extra = {}) => h('button', { type: 'button', className: 'cs-mode', onclick: run, ...extra },
@@ -1869,7 +1878,7 @@ function csRender(box, api) {
     cards.push({ from, to, t: 0, dur: Math.max(0.04, dist / speed), spin: 0, yaw, color, stuck: false, sticks: what === 'solid' || what === 'floor' });
     if (cards.length > 80) cards.shift();
   };
-  // An enemy throws. A hit costs you health and flashes the view red (and closes a flash card).
+  // An enemy throws. A hit costs you health and flashes the view red (an open flash card stays).
   const enemyThrow = (shot, e) => {
     const hit = csRay(shot.eye, shot.dir, solids, [{ id: 'player', boxes: csPlayerBox(p, p.crouch || !!p.slide) }]);
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
@@ -1878,7 +1887,6 @@ function csRender(box, api) {
       hurt.classList.remove('on');
       void hurt.offsetWidth; // restart the flash
       hurt.classList.add('on');
-      if (quiz) closeQuiz();
     }
     addCard(shot.from, at, shot.dir, hit.what, CS_CARD_SPEED * 0.8, e.yaw, enemyColor);
   };
@@ -2006,7 +2014,7 @@ function csRender(box, api) {
     drawQuiz();
     // The card fills much of the screen and frees the mouse to click an answer (without
     // opening the menu, as losing the mouse otherwise would).
-    if (first && document.pointerLockElement === canvas) document.exitPointerLock();
+    if (first) freeMouse();
     help.hidden = true;
   };
   const answerQuiz = (result, picked = null) => {
@@ -2186,10 +2194,16 @@ function csRender(box, api) {
     wrap.classList.toggle('locked', locked);
     help.hidden = locked || !!d.menu || !!quiz;
     if (!locked) { keys.clear(); firing = false; scoped = false; }
-    if (!locked && quiz) return; // the flash card freed the mouse on purpose
+    if (locked) { freeing = false; return; }
+    if (freeing || quiz) { freeing = false; return; } // the game let go of the mouse on purpose
     // While playing, the browser takes the first Esc to free the mouse (the page never sees
-    // that key press), so losing the mouse that way opens the menu, as Esc should.
-    if (!locked && !d.menu && !d.over && !retired && canvas.isConnected) { openMenu('main'); escMenuAt = performance.now(); }
+    // that key press), so losing the mouse that way opens the menu, as Esc should. The mouse
+    // also goes when the window loses focus (switching apps or tabs); that isn't Esc, so it
+    // doesn't open the menu: a click or key takes the mouse back.
+    setTimeout(() => {
+      if (document.pointerLockElement === canvas || !document.hasFocus() || document.hidden) return;
+      if (!d.menu && !d.over && !quiz && !retired && canvas.isConnected) { openMenu('main'); escMenuAt = performance.now(); }
+    }, 120);
   };
   const onMouseUp = e => {
     if (e.button === 0) firing = false;
@@ -2286,7 +2300,7 @@ function csRender(box, api) {
     window.removeEventListener('blur', onBlur);
     // (A new round's view may already be up; only let the page scroll again when none is.)
     if (![...document.querySelectorAll('.cs-wrap.expanded')].some(w => w !== wrap)) document.documentElement.classList.remove('cs-expanded');
-    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    freeMouse();
   };
 
   // ---- the loop ----
