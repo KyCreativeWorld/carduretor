@@ -3618,6 +3618,88 @@ button.td-close {
   100% { opacity: 0; transform: translate(-90%, -120%) rotate(-30deg) scale(0.4); }
 }
 
+/* The SMG's half decks: a smaller deck in each hand (the left one mirrored). */
+.cs-hand-box.half { width: calc(var(--hand-w) * 0.82); }
+.cs-hand-box.left {
+  right: auto;
+  left: max(4%, 250px);
+  width: calc(var(--hand-w) * 0.82);
+}
+.cs-hand-box.left.phone { left: 34%; }
+.cs-hand-box.left[hidden] { display: none; }
+.cs-hand-box.left .cs-deck { transform: scaleX(-1) rotate(-8deg); transform-origin: bottom center; }
+
+/* The sniper's brick: held lower and nearer the middle, pointing out toward the crosshair. */
+.cs-hand-box.brick { right: 7%; width: calc(var(--hand-w) * 0.85); }
+.cs-brick {
+  position: relative;
+  aspect-ratio: var(--deck-ratio);
+  margin-bottom: -6%;
+  transform: rotate(-14deg);
+  transform-origin: bottom center;
+}
+.cs-brick canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.25));
+}
+.cs-brick.throw { animation: cs-kick 0.35s ease-out; }
+@keyframes cs-kick {
+  0% { translate: 0 0; }
+  20% { translate: 4% 14%; }
+  100% { translate: 0 0; }
+}
+
+/* Reloading: the hands drop out of view and come back up with a new deck. */
+.cs-hand-box.reloading .cs-hand { animation: cs-reloading var(--reload-s, 1.8s) ease-in-out; }
+@keyframes cs-reloading {
+  0% { translate: 0 0; rotate: 0deg; }
+  25% { translate: 10% 75%; rotate: 12deg; }
+  75% { translate: 10% 75%; rotate: 12deg; }
+  100% { translate: 0 0; rotate: 0deg; }
+}
+
+/* Cards left before a reload, bottom right (just left of the deck). */
+.cs-ammo {
+  position: absolute;
+  right: calc(4% + var(--hand-w) + 0.6rem);
+  bottom: calc(0.9rem + env(safe-area-inset-bottom));
+  padding: 0.25rem 0.6rem;
+  border-radius: 10px;
+  background: rgba(30, 27, 29, 0.7);
+  color: #FFFAFA;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 2;
+}
+.cs-ammo[hidden] { display: none; }
+.cs-ammo b { font-size: 1.15rem; }
+.cs-ammo span { opacity: 0.7; }
+.cs-ammo.low b { color: #fca5a5; }
+.cs-ammo.busy b { font-size: 0.9rem; color: #ffd25e; }
+
+/* Reload (phone): a round button above Ability, left of Slide. */
+#app .game button.cs-reload-btn {
+  position: absolute;
+  right: calc(1rem + 84px);
+  bottom: calc(var(--hand-w) * 1.1 + 0.5rem + 84px);
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  padding: 0;
+  background: rgba(30, 27, 29, 0.6);
+  color: #FFFAFA;
+  border: 2px solid rgba(255, 250, 250, 0.5);
+  font-size: 0.8rem;
+  touch-action: none;
+}
+#app .game button.cs-reload-btn[hidden] { display: none; }
+#app .game button.cs-reload-btn:disabled { opacity: 0.45; }
+
 /* Slow throwers see the next card come ready under the crosshair. */
 .cs-reload {
   position: absolute;
@@ -3712,9 +3794,12 @@ button.td-close {
 
 .cs-classes {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(2, 1fr); /* four classes: two by two, or a row of four when there's room */
   gap: 0.7rem;
   width: min(100%, 680px);
+}
+@media (min-width: 900px) {
+  .cs-classes { grid-template-columns: repeat(4, 1fr); width: min(100%, 860px); }
 }
 
 #app .game button.cs-class {
@@ -3744,21 +3829,12 @@ button.td-close {
   font-size: 0.9rem;
 }
 
-.cs-pips { display: inline-flex; gap: 3px; }
-
-.cs-pips > span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 250, 250, 0.6);
-}
-
-.cs-pips > span.on { background: #FFFAFA; border-color: #FFFAFA; }
 
 .cs-class-note { font-size: 0.85rem; opacity: 0.8; }
 
 @media (prefers-reduced-motion: reduce) {
   .cs-hand.throw .cs-flick { animation: none; }
+  .cs-brick.throw, .cs-hand-box.reloading .cs-hand { animation: none; }
 }
 
 /* Jump and Scope (phone): round buttons on the right. */
@@ -4015,6 +4091,12 @@ button.td-close {
 }
 .cs-steal-hud .cs-pip.player { background: #6fcf6a; border-color: #6fcf6a; }
 .cs-steal-hud .cs-pip.enemy { background: #ef4444; border-color: #ef4444; }
+/* Capture the Card: the score and the time left */
+.cs-steal-hud .cs-score { font-variant-numeric: tabular-nums; margin-right: 0.2rem; }
+.cs-steal-hud .cs-score .mine { color: #a7f3a0; }
+.cs-steal-hud .cs-score .theirs { color: #fca5a5; }
+.cs-steal-hud .cs-clock { font-variant-numeric: tabular-nums; margin-right: 0.3rem; padding: 0 0.35rem; border-left: 1px solid rgba(255, 250, 250, 0.3); }
+.cs-steal-hud .cs-clock.low { color: #fca5a5; }
 
 /* A label over each stack, placed each frame */
 .cs-stack-tag {
