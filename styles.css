@@ -3813,9 +3813,8 @@ button.td-close {
 
 /* Team Deathmatch: your teammates' health (filled in your class color) is a little smaller. */
 .cs-hp.ally { width: 56px; height: 5px; }
-/* An enemy's (or teammate's) combat boost is on: a gold edge; Chip Stack's shield: a gold glow too. */
+/* An enemy (or teammate) using its combat boost: a gold edge for a moment. */
 .cs-hp.boost { border-color: #f5c84b; }
-.cs-hp.shielded { box-shadow: 0 0 0 2px rgba(245, 200, 75, 0.55); }
 
 .cs-hp-fill {
   height: 100%;
@@ -4456,8 +4455,6 @@ button.td-close {
 .cs-ability-opt-name { font-weight: 700; }
 .cs-ability-opt-key { font-size: 0.78rem; opacity: 0.8; }
 /* Combat boosts: which class each pairs with; the one for your class gets a gold tag */
-.cs-pairs { font-size: 0.75rem; opacity: 0.75; font-style: italic; }
-.cs-combat-opt.paired .cs-pairs { opacity: 1; color: #f5c84b; font-style: normal; font-weight: 700; }
 
 /* Settings: keybinds (spans the whole settings grid) */
 .cs-settings section.cs-keys { grid-column: 1 / -1; }
@@ -4539,19 +4536,22 @@ button.td-close {
 #app .game button.cs-combat-btn.cooling { opacity: 0.45; }
 #app .game button.cs-combat-btn.on { box-shadow: 0 0 0 3px #ffd25e; }
 
-/* The combat boost, above the movement ability (gold while it's on) */
+/* The combat boost, above the movement ability */
 .cs-ability.cs-combat { bottom: calc(3.4rem + env(safe-area-inset-bottom)); }
 .cs-ability.cs-combat.raised { bottom: calc(6rem + env(safe-area-inset-bottom)); }
-.cs-ability.cs-combat.on { opacity: 1; box-shadow: 0 0 0 2px #ffd25e; }
-.cs-ability.cs-combat.on .cs-ability-bar > div { background: #ffd25e; }
 
-/* A combat boost coming on: a quick glow round the edges in its color */
-.cs-combat-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; box-shadow: inset 0 0 110px 22px var(--cf, rgba(255, 210, 94, 0.5)); }
-.cs-combat-flash.steady { --cf: rgba(120, 190, 255, 0.5); }
-.cs-combat-flash.shuffle { --cf: rgba(255, 250, 250, 0.45); }
-.cs-combat-flash.ace { --cf: rgba(255, 120, 60, 0.5); }
-.cs-combat-flash.chip { --cf: rgba(80, 220, 210, 0.5); }
+/* Using a combat boost: a quick gold glow round the edges */
+.cs-combat-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; box-shadow: inset 0 0 110px 22px rgba(255, 210, 94, 0.5); }
 .cs-combat-flash.on { animation: cs-heal-vig 0.5s ease-out; }
+
+/* An enemy's Glare: the view goes white, then clears (--glare: how bright, by where you looked) */
+.cs-glare { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: #fffdf2; }
+.cs-glare.on { animation: cs-glare 2.5s ease-in forwards; }
+@keyframes cs-glare {
+  0% { opacity: var(--glare, 0.9); }
+  35% { opacity: calc(var(--glare, 0.9) * 0.8); }
+  100% { opacity: 0; }
+}
 #app .game button.cs-ability-btn.cooling { opacity: 0.45; }
 
 /* Magic Jump's burst */
@@ -4567,6 +4567,9 @@ button.td-close {
   animation: cs-boom 0.45s ease-out forwards;
 }
 .cs-boom[hidden] { display: none; }
+/* Glare's flash (white, big) and the puff of Smoke Shuffle or a Card Hurricane */
+.cs-boom.glare { width: 260px; height: 260px; background: radial-gradient(circle, rgba(255, 255, 250, 1) 0%, rgba(255, 253, 235, 0.85) 30%, rgba(255, 250, 220, 0) 70%); }
+.cs-boom.dust { width: 180px; height: 180px; background: radial-gradient(circle, rgba(235, 232, 233, 0.9) 0%, rgba(215, 211, 213, 0.6) 40%, rgba(200, 196, 198, 0) 70%); }
 @keyframes cs-boom {
   0% { opacity: 1; scale: 0.2; }
   100% { opacity: 0; scale: 1.6; }

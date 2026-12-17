@@ -80,18 +80,31 @@ const CS_ABILITIES = [
   { id: 'double', name: 'Double Jump', cooldown: 0, note: 'Jump again in the air to go higher and head a new way. Once per jump.' },
 ];
 const CS_ABILITY_KEY = 'carduretor_shooter_ability';
-// Combat boosts, picked below the movement abilities: a short boost for a fight, used with F (the
-// Boost button on a phone), lasting `time` seconds and then needing `cooldown` seconds.
-// With no second weapon, each class has a boost that covers its weak spot (pairs: the class,
-// fix: the weak spot it helps with). Chip Stack suits any class.
+// Combat boosts, picked below the movement abilities: something thrown or set off at once with F
+// (the Boost button on a phone), like a movement ability, then `cooldown` seconds before the next.
+// Lobbed ones arc (and go off where they land); the rest fly straight. Their numbers: CS_CB.
 const CS_COMBAT = [
-  { id: 'steady', name: 'Steady Hand', time: 5, cooldown: 15, pairs: 'speed', fix: 'its spread at range', note: 'For 5 s your aim doesn’t spread, and moving or jumping throws it off only half as much.' },
-  { id: 'draw', name: 'Quick Draw', time: 4, cooldown: 16, pairs: 'heavy', fix: 'its slow throws up close', note: 'For 4 s you throw 2.5 times as fast.' },
-  { id: 'ace', name: 'Ace Up the Sleeve', time: 5, cooldown: 18, pairs: 'poker', fix: 'its middling damage', note: 'Your throws do 25% more damage for 5 s.' },
-  { id: 'shuffle', name: 'Quick Shuffle', time: 4, cooldown: 15, pairs: 'deliberate', fix: 'its long reload', note: 'Instantly refills your deck, and you throw 25% faster for 4 s.' },
-  { id: 'stacked', name: 'Stacked Deck', time: 5, cooldown: 18, pairs: 'counter', fix: 'its six-card deck', note: 'For 5 s your throws don’t use up cards.' },
-  { id: 'chip', name: 'Chip Stack', time: 6, cooldown: 18, shield: 40, note: 'A shield of chips soaks up the next 40 damage, for up to 6 s.' },
+  { id: 'burst', name: 'Card Burst', cooldown: 12, note: 'Lob a bundle of cards that bursts just after it lands: up to 45 damage, less toward the edge, and it knocks enemies back.' },
+  { id: 'spread', name: 'Spread Hand', cooldown: 9, note: 'Fan out 7 cards at once in a wide cone, 12 damage each: deadly up close, most miss far away. Uses none of your deck.' },
+  { id: 'wall', name: 'Card Wall', cooldown: 16, note: 'Throw a card that stands up where it lands as a wall for 5 s. Cards, people and eyes don’t get through.' },
+  { id: 'glare', name: 'Glare', cooldown: 15, note: 'Throw a shiny card that flashes where it lands. Enemies that can see the flash lose track of you for 2.5 s.' },
+  { id: 'sticky', name: 'Sticky Ace', cooldown: 11, note: 'Throw an ace that sticks to a wall or an enemy and pops a second later: 50 damage to whoever it’s on, 20 to anyone close by.' },
+  { id: 'smoke', name: 'Smoke Shuffle', cooldown: 15, note: 'Lob a deck that bursts into a cloud of card dust for 6 s. No one can see through it.' },
+  { id: 'rebound', name: 'Rebound', cooldown: 8, note: 'Throw a hard card that bounces off walls up to 3 times: 35 damage (50 to the head) to whoever it reaches. Uses none of your deck.' },
+  { id: 'hurricane', name: 'Card Hurricane', cooldown: 20, note: 'Lob a deck that spins up a whirl of cards 7 m across for 4 s: 7 damage every half second to each enemy inside.' },
 ];
+const CS_CB = {
+  lob: 17, lobUp: 4, gravity: 20, fly: 40, // m/s: lobbed throws (plus some upward) and straight ones
+  burst: { radius: 4.5, max: 45, min: 15, fuse: 0.5, push: 10 },
+  spread: { cards: 7, cone: 0.13, damage: 12, head: 15 },
+  wall: { width: 2.8, height: 2.1, thick: 0.25, time: 5, range: 20 },
+  glare: { radius: 22, time: 2.5 },
+  sticky: { fuse: 1, damage: 50, splash: 20, radius: 2.2 },
+  smoke: { radius: 3.5, time: 6 },
+  rebound: { bounces: 3, damage: 35, head: 50 },
+  hurricane: { radius: 3.5, time: 4, every: 0.5, damage: 7 },
+};
+const CS_CB_LOBBED = new Set(['burst', 'smoke', 'hurricane']);
 const CS_COMBAT_KEY = 'carduretor_shooter_combat';
 // Powers: one small buff that's always on, picked with the rest of the loadout (one at a time).
 const CS_POWERS = [
@@ -154,6 +167,7 @@ const CS_MAT = {
     return out;
   },
   translate(x, y, z) { const m = CS_MAT.identity(); m[12] = x; m[13] = y; m[14] = z; return m; },
+  scale(x, y, z) { const m = CS_MAT.identity(); m[0] = x; m[5] = y; m[10] = z; return m; },
   // A turn of `angle` radians around the unit axis (x, y, z).
   rotate(x, y, z, angle) {
     const c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
@@ -171,6 +185,7 @@ const CS_VEC = {
   norm(v) { const l = Math.hypot(...v) || 1; return v.map(x => x / l); },
   add: (a, b, k = 1) => a.map((x, i) => x + b[i] * k),
   cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  scale: (a, k) => a.map(x => x * k),
 };
 
 const CS_HEX = hex => {
@@ -959,6 +974,49 @@ function csRay(o, dir, solids, targets = []) {
   return best;
 }
 
+// The side of box b that the point `pt` (on its surface) is on, as a unit normal.
+function csBoxNormal(b, pt) {
+  const sides = [[pt[0] - b.x0, [-1, 0, 0]], [b.x1 - pt[0], [1, 0, 0]], [pt[1] - b.y0, [0, -1, 0]], [b.y1 - pt[1], [0, 1, 0]], [pt[2] - b.z0, [0, 0, -1]], [b.z1 - pt[2], [0, 0, 1]]];
+  return sides.reduce((a, c) => Math.abs(c[0]) < Math.abs(a[0]) ? c : a)[1];
+}
+// Rebound's path: a card from `o` along `dir` that bounces off walls, crates and the floor up to
+// `bounces` times. { pts (the corners, o first), what (as csRay's, where it ends), dir (its last
+// heading), o (where that last stretch began) }.
+function csBounce(o, dir, solids, targets, bounces, range = 90) {
+  const pts = [o];
+  let left = range;
+  for (let k = 0; ; k++) {
+    let best = { t: left, what: null, n: null };
+    if (dir[1] < 0) { const t = -o[1] / dir[1]; if (t < best.t) best = { t, what: 'floor', n: [0, 1, 0] }; }
+    for (const b of solids) {
+      if (b.ghost) continue;
+      const t = csRayBox(o, dir, b);
+      if (t < best.t) best = { t, what: 'solid', box: b };
+    }
+    for (const target of targets) for (const b of target.boxes) {
+      const t = csRayBox(o, dir, b);
+      if (t < best.t) best = { t, what: target.id };
+    }
+    const at = CS_VEC.add(o, dir, best.t);
+    pts.push(at);
+    left -= best.t;
+    if (k >= bounces || left <= 0.5 || (best.what !== 'floor' && best.what !== 'solid')) return { pts, what: best.what, dir, o };
+    const n = best.n || csBoxNormal(best.box, at), dot = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2];
+    dir = CS_VEC.norm(CS_VEC.add(dir, n, -2 * dot));
+    o = CS_VEC.add(at, n, 0.02);
+  }
+}
+// Does a cloud of Smoke Shuffle ({ x, y (its ground), z, r }) stand between points a and b?
+function csSmokeBlocks(a, b, clouds) {
+  if (!clouds || !clouds.length) return false;
+  const d = CS_VEC.add(b, a, -1), len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] || 1e-9;
+  return clouds.some(c => {
+    const m = [c.x, c.y + c.r * 0.5, c.z]; // (a ball, its middle a little up from the ground)
+    const t = Math.max(0, Math.min(1, ((m[0] - a[0]) * d[0] + (m[1] - a[1]) * d[1] + (m[2] - a[2]) * d[2]) / len2));
+    return Math.hypot(a[0] + d[0] * t - m[0], a[1] + d[1] * t - m[1], a[2] + d[2] * t - m[2]) < c.r * 0.9;
+  });
+}
+
 // =====================================================================
 // The dummy's state (no DOM)
 // =====================================================================
@@ -1027,27 +1085,13 @@ const CS_ENEMY_CLASSES = {
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 // They get a random movement ability too (see csStepEnemy for how each uses it).
 const csRandomEnemyAbility = () => CS_ABILITIES[Math.floor(Math.random() * CS_ABILITIES.length)].id;
-// A combat boost (usually the one made for its class: Fight's enemy throws like Poker Face) and a
-// power, picked when it appears. Soft Step isn't among the powers: you don't listen for enemies.
+// A combat boost and a power, picked when it appears. Soft Step isn't among the powers: you don't
+// listen for enemies.
 const CS_ENEMY_POWERS = ['shark', 'sharp', 'thick', 'hands'];
-function csRandomEnemyCombat(klass) {
-  const pair = CS_COMBAT.find(c => c.pairs === (klass || 'poker'));
-  return pair && Math.random() < 0.6 ? pair.id : CS_COMBAT[Math.floor(Math.random() * CS_COMBAT.length)].id;
-}
+const csRandomEnemyCombat = () => CS_COMBAT[Math.floor(Math.random() * CS_COMBAT.length)].id;
 const csRandomEnemyPower = () => CS_ENEMY_POWERS[Math.floor(Math.random() * CS_ENEMY_POWERS.length)];
-// A card hits an enemy (or a teammate): its Chip Stack shield, if up, soaks it first. Returns the
-// damage the card did (shield included).
-function csHitFoe(e, damage, dir) {
-  if (e.state !== 'up') return 0;
-  if (e.shield > 0) {
-    const soak = Math.min(e.shield, damage);
-    e.shield -= soak;
-    if (e.shield === 0) e.cbT = 0; // (the boost ends with its shield)
-    if (damage > soak) csHitDummy(e, damage - soak, dir); else e.wobble = 0;
-    return damage;
-  }
-  return csHitDummy(e, damage, dir);
-}
+// A card (or a boost) hits an enemy or a teammate. Returns the damage dealt.
+const csHitFoe = (e, damage, dir) => csHitDummy(e, damage, dir);
 
 // A card soldier facing +z with its feet at the origin: a playing card for a body, a pale head
 // with two dark eyes, one arm out holding a deck. Legs are drawn apart so they can swing.
@@ -1073,10 +1117,12 @@ const CS_DUMMY_HEAD = { x0: -0.19, y0: 1.62, z0: -0.18, x1: 0.19, y1: 1.99, z1: 
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
 
-function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null, combat = csRandomEnemyCombat(klass), power = csRandomEnemyPower()) {
+function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null, combat = csRandomEnemyCombat(), power = csRandomEnemyPower()) {
   return {
     ...csNewDummy(CS_ENEMY_HP + (power === 'thick' ? 20 : 0)), stays: true, klass, // (Thick Deck: 170 health)
-    combat, power, cbT: 0, cbCool: 3 + Math.random() * 4, shield: 0, // its combat boost (on for cbT more seconds) and power // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
+    // its combat boost (cbUse: one it's using this step, for the screen to carry out; cbT: a gold
+    // flash after using one) and power; dazzle: seconds left blinded by a Glare
+    combat, power, cbT: 0, cbCool: 3 + Math.random() * 4, cbUse: null, dazzle: 0, // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
     ability, abCool: 2, dash: null, boost: null, usedDouble: false, climb: false, flinch: false, magicAt: null, // ability: a CS_ABILITIES id, or null
     x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, yaw: at.yaw ?? CS_FIGHT_ENEMY.yaw, team: 'enemy',
     cool: 1.2, ammo: null, seen: 0, stride: 0, legs: 0, clock: 0, dodgeIn: 4, dodgeSide: 1, dodgeT: 0, detour: 0, detourSide: 1, stuckT: 0,
@@ -1112,6 +1158,8 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   const span = Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]);
   const look = [(chest[0] - eye[0]) / span, (chest[1] - eye[1]) / span, (chest[2] - eye[2]) / span];
   let sees = !(brain && brain.ignore) && (!brain || dist < brain.sight) && csRay(eye, look, solids).t >= span - 0.2;
+  if (sees && csSmokeBlocks(eye, chest, solids.clouds)) sees = false; // (Smoke Shuffle hides you)
+  if (e.dazzle > 0) { e.dazzle = Math.max(0, e.dazzle - dt); sees = false; } // (blinded by a Glare)
   let goal = null; // where it walks when it isn't fighting you
   if (brain) {
     if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0)) { e.alert = 4; e.lastX = p.x; e.lastY = p.y; e.lastZ = p.z; e.lastSeen = e.clock; }
@@ -1215,23 +1263,28 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (e.stuckT > 0.35) { e.detour = 1.1; e.detourSide = -e.detourSide; e.stuckT = 0; if (e.route) e.route.again = true; }
   } else e.stuckT = 0;
 
-  // Its combat boost: used once it has been fighting you for a moment, then again after the cooldown.
-  if (e.cbT > 0 && (e.cbT -= dt) <= 0) { e.cbT = 0; e.shield = 0; }
+  // Its combat boost: once it has been fighting you for a moment, facing you, when it suits the
+  // boost (Spread Hand up close, Smoke Shuffle when hurt...); then again after the cooldown. The
+  // screen carries it out (e.cbUse); cbT is a gold flash as it does.
+  if (e.cbT > 0) e.cbT = Math.max(0, e.cbT - dt);
   e.cbCool -= dt;
-  if (e.combat && sees && e.seen >= K.react + 0.4 && e.cbCool <= 0) {
-    const cb = csCombat(e.combat);
-    e.cbT = cb.time; e.cbCool = cb.time + cb.cooldown + Math.random() * 4;
-    if (cb.shield) e.shield = cb.shield;
-    if (cb.id === 'shuffle') { e.ammo = K.ammo; e.cool = Math.min(e.cool, K.interval); } // (a full deck at once, reload or not)
+  if (e.combat && sees && e.seen >= K.react + 0.4 && e.cbCool <= 0 && Math.abs(toPlayer) < 0.35) {
+    const suits = {
+      spread: dist < 12, burst: dist > 5 && dist < 26, hurricane: dist > 5 && dist < 26, smoke: e.hp < e.max * 0.7,
+      wall: dist > 7, glare: dist > 4 && dist < 22, sticky: dist < 24, rebound: true,
+    }[e.combat];
+    if (suits) {
+      e.cbUse = { id: e.combat, eye, chest, feet: [p.x, p.y, p.z], vel: [p.vx || 0, 0, p.vz || 0], from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
+      e.cbCool = csCombat(e.combat).cooldown + Math.random() * 4;
+      e.cbT = 0.5;
+    }
   }
-  const on = id => e.cbT > 0 && e.combat === id;
 
   // Throw: once it has seen you for a moment and is facing you.
   e.cool -= dt;
   if (!sees || e.seen < K.react || Math.abs(toPlayer) > 0.2 || e.cool > 0) return null;
-  e.cool = K.interval * (1 + Math.random() * 0.25) * (on('shuffle') ? 0.75 : 1) * (on('draw') ? 0.4 : 1);
-  e.ammo = e.ammo ?? K.ammo;
-  if (!on('stacked')) e.ammo--; // (Stacked Deck: no cards used)
+  e.cool = K.interval * (1 + Math.random() * 0.25);
+  e.ammo = (e.ammo ?? K.ammo) - 1;
   if (e.ammo <= 0) { e.ammo = K.ammo; e.cool = K.reload * (e.power === 'hands' ? 0.75 : 1) + Math.random() * 0.3; } // out: a reload before the next (Fast Hands: shorter)
   // Aimed at your chest, a little ahead of you if you're moving (part of the way you'd get while
   // the card flies), so a card isn't dodged just by walking.
@@ -1239,9 +1292,9 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   const aim = [chest[0] + (p.vx || 0) * fly, chest[1], chest[2] + (p.vz || 0) * fly];
   const f = CS_VEC.norm(CS_VEC.add(aim, eye, -1));
   const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
-  const a = Math.random() * Math.PI * 2, r = K.spread * (on('steady') ? 0.5 : 1) * Math.sqrt(Math.random()); // (Steady Hand: half the spread)
+  const a = Math.random() * Math.PI * 2, r = K.spread * Math.sqrt(Math.random());
   const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-  return { eye, dir, damage: Math.round(K.damage * (on('ace') ? 1.25 : 1)), sharp: e.power === 'sharp', look: K.look, speed: K.speed, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
+  return { eye, dir, damage: K.damage, sharp: e.power === 'sharp', look: K.look, speed: K.speed, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
 }
 
 // =====================================================================
@@ -1281,6 +1334,13 @@ void main() {
     float grid = max(line(vUv.x * 2.0, 0.05), line(vUv.y * 2.0, 0.05));
     float foot = 1.0 - smoothstep(0.0, 0.35, vUv.y);
     gl_FragColor = vec4(mix(c, vec3(1.0), 0.35 * grid + 0.3 * foot), 0.22 + 0.4 * grid + 0.35 * foot);
+    return;
+  }
+  if (vKind > 9.5) {
+    // Smoke Shuffle's card dust (10) and the ground under a Card Hurricane (11): see-through, in
+    // the thrower's color (uCard).
+    float edge = max(line(vUv.x, 0.06), line(vUv.y, 0.06));
+    gl_FragColor = vKind < 10.5 ? vec4(mix(uCard, vec3(1.0), 0.1 * edge), 0.4) : vec4(mix(uCard, vec3(1.0), 0.3), 0.18 + 0.3 * edge);
     return;
   }
   if (vKind < 0.5) {
@@ -1337,7 +1397,7 @@ void main() {
   gl_FragColor = vec4(c, 1.0);
 }`;
 
-const CS_SEE_THROUGH = new Set(['barrier']); // meshes drawn see-through (see csGl's draw)
+const CS_SEE_THROUGH = new Set(['barrier', 'puff', 'disc']); // meshes drawn see-through (see csGl's draw)
 // `dim`: the height below which things are drawn darker (the tunnels; far below for no tunnels).
 function csGl(canvas, meshes, accent, { dim = -100 } = {}) {
   const gl = canvas.getContext('webgl', { antialias: true }) || canvas.getContext('experimental-webgl');
@@ -1658,7 +1718,7 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
         allies: CS_TDM_ALLY_SPOTS.slice(0, Math.max(0, Math.min(9, Math.round(rules.allies ?? 4)))).map(a => ({ ...csNewEnemy({ ...a, yaw: Math.atan2(-a.x, a.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), team: 'player', role: 'hunt' })),
         lives: { player: rules.lives || 20, enemy: rules.lives || 20 }, kills: 0,
       } : { allies: [] }),
-      downT: 0, downCards: null, knockouts: 0, right: 0, wrong: 0,
+      downT: 0, downCards: null, warmCards: null, quizAt: null, knockouts: 0, right: 0, wrong: 0,
       packs: [], // health packs on the ground: { x, y, z, born (game seconds) }
     } : {}),
   };
@@ -1713,7 +1773,7 @@ function csRender(box, api) {
   const slideBtn = h('button', { type: 'button', className: 'cs-slide-btn cs-round', hidden: !coarse, 'aria-label': 'Slide or crouch' }, 'Slide');
   const abilityBtn = h('button', { type: 'button', className: 'cs-ability-btn cs-round', hidden: true });
   const combatBtn = h('button', { type: 'button', className: 'cs-combat-btn cs-round', hidden: true }, 'Boost');
-  // Your combat boost: while on, how long it has left (or the shield left); then its cooldown.
+  // Your combat boost and its cooldown.
   const combatHud = h('div', { className: 'cs-ability cs-combat' },
     h('span', { className: 'cs-ability-name' }), h('span', { className: 'cs-ability-key' }), h('div', { className: 'cs-ability-bar' }, h('div', {})));
   // Your movement ability and its cooldown, bottom left.
@@ -1737,7 +1797,8 @@ function csRender(box, api) {
   const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
   const healFlash = h('div', { className: 'cs-heal', 'aria-hidden': 'true' });
   const killVig = h('div', { className: 'cs-kill-vig', 'aria-hidden': 'true' }); // a golden glow round the edges when you get a kill (see killFx)
-  const combatFlash = h('div', { className: 'cs-combat-flash', 'aria-hidden': 'true' }); // a flash as a combat boost comes on
+  const combatFlash = h('div', { className: 'cs-combat-flash', 'aria-hidden': 'true' }); // a flash as you use your combat boost
+  const glareEl = h('div', { className: 'cs-glare', 'aria-hidden': 'true' }); // an enemy's Glare going off where you can see it
   const dashLines = h('div', { className: 'cs-dash-lines', 'aria-hidden': 'true' }); // speed lines round the edges while you dash
   // The held deck(s): set by dressHands for the class (the SMG holds a half deck in each hand).
   let hand = null, handL = null;
@@ -1761,7 +1822,7 @@ function csRender(box, api) {
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, killVig, combatFlash, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
+    canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
@@ -1785,6 +1846,11 @@ function csRender(box, api) {
       card: csMesh(CS_CARD_PARTS, { bottoms: true }),
       card2: csMesh(CS_CARD2_PARTS, { bottoms: true }),
       brick: csMesh(CS_BRICK_PARTS, { bottoms: true }),
+      // Combat boosts: a Card Wall (a giant card, scaled to size), Smoke Shuffle's dust and a
+      // Card Hurricane's ground (both see-through), each a unit box from y 0 to 1.
+      slab: csMesh([{ x0: -0.5, y0: 0, z0: -0.5, x1: 0.5, y1: 1, z1: 0.5, color: [1, 1, 1], kind: 4 }], { bottoms: true }),
+      puff: csMesh([{ x0: -0.5, y0: 0, z0: -0.5, x1: 0.5, y1: 1, z1: 0.5, color: [1, 1, 1], kind: 10 }], { bottoms: true }),
+      disc: csMesh([{ x0: -0.5, y0: 0, z0: -0.5, x1: 0.5, y1: 1, z1: 0.5, color: [1, 1, 1], kind: 11 }], { bottoms: true }),
       // The spawn rooms' barriers, see-through in their team's color (kind 9).
       barrier: csMesh(barriers.map(b => ({ ...b, hidden: false, kind: 9, color: b.pass === 'player' ? accent : enemyColor })), { bottoms: true }),
     }, accent, { dim: castle ? CS_STEALER.roof : -100 });
@@ -1799,8 +1865,7 @@ function csRender(box, api) {
   let crouchPressed = false; // C was pressed (handled on the next frame)
   let abilityPressed = false; // Shift / Q / the Ability button (handled on the next frame)
   let combatPressed = false;  // F / the Boost button
-  let combatCool = 0, combatT = 0, shield = 0; // a combat boost's cooldown, time left while on, and Chip Stack's shield left
-  const boosting = id => combatT > 0 && d.combat === id;
+  let combatCool = 0; // the combat boost's cooldown left
   const maxHp = () => CS_PLAYER_HP + (d.power === 'thick' ? 20 : 0);           // (Thick Deck)
   const reloadTime = () => klass().reload * (d.power === 'hands' ? 0.75 : 1); // (Fast Hands)
   let abilityCool = 0;        // seconds until Dash or Magic Jump can be used again
@@ -1829,10 +1894,9 @@ function csRender(box, api) {
   const moving = () => Math.hypot((keys.has('r') ? 1 : 0) - (keys.has('l') ? 1 : 0) + stick.dx, (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0) - stick.dy) > 0.05;
   const spreadNow = () => {
     const k = klass();
-    const steady = boosting('steady'); // (Steady Hand: no spread of its own, half from moving)
-    let s = (k.scope && zoom > 0.95) || steady ? 0 : (k.spread + bloom) * (1 - CS_ADS_TIGHT * zoom); // (aiming down sights tightens it)
-    if (!p.ground) s += CS_AIR_SPREAD * (steady ? 0.5 : 1);
-    else if (moving()) s += (zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD) * (steady ? 0.5 : 1);
+    let s = k.scope && zoom > 0.95 ? 0 : (k.spread + bloom) * (1 - CS_ADS_TIGHT * zoom); // (aiming down sights tightens it)
+    if (!p.ground) s += CS_AIR_SPREAD;
+    else if (moving()) s += zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD;
     return s;
   };
   const zoomOf = k => k.scope || k.ads || 1; // how far in aiming down sights (or the scope) zooms
@@ -1849,7 +1913,7 @@ function csRender(box, api) {
   };
   const openMenu = which => {
     stopRebind(); // (a key change waiting in Settings is dropped)
-    if (d.menu === 'warmup' && quiz) closeQuiz(); // (leaving the cards before a round: they start over)
+    if (d.menu === 'warmup') { if (quiz) closeQuiz(); d.warmCards = null; } // (leaving the cards before a round: they start over)
     if (!which && (!d.mode || d.over)) which = d.over ? 'end' : 'main'; // nothing to go back to
     else if (!which && !d.started) which = 'class'; // the round starts with Fight
     d.menu = which || null;
@@ -2082,15 +2146,14 @@ function csRender(box, api) {
         h('h4', { className: 'cs-ability-title' }, 'Combat boost'),
         h('div', { className: 'cs-abilities cs-combats', role: 'group', 'aria-label': 'Combat boost' }, CS_COMBAT.map(a => h('button', {
           type: 'button',
-          className: 'cs-ability-opt cs-combat-opt' + (a.pairs === d.klass ? ' paired' : ''),
+          className: 'cs-ability-opt cs-combat-opt',
           'data-combat': a.id,
           'aria-pressed': String(a.id === d.combat),
           onclick: () => pickCombat(a.id),
         },
         h('span', { className: 'cs-ability-opt-name' }, a.name),
         h('span', { className: 'cs-ability-opt-key' }, `${keyName('combat')} · ${a.cooldown} s cooldown`),
-        h('span', { className: 'cs-class-note' }, a.note),
-        h('span', { className: 'cs-pairs' }, a.pairs ? `Pairs with ${CS_CLASSES.find(c => c.id === a.pairs).name}: helps ${a.fix}.` : 'Suits any class.')))),
+        h('span', { className: 'cs-class-note' }, a.note)))),
         h('h4', { className: 'cs-ability-title' }, 'Power'),
         h('p', { className: 'cs-class-hint' }, 'Always on. You can have one at a time.'),
         h('div', { className: 'cs-abilities cs-powers', role: 'group', 'aria-label': 'Power' }, CS_POWERS.map(a => h('button', {
@@ -2138,7 +2201,7 @@ function csRender(box, api) {
   };
   const pickCombat = id => {
     d.combat = id;
-    combatCool = 0; combatT = 0; shield = 0;
+    combatCool = 0;
     try { localStorage.setItem(CS_COMBAT_KEY, id); } catch {}
     menu.querySelectorAll('.cs-combat-opt').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.combat === id)));
     showCombat();
@@ -2161,7 +2224,6 @@ function csRender(box, api) {
     try { localStorage.setItem(CS_CLASS_KEY, id); } catch {}
     showClassBtn();
     menu.querySelectorAll('.cs-class').forEach(b => b.classList.toggle('chosen', b.dataset.class === id));
-    menu.querySelectorAll('.cs-combat-opt').forEach(b => b.classList.toggle('paired', csCombat(b.dataset.combat).pairs === id)); // (the boost made for this class)
   };
   // Cards you have to do (right or wrong) before a round starts, and before coming back after
   // a knockout. (Test is practice, so it has none.)
@@ -2169,14 +2231,16 @@ function csRender(box, api) {
   const fightNow = () => {
     if (!d.started && d.mode !== 'test' && api.cards.length) {
       // The round waits behind the cards: the menu goes, but the game stays paused.
+      // (Kept in the round's data: a sync redraws the screen, and the cards carry on where they were.)
       d.menu = 'warmup'; menu.hidden = true; menu.dataset.menu = '';
-      openQuiz(null, { need: CS_WARMUP_CARDS, left: CS_WARMUP_CARDS, label: 'Before the round', then: beginRound });
+      d.warmCards = { need: CS_WARMUP_CARDS, left: CS_WARMUP_CARDS, label: 'Before the round', then: beginRound };
+      openQuiz(null, d.warmCards);
       return;
     }
     beginRound();
   };
   const beginRound = () => {
-    d.started = true;
+    d.started = true; d.warmCards = null;
     if (!d.fightTime) d.myHp = maxHp(); // (a round that hasn't begun starts with the power's health)
     openMenu(null);
   };
@@ -2362,8 +2426,8 @@ function csRender(box, api) {
     const k = klass();
     if (reloadT > 0) return;
     if (ammo <= 0) { startReload(); return; }
-    cooldown = k.interval * (boosting('shuffle') ? 0.75 : 1) * (boosting('draw') ? 0.4 : 1); // (Quick Shuffle: 25% faster; Quick Draw: 2.5 times)
-    if (!boosting('stacked')) ammo--; // (Stacked Deck: no cards used)
+    cooldown = k.interval;
+    ammo--;
     const left = k.look === 'twin' && leftNext; // (the SMG takes turns between its hands)
     leftNext = k.look === 'twin' && !leftNext;
     const { eye, f, right, up } = view();
@@ -2373,20 +2437,9 @@ function csRender(box, api) {
     const hit = csRay(eye, dir, solids, throwTargets());
     const at = CS_VEC.add(eye, dir, hit.t);
     const foe = typeof hit.what === 'number' ? foes[hit.what] : null;
-    if (foe) {
-      if (foe.dodgeIn > 0.4 && Math.random() < 0.35) foe.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
-      foe.alert = 4; foe.lastX = p.x; foe.lastY = p.y; foe.lastZ = p.z; foe.lastSeen = foe.clock; // now it's after you
-      foe.flinch = true; // (a dash or magic jump away, if it has one ready)
-    }
     if (hit.what === 'dummy' || foe) {
-      const [head] = foe ? csPlace([CS_ENEMY_HEAD], foe.x, foe.y, foe.z) : csPlace([CS_DUMMY_HEAD], CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z);
-      const headshot = csRayBox(eye, dir, head) < Infinity;
-      const dmg = Math.round((headshot ? k.head * (d.power === 'sharp' ? 1.2 : 1) : k.damage) * (boosting('ace') ? 1.25 : 1)); // (Sharp Eye: headshots 20% more; Ace Up the Sleeve: 25% more)
-      const dealt = foe ? csHitFoe(foe, dmg, dir) : csHitDummy(d.dummy, dmg, dir);
-      if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); }
-      if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
-      const target = foe || d.dummy;
-      if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) d.kills = (d.kills || 0) + 1; }
+      const headshot = isHead(foe, eye, dir);
+      myHit(foe, headshot ? Math.round(k.head * (d.power === 'sharp' ? 1.2 : 1)) : k.damage, dir, at, headshot); // (Sharp Eye: headshots 20% more)
     }
     bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
     // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
@@ -2397,6 +2450,26 @@ function csRender(box, api) {
     noise(p, k.scope ? 32 : 24, 4); // enemies nearby hear the throw
     flick(left ? handL : hand);
     if (ammo === 0) setTimeout(startReload, Math.min(250, k.interval * 1000)); // out: reload on its own
+  };
+  // Does a card along `dir` from `eye` go through the head of `foe` (null: the dummy)?
+  const isHead = (foe, eye, dir) => {
+    const [head] = foe ? csPlace([CS_ENEMY_HEAD], foe.x, foe.y, foe.z) : csPlace([CS_DUMMY_HEAD], CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z);
+    return csRayBox(eye, dir, head) < Infinity;
+  };
+  // Something of yours (a card, a boost) hits `foe` (null: the dummy) for `dmg` at `at`: the
+  // damage number and hit marker, Card Shark's healing, a kill. Returns the damage dealt.
+  const myHit = (foe, dmg, dir, at, headshot = false) => {
+    if (foe) {
+      if (foe.dodgeIn > 0.4 && Math.random() < 0.35) foe.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
+      foe.alert = 4; foe.lastX = p.x; foe.lastY = p.y; foe.lastZ = p.z; foe.lastSeen = foe.clock; // now it's after you
+      foe.flinch = true; // (a dash or magic jump away, if it has one ready)
+    }
+    const dealt = foe ? csHitFoe(foe, dmg, dir) : csHitDummy(d.dummy, dmg, dir);
+    if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); }
+    if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
+    const target = foe || d.dummy;
+    if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) d.kills = (d.kills || 0) + 1; }
+    return dealt;
   };
   // A card you can see, flying from `from` to `at` (where the ray along `dir` hit `what`).
   // It sticks in walls, crates and the floor for a while; one that hit someone disappears.
@@ -2422,12 +2495,6 @@ function csRender(box, api) {
     cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage, sharp: shot.sharp, team: e.team, by: e };
   };
   const hurtMe = damage => {
-    if (shield > 0) { // (Chip Stack soaks it up first)
-      const soak = Math.min(shield, damage);
-      shield -= soak; damage -= soak;
-      if (shield === 0) combatT = 0;
-      if (damage === 0) return;
-    }
     d.myHp = Math.max(0, d.myHp - damage);
     hurt.classList.remove('on');
     void hurt.offsetWidth; // restart the flash
@@ -2463,13 +2530,14 @@ function csRender(box, api) {
   // The burst flings you (no one else) away from it: harder the nearer you are, always a bit
   // upward. The sideways part fades over CS_BOOST_S; you can steer on top of it.
   // The look of a burst: a flash and gold card shards flying out.
-  const burstFx = at => {
-    const el = h('div', { className: 'cs-boom' });
+  // (look: a class for the flash, as for a combat boost's: 'glare' or 'dust'; reach: how far the shards fly)
+  const burstFx = (at, color = [1, 0.78, 0.25], look = '', reach = 1.4) => {
+    const el = h('div', { className: 'cs-boom' + (look ? ` ${look}` : '') });
     wrap.append(el);
     booms.push({ el, at, born: now });
     for (let i = 0; i < 8; i++) {
       const a = i / 8 * Math.PI * 2;
-      addCard(at, CS_VEC.add(at, [Math.cos(a) * 1.4, 0.6 + (i % 3) * 0.3, Math.sin(a) * 1.4]), [0, 1, 0], null, 9, a, [1, 0.78, 0.25]);
+      addCard(at, CS_VEC.add(at, [Math.cos(a) * reach, 0.6 + (i % 3) * 0.3, Math.sin(a) * reach]), [0, 1, 0], null, 9, a, color);
     }
   };
   const burst = at => {
@@ -2485,6 +2553,271 @@ function csRender(box, api) {
     p.ground = false;
     p.boost = { vx: dir[0] * push, vz: dir[2] * push, t: 0, dur: CS_BOOST_S };
     p.slide = null; p.crouch = false; p.dash = null;
+  };
+
+  // ---- combat boosts ----
+  // Anyone's: you (by 'me'), your teammates and the enemies (by: the one that used it). Each side
+  // ('player': you and your teammates; 'enemy') hurts only the other.
+  const thrown = [];      // boosts in the air (or stuck, waiting to go off): { id, pos, vel, grav, team, by, color, age, life, ... }
+  const clouds = solids.clouds = []; // Smoke Shuffle: { x, y, z, r, left, bits } (csStepEnemy can't see through them)
+  const storms = [];      // Card Hurricanes: { x, y, z, left, tick, spin, team, by, color }
+  const walls = [];       // Card Walls: boxes in `solids` while they stand ({ left, ... })
+  const colorOf = by => by === 'me' || (by && by.team === 'player') ? accent : enemyColor;
+  // Who a side's boosts can hurt: { ref, kind ('me', 'foe' or 'dummy'), center, boxes }.
+  const targetsOf = team => {
+    const out = [];
+    const body = (e, kind) => ({ ref: e, kind, center: [e.x, e.y + 1, e.z], boxes: csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z) });
+    if (team === 'player') {
+      for (const e of foes) if (e.state === 'up') out.push(body(e, 'foe'));
+      if (!foes.length && d.dummy.state === 'up') out.push({ ref: d.dummy, kind: 'dummy', center: [CS_DUMMY_AT.x, 1, CS_DUMMY_AT.z], boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
+    } else {
+      if (!(d.downT > 0)) out.push({ ref: p, kind: 'me', center: [p.x, p.y + 1, p.z], boxes: csPlayerBox(p, p.crouch || !!p.slide) });
+      for (const a of allies) if (a.state === 'up') out.push(body(a, 'foe'));
+    }
+    return out;
+  };
+  // A boost of `by`'s hits target t (from targetsOf) for dmg, pushed along dir.
+  const hitBody = (t, dmg, dir, by, at = t.center) => {
+    if (t.kind === 'me') {
+      if (by && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dmg * 0.15)));
+      hurtMe(dmg);
+      return;
+    }
+    if (by === 'me') { myHit(t.kind === 'dummy' ? null : t.ref, dmg, dir, at); return; }
+    const dealt = csHitFoe(t.ref, dmg, dir); // (a teammate's or an enemy's)
+    if (dealt && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dealt * 0.15)));
+    Object.assign(t.ref, { alert: 4, lastX: by.x, lastY: by.y, lastZ: by.z, lastSeen: t.ref.clock, flinch: true });
+  };
+  const clearTo = (a, b) => csRay(a, CS_VEC.norm(CS_VEC.add(b, a, -1)), solids).t >= Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) - 0.4;
+  const groundBelow = at => at[1] + 0.1 - csRay([at[0], at[1] + 0.1, at[2]], [0, -1, 0], solids).t;
+  // Card Burst: damage falling off from the middle (walls shelter), and a shove away from it.
+  const blast = (at, team, by) => {
+    const B = CS_CB.burst;
+    for (const t of targetsOf(team)) {
+      const off = CS_VEC.add(t.center, at, -1), dist = Math.hypot(...off);
+      if (dist > B.radius || !clearTo(at, t.center)) continue;
+      const away = CS_VEC.norm([off[0], 0, off[2]]), push = B.push * (1 - 0.5 * dist / B.radius);
+      hitBody(t, Math.round(B.max - (B.max - B.min) * dist / B.radius), away, by);
+      if (t.kind === 'me') { p.boost = { vx: away[0] * push, vz: away[2] * push, t: 0, dur: 0.35 }; p.vy = Math.max(p.vy, 4); p.ground = false; p.slide = null; }
+      else if (t.kind === 'foe' && t.ref.state === 'up') t.ref.boost = { vx: away[0] * push, vz: away[2] * push, t: 0, dur: 0.35 };
+    }
+    burstFx(at, colorOf(by), '', 2.4);
+    noise({ x: at[0], y: at[1], z: at[2] }, 30, 4);
+  };
+  // Glare: everyone on the other side who can see the flash is blinded for a moment (you: a
+  // white flash, brightest when you're looking at it).
+  const glareAt = (at, team, by) => {
+    const G = CS_CB.glare;
+    for (const t of targetsOf(team)) {
+      const eyeAt = t.kind === 'me' ? [p.x, p.y + (p.eyeH || CS_EYE), p.z] : [t.ref.x, t.ref.y + 1.7, t.ref.z];
+      if (t.kind === 'dummy' || Math.hypot(...CS_VEC.add(eyeAt, at, -1)) > G.radius || !clearTo(eyeAt, at) || csSmokeBlocks(eyeAt, at, clouds)) continue;
+      if (t.kind === 'foe') { t.ref.dazzle = G.time; t.ref.alert = 0; continue; }
+      const { f } = view(), to = CS_VEC.norm(CS_VEC.add(at, eyeAt, -1));
+      const looking = f[0] * to[0] + f[1] * to[1] + f[2] * to[2];
+      glareEl.style.setProperty('--glare', looking > 0.3 ? 0.95 : 0.5);
+      glareEl.classList.remove('on'); void glareEl.offsetWidth; glareEl.classList.add('on');
+    }
+    burstFx(at, [1, 1, 0.92], 'glare', 1.2);
+  };
+  // Card Wall: a giant card standing on the ground where it landed, square to the way it was
+  // thrown (moved back toward the thrower if it would stand in someone).
+  const raiseWall = (at, face, team, by) => {
+    const W = CS_CB.wall, g = groundBelow(at);
+    const across = Math.abs(face[2]) >= Math.abs(face[0]); // (thrown along z: it runs along x)
+    const hw = W.width / 2, ht = W.thick / 2;
+    const bodies = [...targetsOf('player'), ...targetsOf('enemy')].map(t => t.boxes[0]);
+    const boxAt = c => ({ x0: c[0] - (across ? hw : ht), x1: c[0] + (across ? hw : ht), z0: c[2] - (across ? ht : hw), z1: c[2] + (across ? ht : hw), y0: g, y1: g + W.height });
+    const fl = CS_VEC.norm([face[0], 0, face[2]]);
+    let c = CS_VEC.add(at, fl, -0.3), box = boxAt(c);
+    for (let k = 0; k < 4 && bodies.some(b => b.x0 < box.x1 && b.x1 > box.x0 && b.z0 < box.z1 && b.z1 > box.z0 && b.y0 < box.y1 && b.y1 > box.y0); k++) {
+      c = CS_VEC.add(c, fl, -1); box = boxAt(c);
+    }
+    Object.assign(box, { color: [1, 1, 1], kind: 4, cardWall: true, left: W.time, cardColor: colorOf(by), team });
+    solids.push(box); walls.push(box);
+    burstFx([c[0], g + 1, c[2]], colorOf(by), '', 1.2);
+  };
+  // A thrown boost goes off: where it landed (or stuck), or where it got to.
+  const goOff = o => {
+    const at = o.pos;
+    if (o.id === 'burst') blast(at, o.team, o.by);
+    else if (o.id === 'glare') glareAt(at, o.team, o.by);
+    else if (o.id === 'wall') raiseWall(at, o.face, o.team, o.by);
+    else if (o.id === 'smoke' || o.id === 'hurricane') {
+      const g = groundBelow(at), spot = { x: at[0], y: g, z: at[2] };
+      if (o.id === 'smoke') clouds.push({ ...spot, r: CS_CB.smoke.radius, left: CS_CB.smoke.time, bits: [0, 1, 2, 3, 4].map(i => ({ a: i * 1.26 + Math.random(), d: i ? 0.35 + Math.random() * 0.35 : 0, s: 0.75 + Math.random() * 0.3 })) });
+      else storms.push({ ...spot, left: CS_CB.hurricane.time, tick: 0, spin: 0, team: o.team, by: o.by, color: colorOf(o.by) });
+      burstFx([at[0], g + 0.5, at[2]], o.id === 'smoke' ? [0.85, 0.83, 0.84] : colorOf(o.by), 'dust', 1.6);
+    } else if (o.id === 'sticky') {
+      const S = CS_CB.sticky;
+      for (const t of targetsOf(o.team)) {
+        if (o.on && t.ref === o.on) { hitBody(t, S.damage, o.dir, o.by, at); continue; }
+        if (Math.hypot(...CS_VEC.add(t.center, at, -1)) <= S.radius && clearTo(at, t.center)) hitBody(t, S.splash, o.dir, o.by);
+      }
+      burstFx(at, [0.9, 0.2, 0.2], '', 1);
+      noise({ x: at[0], y: at[1], z: at[2] }, 24, 4);
+    }
+  };
+  // Throw a boost: lobbed (from, with vel) or straight. face: the way it was thrown, flat.
+  const launch = (id, team, by, from, vel, life) => {
+    thrown.push({ id, team, by, pos: from, vel, grav: CS_CB_LOBBED.has(id), age: 0, life, spin: 0, color: id === 'glare' ? [1, 1, 0.9] : id === 'sticky' ? [0.85, 0.15, 0.15] : colorOf(by), face: CS_VEC.norm([vel[0], 0, vel[2]]), dir: CS_VEC.norm(vel) });
+  };
+  // A lob from `from` that comes down on `to` (for the enemies, who aim theirs).
+  const lobTo = (from, to) => {
+    const T = Math.max(0.45, Math.min(1.5, Math.hypot(to[0] - from[0], to[2] - from[2]) / 15));
+    return [(to[0] - from[0]) / T, (to[1] - from[1]) / T + 0.5 * CS_CB.gravity * T, (to[2] - from[2]) / T];
+  };
+  // One step of a thrown boost: it flies (lobbed ones fall), and lands on what it reaches: the
+  // ground, a wall, or someone on the other side (Sticky Ace sticks there, following them).
+  const stepThrown = (o, dt) => {
+    o.age += dt; o.spin += dt * 22;
+    if (o.stuck) {
+      if (o.on && o.off) { // (on someone: it goes where they go; the dummy stays put)
+        if (o.on.state === 'down' || (o.on === p && d.downT > 0)) o.on = null;
+        else o.pos = CS_VEC.add([o.on.x, o.on.y, o.on.z], o.off, 1);
+      }
+      if ((o.wait -= dt) <= 0) { o.done = true; goOff(o); }
+      return;
+    }
+    if (o.grav) o.vel[1] -= CS_CB.gravity * dt;
+    const speed = Math.hypot(...o.vel), dir = o.vel.map(v => v / (speed || 1)), len = speed * dt;
+    const hit = csRay(o.pos, dir, solids, targetsOf(o.team).map(t => ({ id: t.ref, boxes: t.boxes })));
+    if (hit.what !== null && hit.t <= len) {
+      o.pos = CS_VEC.add(o.pos, dir, Math.max(0, hit.t - 0.05)); o.dir = dir;
+      if (o.id === 'wall' && typeof hit.what !== 'string') o.pos = CS_VEC.add(o.pos, dir, -0.6); // (not on top of them)
+      o.on = typeof hit.what === 'object' ? hit.what : null;
+      if (o.on && o.on.x !== undefined) o.off = CS_VEC.add(o.pos, [o.on.x, o.on.y, o.on.z], -1);
+      o.stuck = true;
+      o.wait = (CS_CB[o.id] && CS_CB[o.id].fuse) || 0;
+      if (o.wait <= 0) { o.done = true; goOff(o); }
+      return;
+    }
+    o.pos = CS_VEC.add(o.pos, dir, len);
+    if (o.age >= o.life) { o.done = true; goOff(o); }
+  };
+  // Spread Hand (yours): 7 cards at once in a wide cone, none of your deck.
+  const spreadMine = () => {
+    const S = CS_CB.spread, { eye, f, right, up } = view(), targets = throwTargets();
+    for (let i = 0; i < S.cards; i++) {
+      const a = i / S.cards * Math.PI * 2 + Math.random() * 0.6, r = i ? S.cone * (0.45 + 0.55 * Math.random()) : Math.random() * 0.02;
+      const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
+      const hit = csRay(eye, dir, solids, targets), at = CS_VEC.add(eye, dir, hit.t);
+      const foe = typeof hit.what === 'number' ? foes[hit.what] : null;
+      if (hit.what === 'dummy' || foe) { const head = isHead(foe, eye, dir); myHit(foe, head ? S.head : S.damage, dir, at, head); }
+      addCard(CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45), at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED, d.yaw + (Math.random() - 0.5) * 0.6, null, 'single');
+    }
+    noise(p, 24, 4);
+    flick();
+  };
+  // Rebound (yours): a card that bounces up to 3 times on its way, hitting whoever it reaches.
+  const reboundMine = () => {
+    const R = CS_CB.rebound, { eye, f, right, up } = view();
+    const path = csBounce(eye, f, solids, throwTargets(), R.bounces);
+    const at = path.pts[path.pts.length - 1];
+    const foe = typeof path.what === 'number' ? foes[path.what] : null;
+    if (path.what === 'dummy' || foe) { const head = isHead(foe, path.o, path.dir); myHit(foe, head ? R.head : R.damage, path.dir, at, head); }
+    // The card you see follows the bounces.
+    const pts = [CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45), ...path.pts.slice(1)];
+    const lens = pts.slice(1).map((q, i) => Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1], q[2] - pts[i][2])), total = lens.reduce((a, b) => a + b, 0) || 1;
+    addCard(pts[0], at, path.dir, foe ? 'enemy' : path.what, CS_CARD_SPEED * 0.8, d.yaw, [1, 0.78, 0.25], 'brick');
+    const c = cards[cards.length - 1];
+    c.dur = Math.max(0.05, total / (CS_CARD_SPEED * 0.8));
+    c.path = t => {
+      let s = t * total;
+      for (let i = 0; i < lens.length; i++) { if (s <= lens[i] || i === lens.length - 1) return CS_VEC.add(pts[i], CS_VEC.add(pts[i + 1], pts[i], -1), Math.min(1, s / (lens[i] || 1))); s -= lens[i]; }
+      return at;
+    };
+    noise(p, 24, 4);
+    flick();
+  };
+  // You use your combat boost.
+  const useMine = id => {
+    if (id === 'spread') { spreadMine(); return; }
+    if (id === 'rebound') { reboundMine(); return; }
+    const { eye, f, right, up } = view();
+    const from = CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
+    if (CS_CB_LOBBED.has(id)) launch(id, 'player', 'me', from, CS_VEC.add(CS_VEC.scale(f, CS_CB.lob), [0, CS_CB.lobUp, 0]), 3);
+    else { // straight at what the crosshair is on
+      const hit = csRay(eye, f, solids, throwTargets());
+      const to = CS_VEC.add(eye, f, Math.min(hit.t, 60));
+      launch(id, 'player', 'me', from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(to, from, -1)), CS_CB.fly), id === 'wall' ? CS_CB.wall.range / CS_CB.fly : 1.2);
+    }
+    flick();
+  };
+  // An enemy or a teammate uses its combat boost (as csStepEnemy picked: e.cbUse).
+  const useBy = e => {
+    const u = e.cbUse, K = CS_ENEMY_CLASSES[e.klass] || CS_ENEMY;
+    e.cbUse = null;
+    if (!u || e.state !== 'up') return;
+    const team = e.team === 'player' ? 'player' : 'enemy';
+    const aim = CS_VEC.add(u.chest, u.vel, Math.hypot(...CS_VEC.add(u.chest, u.eye, -1)) / CS_CB.fly * 0.5);
+    const f = CS_VEC.norm(CS_VEC.add(aim, u.eye, -1));
+    if (u.id === 'spread' || u.id === 'rebound') {
+      const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
+      const n = u.id === 'spread' ? CS_CB.spread.cards : 1;
+      for (let i = 0; i < n; i++) {
+        const a = i / n * Math.PI * 2 + Math.random() * 0.6, r = u.id === 'spread' && i ? CS_CB.spread.cone * (0.45 + 0.55 * Math.random()) : 0.004;
+        const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
+        enemyThrow({ eye: u.eye, dir, damage: u.id === 'spread' ? CS_CB.spread.damage : CS_CB.rebound.damage, sharp: e.power === 'sharp', look: u.id === 'spread' ? 'single' : 'brick', speed: K.speed || 70, from: u.from }, e);
+      }
+    } else if (u.id === 'sticky') launch('sticky', team, e, u.from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(aim, u.from, -1)), CS_CB.fly), 1.2);
+    else {
+      const toYou = CS_VEC.norm([u.feet[0] - e.x, 0, u.feet[2] - e.z]), dist = Math.hypot(u.feet[0] - e.x, u.feet[2] - e.z);
+      const to = u.id === 'smoke' ? [e.x + toYou[0] * dist * 0.35, e.y, e.z + toYou[2] * dist * 0.35] // (between, nearer itself)
+        : u.id === 'wall' ? [e.x + toYou[0] * 3.5, e.y + 0.2, e.z + toYou[2] * 3.5] // (cover in front of it)
+          : [u.feet[0], u.feet[1] + 0.1, u.feet[2]];
+      launch(u.id, team, e, u.from, lobTo(u.from, to), 3);
+      thrown[thrown.length - 1].grav = true;
+      thrown[thrown.length - 1].face = toYou;
+    }
+    noise(e, 24, 4, team === 'player' ? foes : allies);
+  };
+  // Each step (not while a menu is up): thrown boosts fly, walls and clouds wear off, hurricanes spin.
+  const stepBoosts = dt => {
+    for (let i = thrown.length - 1; i >= 0; i--) { stepThrown(thrown[i], dt); if (thrown[i] && thrown[i].done) thrown.splice(i, 1); }
+    for (let i = walls.length - 1; i >= 0; i--) {
+      const w = walls[i];
+      if ((w.left -= dt) > 0) continue;
+      walls.splice(i, 1);
+      const at = solids.indexOf(w);
+      if (at >= 0) solids.splice(at, 1);
+      burstFx([(w.x0 + w.x1) / 2, w.y0 + 1, (w.z0 + w.z1) / 2], w.cardColor, '', 1.4);
+    }
+    for (let i = clouds.length - 1; i >= 0; i--) if ((clouds[i].left -= dt) <= 0) clouds.splice(i, 1);
+    const H = CS_CB.hurricane;
+    for (let i = storms.length - 1; i >= 0; i--) {
+      const st = storms[i];
+      st.spin += dt * 5;
+      if ((st.left -= dt) <= 0) { storms.splice(i, 1); continue; }
+      if ((st.tick -= dt) > 0) continue;
+      st.tick += H.every;
+      for (const t of targetsOf(st.team)) {
+        const off = [t.center[0] - st.x, 0, t.center[2] - st.z];
+        if (Math.hypot(off[0], off[2]) <= H.radius && Math.abs(t.center[1] - 1 - st.y) < 3) hitBody(t, H.damage, CS_VEC.norm([-off[2], 0, off[0]]), st.by);
+      }
+    }
+  };
+  // What the boosts look like: thrown ones, walls, dust clouds, hurricanes.
+  const drawBoosts = items => {
+    for (const o of thrown) items.push([o.id === 'sticky' || o.id === 'glare' || o.id === 'wall' ? 'card' : 'card2', CS_MAT.chain(CS_MAT.translate(...o.pos), CS_MAT.rotate(0, 1, 0, o.spin), CS_MAT.rotate(1, 0, 0, 0.5)), o.color]);
+    for (const w of walls) {
+      const rise = Math.min(1, (CS_CB.wall.time - w.left) / 0.15); // (springs up)
+      items.push(['slab', CS_MAT.chain(CS_MAT.translate((w.x0 + w.x1) / 2, w.y0, (w.z0 + w.z1) / 2), CS_MAT.scale(w.x1 - w.x0, (w.y1 - w.y0) * rise, w.z1 - w.z0)), w.cardColor]);
+    }
+    for (const c of clouds) {
+      const grow = Math.min(1, (CS_CB.smoke.time - c.left) / 0.4) * Math.min(1, c.left / 0.8); // (puffs up; thins out at the end)
+      for (const b of c.bits) {
+        const sz = c.r * 2 * b.s * grow;
+        items.push(['puff', CS_MAT.chain(CS_MAT.translate(c.x + Math.cos(b.a) * b.d * c.r, c.y + c.r * 0.5 - sz / 2, c.z + Math.sin(b.a) * b.d * c.r), CS_MAT.rotate(0, 1, 0, b.a), CS_MAT.scale(sz, sz, sz)), [0.66, 0.63, 0.65]]);
+      }
+    }
+    for (const st of storms) {
+      const r = CS_CB.hurricane.radius;
+      items.push(['disc', CS_MAT.chain(CS_MAT.translate(st.x, st.y + 0.02, st.z), CS_MAT.rotate(0, 1, 0, st.spin * 0.3), CS_MAT.scale(r * 2, 0.04, r * 2)), st.color]);
+      for (let i = 0; i < 20; i++) {
+        const a = st.spin * (1 + (i % 3) * 0.25) + i * 2.4, rr = r * (0.3 + 0.7 * ((i * 7) % 20) / 20), y = st.y + 0.2 + (i % 6) * 0.45 + Math.sin(st.spin + i) * 0.15;
+        items.push(['card', CS_MAT.chain(CS_MAT.translate(st.x + Math.cos(a) * rr, y, st.z + Math.sin(a) * rr), CS_MAT.rotate(0, 1, 0, -a), CS_MAT.rotate(0, 0, 1, 0.5)), st.color]);
+      }
+    }
   };
 
   // ---- Card Stealer: stacks, flash cards, news ----
@@ -2542,7 +2875,7 @@ function csRender(box, api) {
   let quiz = null;
   // Closing returns to the game and takes the mouse again (see lockMouse).
   const closeQuiz = () => {
-    quiz = null; quizBox.hidden = true; quizBox.replaceChildren();
+    quiz = null; quizBox.hidden = true; quizBox.replaceChildren(); d.quizAt = null;
     lockMouse();
     help.hidden = document.pointerLockElement === canvas || !!d.menu || coarse;
     if (!d.menu) canvas.focus({ preventScroll: true });
@@ -2557,6 +2890,7 @@ function csRender(box, api) {
       ? shuffle([plain(card.back), ...shuffle(backs).slice(0, 3)]) : null;
     const first = !quiz;
     quiz = { stack: st, gate, card, choices, flipped: false, picked: null, result: null, until: 0 };
+    d.quizAt = st && d.stacks ? d.stacks.indexOf(st) : null; // (so a redrawn screen can bring them back)
     drawQuiz();
     // The card fills much of the screen and frees the mouse to click an answer (without
     // opening the menu, as losing the mouse otherwise would).
@@ -3204,17 +3538,13 @@ function csRender(box, api) {
       abilityCool = csAbility(d.ability).cooldown;
     }
     abilityPressed = false;
-    // Your combat boost: on when F is pressed and it's ready; then it runs out, and cools down.
-    if (!d.menu) {
-      if (combatT > 0 && (combatT = Math.max(0, combatT - dt)) === 0) shield = 0;
-      combatCool = Math.max(0, combatCool - dt);
-    }
+    // Your combat boost: used at once when F is pressed and it's ready; then it cools down.
+    if (!d.menu) combatCool = Math.max(0, combatCool - dt);
     if (combatPressed && !d.menu && !d.over && !out && d.mode && combatCool === 0) {
       const a = csCombat(d.combat);
-      combatT = a.time; combatCool = a.cooldown + a.time; // (the cooldown starts once it's over)
-      if (a.id === 'shuffle') refill();
-      if (a.id === 'chip') shield = a.shield;
-      combatFlash.className = `cs-combat-flash ${a.id}`; void combatFlash.offsetWidth; combatFlash.classList.add('on');
+      combatCool = a.cooldown;
+      useMine(a.id);
+      combatFlash.className = 'cs-combat-flash'; void combatFlash.offsetWidth; combatFlash.classList.add('on');
     }
     combatPressed = false;
     // A slide goes its own way (held keys don't steer it), slowing from CS_SLIDE_SPEED to CS_SLIDE_END.
@@ -3263,6 +3593,7 @@ function csRender(box, api) {
       const blockers = solids.concat(csPlayerBox(p, false));
       const shot = csStepEnemy(d.enemy, p, solids, blockers, dt);
       if (shot) enemyThrow(shot, d.enemy);
+      if (d.enemy.cbUse) useBy(d.enemy);
       if (d.enemy.state !== 'up') { d.over = 'win'; endAt = now + CS_FALL_S + 0.6; }
       else if (d.myHp <= 0) { d.over = 'lose'; endAt = now + 0.9; firing = false; }
     }
@@ -3315,6 +3646,7 @@ function csRender(box, api) {
           }
           if (shot && !gone) { enemyThrow(shot, e); if (tdm) noise(e, 24, 4, allies); }
           if (e.magicAt) { burstFx(e.magicAt); e.magicAt = null; } // its magic jump (moves only it)
+          if (e.cbUse) { if (gone) e.cbUse = null; else useBy(e); } // its combat boost
         } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack) {
           const at = farthest(CS_STEALER.enemies, upFoes()); // back in their spawn room
           Object.assign(e, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility())); // a new class and ability each time
@@ -3343,6 +3675,7 @@ function csRender(box, api) {
           }
           if (shot && a.tgt) { enemyThrow(shot, a); noise(a, 24, 4); }
           if (a.magicAt) { burstFx(a.magicAt); a.magicAt = null; }
+          if (a.cbUse) { if (a.tgt) useBy(a); else a.cbUse = null; }
         } else if (a.state === 'down' && (a.downFor += dt) >= CS_STEALER.enemyBack) {
           const at = farthest(CS_TDM_ALLY_SPOTS, upFoes()); // back in your spawn room
           Object.assign(a, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), { team: 'player', role: 'hunt' });
@@ -3395,7 +3728,6 @@ function csRender(box, api) {
       // You: knocked out at 0 health, back after a few seconds where enemies are fewest.
       if (!out && d.myHp <= 0) {
         d.downT = CS_STEALER.respawn; d.knockouts++;
-        combatT = 0; shield = 0; // (a combat boost ends)
         if (tdm) d.lives.player = Math.max(0, d.lives.player - 1);
         closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false;
         // Coming back takes a few flash cards too (none when your team has no lives left).
@@ -3476,7 +3808,7 @@ function csRender(box, api) {
     }
     for (const e of allies.length ? foes.concat(allies) : foes) {
       const own = e.team === 'player' ? accent : enemyColor; // (your teammates in your color)
-      const enemyColor_ = e.cbT > 0 && e.state === 'up' ? own.map((v, j) => v * 0.45 + [0.96, 0.78, 0.29][j] * 0.55) : own; // (gold while its combat boost is on)
+      const enemyColor_ = e.cbT > 0 && e.state === 'up' ? own.map((v, j) => v * 0.45 + [0.96, 0.78, 0.29][j] * 0.55) : own; // (a gold flash as it uses its combat boost)
       // An enemy: body turned to its yaw, leaning when hit or falling; legs swing as it walks.
       const lean = d.menu ? csStepDummy(e, 0) : csStepDummy(e, dt), ax = e.axis;
       const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw));
@@ -3555,6 +3887,9 @@ function csRender(box, api) {
       items.push(['card', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, m.spin), CS_MAT.rotate(1, 0, 0, 0.4)), [1, 0.78, 0.25]]);
     }
 
+    if (!d.menu) stepBoosts(dt);
+    drawBoosts(items);
+
     const { eye, f } = view();
     const vp = gfx.draw(eye, f, items, fov());
     lastView = { vp, w: canvas.clientWidth, h: canvas.clientHeight };
@@ -3568,7 +3903,7 @@ function csRender(box, api) {
     // whose body you can see: not through a wall, nor just above one), and the damage numbers.
     const canSee = pt => {
       const span = Math.hypot(pt[0] - eye[0], pt[1] - eye[1], pt[2] - eye[2]);
-      return csRay(eye, CS_VEC.norm(CS_VEC.add(pt, eye, -1)), solids).t >= span - 0.3;
+      return csRay(eye, CS_VEC.norm(CS_VEC.add(pt, eye, -1)), solids).t >= span - 0.3 && !csSmokeBlocks(eye, pt, clouds);
     };
     (foes.length ? foes : [d.dummy]).forEach((target, i) => {
       const head = foes.length ? [target.x, target.y + 2.25, target.z] : [D.x, 2.2, D.z];
@@ -3582,8 +3917,7 @@ function csRender(box, api) {
       if (top) {
         bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
         bar.firstChild.style.width = `${target.hp / target.max * 100}%`;
-        bar.classList.toggle('boost', target.cbT > 0); // (its combat boost is on: a gold edge)
-        bar.classList.toggle('shielded', target.shield > 0);
+        bar.classList.toggle('boost', target.cbT > 0); // (it just used its combat boost: a gold edge)
       }
     });
     allies.forEach((a, i) => { // your teammates' health, in your color
@@ -3595,7 +3929,6 @@ function csRender(box, api) {
         bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
         bar.firstChild.style.width = `${a.hp / a.max * 100}%`;
         bar.classList.toggle('boost', a.cbT > 0);
-        bar.classList.toggle('shielded', a.shield > 0);
         bar.firstChild.style.background = `rgb(${accent.map(v => Math.round(v * 255)).join(',')})`;
       }
     });
@@ -3673,15 +4006,13 @@ function csRender(box, api) {
       abilityHud.classList.toggle('raised', !myHp.hidden);
       abilityHud.lastChild.firstChild.style.width = `${a.cooldown ? (1 - abilityCool / a.cooldown) * 100 : ready ? 100 : 0}%`;
       abilityBtn.classList.toggle('cooling', !ready);
-      // The combat boost: on (time or shield left), cooling down, or ready.
-      const ca = csCombat(d.combat), on = combatT > 0, cReady = combatCool === 0;
+      // The combat boost: cooling down, or ready.
+      const ca = csCombat(d.combat), cReady = combatCool === 0;
       combatHud.classList.toggle('ready', cReady);
-      combatHud.classList.toggle('on', on);
       combatHud.classList.toggle('raised', !myHp.hidden);
-      combatHud.children[1].textContent = on ? (ca.id === 'chip' ? `${shield} shield` : `${Math.ceil(combatT)} s`) : coarse ? '' : keyName('combat', ' / ');
-      combatHud.lastChild.firstChild.style.width = `${(on ? (ca.id === 'chip' ? shield / ca.shield : combatT / ca.time) : 1 - combatCool / (ca.cooldown + ca.time)) * 100}%`;
-      combatBtn.classList.toggle('cooling', !cReady && !on);
-      combatBtn.classList.toggle('on', on);
+      combatHud.children[1].textContent = coarse ? '' : keyName('combat', ' / ');
+      combatHud.lastChild.firstChild.style.width = `${(1 - combatCool / ca.cooldown) * 100}%`;
+      combatBtn.classList.toggle('cooling', !cReady);
       combatBtn.hidden = !coarse || !d.mode;
     }
     for (let i = numbers.length - 1; i >= 0; i--) {
@@ -3702,7 +4033,18 @@ function csRender(box, api) {
     requestAnimationFrame(frame);
   };
   dressHands(); refill();
-  openMenu(d.menu || null);
+  // The screen can be redrawn mid-round (after a sync, say): flash cards that were up come back.
+  if (d.menu === 'warmup' && d.warmCards && d.warmCards.left > 0) {
+    menu.hidden = true; menu.dataset.menu = '';
+    d.warmCards.then = beginRound;
+    openQuiz(null, d.warmCards);
+  } else if (d.menu === 'warmup' && d.warmCards) beginRound(); // (all 10 done just before)
+  else {
+    if (d.menu === 'warmup') d.menu = 'class';
+    openMenu(d.menu || null);
+    const st = d.quizAt != null && d.stacks ? d.stacks[d.quizAt] : null;
+    if (st && !d.menu && !d.over && st.owner !== 'player' && atStack(p, st, CS_STEALER.reach + 1)) openQuiz(st);
+  }
   requestAnimationFrame(frame);
 }
 
