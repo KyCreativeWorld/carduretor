@@ -169,7 +169,7 @@ const CS_STRAFE = 0.85; // moving sideways is a bit slower than forward and back
 // way you were moving, fast at first and slowing down; you can't steer it. It ends by itself,
 // on running into something or off an edge, or at once with C again or a jump (which jumps).
 const CS_CROUCH_EYE = 1.0, CS_CROUCH_SPEED = 4;
-const CS_SLIDE_SPEED = 11, CS_SLIDE_END = 8.5, CS_SLIDE_S = 0.8; // m/s at the start and end (a bit faster than walking); seconds
+const CS_SLIDE_SPEED = 14, CS_SLIDE_END = 9, CS_SLIDE_S = 0.8; // m/s at the start and end (faster than walking, 8); seconds
 const CS_STAND_H = 1.8, CS_CROUCH_H = 1.2; // how tall you are to cards
 const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
 const CS_FIGHT_PLAYER = { x: 0, z: 22, yaw: 0 };     // Fight: the two sides of the arena
@@ -974,7 +974,7 @@ const CS_ENEMY = {
   far: 14,         // walks in when farther than this (or when it can't see you)
   react: 0.5,      // seconds it has to see you before it starts throwing
   interval: 0.1,   // seconds between throws (the classes' shot cooldowns, plus up to a quarter more)
-  spread: 0.075,   // radians: wide, so much of a spray misses unless you stand still up close
+  spread: 0.105,   // radians: wide, so much of a spray misses unless you stand still up close
   damage: 7,
   speed: 120,      // m/s its cards fly: they take time to reach you, and only hurt if they do
   ammo: 26,        // throws before it stops to reload
@@ -988,10 +988,10 @@ const CS_ENEMY = {
 // direction dodges them): counting reloads, each lands about 15 damage a second on someone at
 // the range it likes (up close for the SMG, far off for the sniper).
 const CS_ENEMY_CLASSES = {
-  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.095, speed: 100, near: 4, far: 10, ammo: 52, reload: 1.2, look: 'single' },
+  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.13, speed: 100, near: 4, far: 10, ammo: 52, reload: 1.2, look: 'single' },
   poker: { ...CS_ENEMY, kind: 'AR' },
-  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.055, speed: 135, near: 8, far: 18, reload: 1.8 },
-  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.022, speed: 200, near: 12, far: 26, react: 1, ammo: 6, reload: 1.8, look: 'brick' },
+  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.077, speed: 135, near: 8, far: 18, reload: 1.8 },
+  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.031, speed: 200, near: 12, far: 26, react: 1, ammo: 6, reload: 1.8, look: 'brick' },
 };
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 // They get a random movement ability too (see csStepEnemy for how each uses it).
