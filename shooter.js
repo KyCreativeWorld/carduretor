@@ -27,7 +27,7 @@
 // Each class throws like a kind of gun. interval is the shot cooldown: the seconds between
 // throws (shown in the class menu). Aim: a card leaves within `spread` radians of the crosshair; each
 // throw adds `bloom` (up to maxSpread), which settles back when you stop. auto: hold to keep
-// throwing. scope: hold to zoom in (sniper).
+// throwing. scope: hold to zoom in (sniper). head: damage for a hit to the head (else damage).
 // ammo: throws before a reload (R, or on its own when empty), which takes `reload` seconds.
 // look: how the deck is held and what flies (damage is per throw, whatever it looks like):
 //   twin   two half decks, one in each hand, throwing from each in turn (52 = a deck in all)
@@ -35,26 +35,26 @@
 //   brick  one thick deck held pointing out like a barrel, firing 8 cards at once as a block
 const CS_CLASSES = [
   {
-    id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 10,
+    id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 10, head: 12,
     interval: 0.06, auto: true, spread: 0.01, bloom: 0.003, maxSpread: 0.035,
     ammo: 52, reload: 1.6, look: 'twin',
     note: 'Sprays cards like an SMG from a half deck in each hand. Hold to throw; the spray widens a little the longer you hold.',
   },
   {
-    id: 'heavy', name: 'Heavy Handed Player', kind: 'Sniper', damage: 150,
+    id: 'heavy', name: 'Heavy Handed Player', kind: 'Sniper', damage: 75, head: 150,
     interval: 1.5, auto: false, spread: 0, bloom: 0, maxSpread: 0, scope: 4,
     ammo: 6, reload: 2.4, look: 'brick',
     note: 'A sniper: a thick deck that fires 8 cards at once per click, dead on. No crosshair: zoom in (hold right click or V, or tap Scope) to aim.',
   },
   {
-    id: 'poker', name: 'Poker Face', kind: 'AR', damage: 15,
+    id: 'poker', name: 'Poker Face', kind: 'AR', damage: 15, head: 18,
     interval: 0.1, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018,
     ammo: 26, reload: 1.8, look: 'double',
     note: 'An AR: two cards per throw, very accurate, drifts slightly if you hold it.',
   },
   {
-    id: 'deliberate', name: 'Deliberate Dealer', kind: 'Rifle', damage: 25,
-    interval: 0.15, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018,
+    id: 'deliberate', name: 'Deliberate Dealer', kind: 'Rifle', damage: 22, head: 25,
+    interval: 0.2, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018,
     ammo: 26, reload: 2.4, look: 'double',
     note: 'A heavier AR: slower throws that hit harder, and a longer reload.',
   },
@@ -967,9 +967,9 @@ const CS_ENEMY = {
   far: 14,         // walks in when farther than this (or when it can't see you)
   react: 0.5,      // seconds it has to see you before it starts throwing
   interval: 0.1,   // seconds between throws (the classes' shot cooldowns, plus up to a quarter more)
-  spread: 0.08,    // radians: wide, so most of a spray misses unless you stand still up close
-  damage: 8,
-  speed: 40,       // m/s its cards fly: they take time to reach you, and only hurt if they do
+  spread: 0.075,   // radians: wide, so much of a spray misses unless you stand still up close
+  damage: 7,
+  speed: 70,       // m/s its cards fly: they take time to reach you, and only hurt if they do
   ammo: 26,        // throws before it stops to reload
   reload: 1.8,     // seconds a reload takes
   look: 'double',  // what its throws look like (see CS_CLASSES)
@@ -977,14 +977,14 @@ const CS_ENEMY = {
 // Card Stealer's enemies each throw like one of the classes, picked at random whenever one
 // appears (and again when it comes back), as fast as that class does. Since there are several
 // of them their cards are much less accurate and hit for less, and they fly (dodgeable) rather
-// than hitting at once: counting reloads, each lands about 12-15 damage a second on someone
-// standing still at the range it likes (up close for the SMG, far off for the sniper), less on
-// someone moving.
+// than hitting at once (fast, and aimed a little ahead of you, so only a quick change of
+// direction dodges them): counting reloads, each lands about 15 damage a second on someone at
+// the range it likes (up close for the SMG, far off for the sniper).
 const CS_ENEMY_CLASSES = {
-  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.1, speed: 35, near: 4, far: 10, ammo: 52, reload: 1.6, look: 'single' },
+  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.095, speed: 60, near: 4, far: 10, ammo: 52, reload: 1.6, look: 'single' },
   poker: { ...CS_ENEMY, kind: 'AR' },
-  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.15, damage: 10, spread: 0.06, speed: 45, near: 8, far: 18, reload: 2.4 },
-  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.025, speed: 70, near: 12, far: 26, react: 1, ammo: 6, reload: 2.4, look: 'brick' },
+  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.055, speed: 80, near: 8, far: 18, reload: 2.4 },
+  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.022, speed: 120, near: 12, far: 26, react: 1, ammo: 6, reload: 2.4, look: 'brick' },
 };
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 // They get a random movement ability too (see csStepEnemy for how each uses it).
@@ -1008,6 +1008,9 @@ const CS_ENEMY_PARTS = (() => {
 const CS_LEG_PARTS = [{ x0: -0.08, y0: -0.85, z0: -0.08, x1: 0.08, y1: 0, z1: 0.08, color: [0.18, 0.16, 0.17], kind: 5 }];
 const CS_ENEMY_HAND = [0.37, 1.44, 0.5]; // where its cards leave from (local)
 const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.92, z1: 0.34 }];
+// The heads (an enemy's, the dummy's), for headshots: a hit whose line also goes through one.
+const CS_ENEMY_HEAD = { x0: -0.18, y0: 1.57, z0: -0.18, x1: 0.18, y1: 1.93, z1: 0.18 };
+const CS_DUMMY_HEAD = { x0: -0.19, y0: 1.62, z0: -0.18, x1: 0.19, y1: 1.99, z1: 0.18 };
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
 
@@ -1156,8 +1159,11 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   e.cool = K.interval * (1 + Math.random() * 0.25);
   e.ammo = (e.ammo ?? K.ammo) - 1;
   if (e.ammo <= 0) { e.ammo = K.ammo; e.cool = K.reload + Math.random() * 0.3; } // out: a reload before the next
-  const pitch = Math.atan2(chest[1] - eye[1], dist);
-  const f = [Math.sin(e.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(e.yaw) * Math.cos(pitch)];
+  // Aimed at your chest, a little ahead of you if you're moving (part of the way you'd get while
+  // the card flies), so a card isn't dodged just by walking.
+  const fly = Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]) / (K.speed || 70) * 0.4;
+  const aim = [chest[0] + (p.vx || 0) * fly, chest[1], chest[2] + (p.vz || 0) * fly];
+  const f = CS_VEC.norm(CS_VEC.add(aim, eye, -1));
   const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
   const a = Math.random() * Math.PI * 2, r = K.spread * Math.sqrt(Math.random());
   const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
@@ -1441,7 +1447,13 @@ function csBrick(accentHex) {
 // =====================================================================
 
 const CS_SETTINGS_KEY = 'carduretor_shooter_settings';
+// Kill effects: what plays where an enemy (or the dummy) you knock out stands. One for now; the
+// chosen one is settings.killFx, so cosmetics can add more (each draws itself in csRender's killFx).
+const CS_KILL_EFFECTS = [
+  { id: 'cards', name: 'Card Burst', note: 'A burst of cards in your color, and a flash.' },
+];
 const CS_DEFAULTS = {
+  killFx: 'cards',  // the kill effect (one of CS_KILL_EFFECTS)
   sens: 1,          // look sensitivity (times the normal speed)
   scopedSens: 1,    // extra factor while zoomed in
   invert: false,    // up/down reversed
@@ -1565,6 +1577,9 @@ function csRender(box, api) {
   const classBtn = h('button', { type: 'button', className: 'cs-class-btn small secondary', title: 'Class' });
   const settingsBtn = h('button', { type: 'button', className: 'cs-settings-btn small secondary', 'aria-label': 'Settings', title: 'Settings' }, icon('gear'));
   const crosshair = csCrosshairEl();
+  // The hit marker: four short diagonal lines around the middle (an x with its center cut out),
+  // flashed behind the crosshair when a card hits; red for a headshot.
+  const hitMark = h('div', { className: 'cs-hitmark', hidden: true }, ...[0, 1, 2, 3].map(i => h('span', { className: `hm-${i}` })));
   const scope = h('div', { className: 'cs-scope', hidden: true, 'aria-hidden': 'true' }, h('div', { className: 'cs-scope-lens' }));
   const reload = h('div', { className: 'cs-reload', hidden: true }, h('div', {}));
   const hp = h('div', { className: 'cs-hp', hidden: true }, h('div', { className: 'cs-hp-fill' }));
@@ -1596,7 +1611,7 @@ function csRender(box, api) {
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, scope, crosshair, ...bars.slice(1), ...tags,
+    canvas, hurt, healFlash, scope, hitMark, crosshair, ...bars.slice(1), ...tags,
     reload, hp, myHp, abilityHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
@@ -1816,6 +1831,7 @@ function csRender(box, api) {
         h('span', { className: 'cs-class-name' }, c.name, h('span', { className: 'cs-kind' }, c.kind)),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Shot cooldown'), h('strong', {}, `${c.interval < 1 ? c.interval.toFixed(2) : c.interval.toFixed(1)} s`)),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Damage'), h('strong', {}, String(c.damage))),
+        h('span', { className: 'cs-stat' }, h('span', {}, 'Headshot'), h('strong', {}, String(c.head))),
         h('span', { className: 'cs-class-note' }, c.note)))),
         h('h4', { className: 'cs-ability-title' }, 'Movement ability'),
         h('div', { className: 'cs-abilities', role: 'group', 'aria-label': 'Movement ability' }, CS_ABILITIES.map(a => h('button', {
@@ -1951,7 +1967,7 @@ function csRender(box, api) {
       ),
       h('div', { className: 'cs-menu-actions' },
         h('button', { type: 'button', className: 'secondary', onclick: () => {
-          Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)), { stealer: settings.stealer, capture: settings.capture }); // (those games' rules live on their own screens)
+          Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)), { stealer: settings.stealer, capture: settings.capture, killFx: settings.killFx }); // (those games' rules live on their own screens; the kill effect is a cosmetic)
           csSaveSettings(settings);
           csStyleCrosshair(crosshair, settings.ch, 0);
           renderSettings();
@@ -2023,8 +2039,13 @@ function csRender(box, api) {
       foe.flinch = true; // (a dash or magic jump away, if it has one ready)
     }
     if (hit.what === 'dummy' || foe) {
-      const dealt = csHitDummy(foe || d.dummy, k.damage, dir);
-      if (dealt) damageNumber(dealt, at, k.damage >= 100);
+      const [head] = foe ? csPlace([CS_ENEMY_HEAD], foe.x, foe.y, foe.z) : csPlace([CS_DUMMY_HEAD], CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z);
+      const headshot = csRayBox(eye, dir, head) < Infinity;
+      const dmg = headshot ? k.head : k.damage;
+      const dealt = csHitDummy(foe || d.dummy, dmg, dir);
+      if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); }
+      const target = foe || d.dummy;
+      if (dealt && target.hp === 0) killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir);
     }
     bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
     // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
@@ -2449,8 +2470,46 @@ function csRender(box, api) {
   // ---- damage numbers ----
   // A damage number where a hit landed, shown at once (placed now, not on the next frame).
   let lastView = null; // the last frame's view-projection and size, to place it with
-  const damageNumber = (amount, at, big) => {
-    const el = h('div', { className: 'cs-dmg' + (big ? ' big' : '') }, String(amount));
+  const showHit = head => {
+    hitMark.hidden = false;
+    hitMark.classList.toggle('head', head);
+    hitMark.classList.remove('on'); void hitMark.offsetWidth; hitMark.classList.add('on'); // (restart the fade)
+    clearTimeout(hitMark.timer);
+    hitMark.timer = setTimeout(() => { hitMark.hidden = true; }, 320);
+  };
+  // The kill effect, where someone you knocked out stood (feet at `at`), `dir` the way your card went.
+  const killFx = (at, dir) => {
+    const id = CS_KILL_EFFECTS.some(fx => fx.id === settings.killFx) ? settings.killFx : CS_KILL_EFFECTS[0].id;
+    const chest = [at[0], at[1] + 1.2, at[2]];
+    if (id === 'cards') {
+      // Cards burst out: some fly up and away (and vanish), the rest land around and stick a while.
+      for (let i = 0; i < 22; i++) {
+        const a = Math.random() * Math.PI * 2, up = i < 10;
+        const r = up ? 1.2 + Math.random() * 1.6 : 0.8 + Math.random() * 2.2;
+        const to = up ? [chest[0] + Math.cos(a) * r + dir[0] * 0.8, chest[1] + 0.8 + Math.random() * 1.4, chest[2] + Math.sin(a) * r + dir[2] * 0.8]
+          : [at[0] + Math.cos(a) * r + dir[0] * 0.6, at[1] + 0.01, at[2] + Math.sin(a) * r + dir[2] * 0.6];
+        addCard(chest, to, CS_VEC.norm(CS_VEC.add(to, chest, -1)), up ? null : 'solid', 5 + Math.random() * 4, a, null, 'single');
+      }
+      // ...and a ring flashes out at its chest.
+      const el = h('div', { className: 'cs-kill-ring' });
+      const s = lastView && csProject(lastView.vp, chest, lastView.w, lastView.h);
+      el.hidden = !s;
+      if (s) el.style.transform = `translate(${s.x}px, ${s.y}px)`;
+      wrap.append(el);
+      numbers.push({ el, at: chest, born: now, life: 500, rise: 0, center: false });
+    }
+  };
+  // The same x, small, on the target where the card hit (placed each frame like the numbers).
+  const markHit = (at, head) => {
+    const el = h('div', { className: 'cs-hitmark body on' + (head ? ' head' : '') }, ...[0, 1, 2, 3].map(i => h('span', { className: `hm-${i}` })));
+    const s = lastView && csProject(lastView.vp, at, lastView.w, lastView.h);
+    el.hidden = !s;
+    if (s) el.style.transform = `translate(${s.x}px, ${s.y}px)`;
+    wrap.append(el);
+    numbers.push({ el, at, born: now, life: 350, rise: 0, center: false });
+  };
+  const damageNumber = (amount, at, big, head = false) => {
+    const el = h('div', { className: 'cs-dmg' + (big ? ' big' : '') + (head ? ' head' : '') }, String(amount));
     const n = { el, at: CS_VEC.add(at, [(Math.random() - 0.5) * 0.3, 0.1, 0]), born: now };
     const s = lastView && csProject(lastView.vp, n.at, lastView.w, lastView.h);
     el.hidden = !s;
@@ -3033,11 +3092,11 @@ function csRender(box, api) {
       abilityBtn.classList.toggle('cooling', !ready);
     }
     for (let i = numbers.length - 1; i >= 0; i--) {
-      const n = numbers[i], age = (now - n.born) * 1000;
-      if (age > CS_DMG_MS) { n.el.remove(); numbers.splice(i, 1); continue; }
-      const s = csProject(vp, CS_VEC.add(n.at, [0, age / CS_DMG_MS * 0.5, 0]), cw, ch);
+      const n = numbers[i], age = (now - n.born) * 1000, life = n.life || CS_DMG_MS;
+      if (age > life) { n.el.remove(); numbers.splice(i, 1); continue; }
+      const s = csProject(vp, CS_VEC.add(n.at, [0, age / life * (n.rise ?? 0.5), 0]), cw, ch);
       n.el.hidden = !s;
-      if (s) n.el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -50%)`;
+      if (s) n.el.style.transform = `translate(${s.x}px, ${s.y}px)` + (n.center === false ? '' : ' translate(-50%, -50%)');
     }
 
     // The hand bobs while walking.

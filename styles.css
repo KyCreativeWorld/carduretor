@@ -3421,6 +3421,75 @@ button.td-close {
   z-index: 1;
 }
 
+/* The hit marker: four short lines on the diagonals around the middle, behind the crosshair. */
+.cs-hitmark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 1;
+}
+.cs-hitmark[hidden] { display: none; }
+.cs-hitmark.on { animation: cs-hitmark 0.3s ease-out forwards; }
+.cs-hitmark span {
+  position: absolute;
+  left: -1.5px;
+  top: -5px;
+  width: 3px;
+  height: 10px;
+  border-radius: 1px;
+  background: #FFFAFA;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
+  transform-origin: 1.5px 5px;
+}
+.cs-hitmark .hm-0 { transform: rotate(45deg) translateY(-14px); }
+.cs-hitmark .hm-1 { transform: rotate(135deg) translateY(-14px); }
+.cs-hitmark .hm-2 { transform: rotate(225deg) translateY(-14px); }
+.cs-hitmark .hm-3 { transform: rotate(315deg) translateY(-14px); }
+.cs-hitmark.head span { background: #ef4444; }
+/* The Card Burst kill effect's flash: a ring growing out from the chest and fading. */
+.cs-kill-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.cs-kill-ring[hidden] { display: none; }
+.cs-kill-ring::before {
+  content: '';
+  position: absolute;
+  left: -30px;
+  top: -30px;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  border: 4px solid #FFFAFA;
+  box-shadow: 0 0 12px rgba(255, 250, 250, 0.8);
+  animation: cs-kill-ring 0.5s ease-out forwards;
+}
+@keyframes cs-kill-ring {
+  0% { opacity: 1; scale: 0.2; }
+  100% { opacity: 0; scale: 2.2; }
+}
+
+/* ...and the small one on the target, where the card hit. */
+.cs-hitmark.body { left: 0; top: 0; z-index: 0; }
+.cs-hitmark.body span { left: -1px; top: -3.5px; width: 2px; height: 7px; transform-origin: 1px 3.5px; }
+.cs-hitmark.body .hm-0 { transform: rotate(45deg) translateY(-7px); }
+.cs-hitmark.body .hm-1 { transform: rotate(135deg) translateY(-7px); }
+.cs-hitmark.body .hm-2 { transform: rotate(225deg) translateY(-7px); }
+.cs-hitmark.body .hm-3 { transform: rotate(315deg) translateY(-7px); }
+@keyframes cs-hitmark {
+  0% { opacity: 1; scale: 1.25; }
+  25% { opacity: 1; scale: 1; }
+  100% { opacity: 0; scale: 1; }
+}
+
 .cs-crosshair .ch-piece {
   position: absolute;
   display: none;
@@ -3764,6 +3833,12 @@ button.td-close {
   color: #ffd25e;
 }
 
+/* A headshot: gold and a little bigger. */
+.cs-dmg.head {
+  color: #ffd25e;
+}
+.cs-dmg.head:not(.big) { font-size: 1.6rem; }
+
 @keyframes cs-dmg {
   0% { opacity: 1; scale: 1.3; } /* shows at once, popping in */
   15% { opacity: 1; scale: 1.15; }
@@ -3835,6 +3910,8 @@ button.td-close {
 @media (prefers-reduced-motion: reduce) {
   .cs-hand.throw .cs-flick { animation: none; }
   .cs-brick.throw, .cs-hand-box.reloading .cs-hand { animation: none; }
+  .cs-hitmark.on { animation: none; opacity: 1; }
+  .cs-kill-ring::before { animation: none; opacity: 0.6; }
 }
 
 /* Jump and Scope (phone): round buttons on the right. */
