@@ -60,6 +60,12 @@ const CS_CLASSES = [
     ammo: 26, reload: 1.8, look: 'double',
     note: 'A heavier AR: slower throws that hit harder, and a longer reload.',
   },
+  {
+    id: 'counter', name: 'Card Counter', kind: 'Semi-auto', damage: 30, head: 50,
+    interval: 0.3, auto: false, spread: 0.001, bloom: 0.004, maxSpread: 0.012, ads: 1.8,
+    ammo: 6, reload: 1.5, look: 'double',
+    note: 'A semi-auto rifle: one hard-hitting throw per click, precise, with a sniper\'s six cards before a reload.',
+  },
 ];
 const CS_MOVE_SPREAD = 0.015, CS_AIR_SPREAD = 0.03; // extra spread while moving / in the air
 const CS_CLASS_KEY = 'carduretor_shooter_class';
@@ -74,6 +80,30 @@ const CS_ABILITIES = [
   { id: 'double', name: 'Double Jump', cooldown: 0, note: 'Jump again in the air to go higher and head a new way. Once per jump.' },
 ];
 const CS_ABILITY_KEY = 'carduretor_shooter_ability';
+// Combat boosts, picked below the movement abilities: a short boost for a fight, used with F (the
+// Boost button on a phone), lasting `time` seconds and then needing `cooldown` seconds.
+// With no second weapon, each class has a boost that covers its weak spot (pairs: the class,
+// fix: the weak spot it helps with). Chip Stack suits any class.
+const CS_COMBAT = [
+  { id: 'steady', name: 'Steady Hand', time: 5, cooldown: 15, pairs: 'speed', fix: 'its spread at range', note: 'For 5 s your aim doesn’t spread, and moving or jumping throws it off only half as much.' },
+  { id: 'draw', name: 'Quick Draw', time: 4, cooldown: 16, pairs: 'heavy', fix: 'its slow throws up close', note: 'For 4 s you throw 2.5 times as fast.' },
+  { id: 'ace', name: 'Ace Up the Sleeve', time: 5, cooldown: 18, pairs: 'poker', fix: 'its middling damage', note: 'Your throws do 25% more damage for 5 s.' },
+  { id: 'shuffle', name: 'Quick Shuffle', time: 4, cooldown: 15, pairs: 'deliberate', fix: 'its long reload', note: 'Instantly refills your deck, and you throw 25% faster for 4 s.' },
+  { id: 'stacked', name: 'Stacked Deck', time: 5, cooldown: 18, pairs: 'counter', fix: 'its six-card deck', note: 'For 5 s your throws don’t use up cards.' },
+  { id: 'chip', name: 'Chip Stack', time: 6, cooldown: 18, shield: 40, note: 'A shield of chips soaks up the next 40 damage, for up to 6 s.' },
+];
+const CS_COMBAT_KEY = 'carduretor_shooter_combat';
+// Powers: one small buff that's always on, picked with the rest of the loadout (one at a time).
+const CS_POWERS = [
+  { id: 'shark', name: 'Card Shark', kind: 'Lifesteal', note: 'You heal 15% of the damage your throws deal.' },
+  { id: 'sharp', name: 'Sharp Eye', kind: 'Headshots', note: 'Headshots hit 20% harder.' },
+  { id: 'thick', name: 'Thick Deck', kind: 'Health', note: '20 more health: 170 instead of 150.' },
+  { id: 'hands', name: 'Fast Hands', kind: 'Reload', note: 'Reloads take 25% less time.' },
+  { id: 'quiet', name: 'Soft Step', kind: 'Stealth', note: 'Enemies hear your footsteps only half as far away.' },
+];
+const CS_POWER_KEY = 'carduretor_shooter_power';
+const csPower = id => CS_POWERS.find(a => a.id === id) || CS_POWERS[0];
+const csCombat = id => CS_COMBAT.find(a => a.id === id) || CS_COMBAT[0];
 const csAbility = id => CS_ABILITIES.find(a => a.id === id) || CS_ABILITIES[2];
 const CS_DASH_SPEED = 26, CS_DASH_S = 0.25;  // m/s; how long the burst lasts (about 6.5 m, then easing out)
 const CS_MAGIC_SPEED = 32;   // m/s the magic card flies
@@ -991,11 +1021,33 @@ const CS_ENEMY_CLASSES = {
   speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.13, speed: 100, near: 4, far: 10, ammo: 52, reload: 1.2, look: 'single' },
   poker: { ...CS_ENEMY, kind: 'AR' },
   deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.077, speed: 135, near: 8, far: 18, reload: 1.8 },
+  counter: { ...CS_ENEMY, kind: 'Semi-auto', interval: 0.3, damage: 10, spread: 0.06, speed: 150, near: 10, far: 22, ammo: 6, reload: 1.5 },
   heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.031, speed: 200, near: 12, far: 26, react: 1, ammo: 6, reload: 1.8, look: 'brick' },
 };
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 // They get a random movement ability too (see csStepEnemy for how each uses it).
 const csRandomEnemyAbility = () => CS_ABILITIES[Math.floor(Math.random() * CS_ABILITIES.length)].id;
+// A combat boost (usually the one made for its class: Fight's enemy throws like Poker Face) and a
+// power, picked when it appears. Soft Step isn't among the powers: you don't listen for enemies.
+const CS_ENEMY_POWERS = ['shark', 'sharp', 'thick', 'hands'];
+function csRandomEnemyCombat(klass) {
+  const pair = CS_COMBAT.find(c => c.pairs === (klass || 'poker'));
+  return pair && Math.random() < 0.6 ? pair.id : CS_COMBAT[Math.floor(Math.random() * CS_COMBAT.length)].id;
+}
+const csRandomEnemyPower = () => CS_ENEMY_POWERS[Math.floor(Math.random() * CS_ENEMY_POWERS.length)];
+// A card hits an enemy (or a teammate): its Chip Stack shield, if up, soaks it first. Returns the
+// damage the card did (shield included).
+function csHitFoe(e, damage, dir) {
+  if (e.state !== 'up') return 0;
+  if (e.shield > 0) {
+    const soak = Math.min(e.shield, damage);
+    e.shield -= soak;
+    if (e.shield === 0) e.cbT = 0; // (the boost ends with its shield)
+    if (damage > soak) csHitDummy(e, damage - soak, dir); else e.wobble = 0;
+    return damage;
+  }
+  return csHitDummy(e, damage, dir);
+}
 
 // A card soldier facing +z with its feet at the origin: a playing card for a body, a pale head
 // with two dark eyes, one arm out holding a deck. Legs are drawn apart so they can swing.
@@ -1021,9 +1073,10 @@ const CS_DUMMY_HEAD = { x0: -0.19, y0: 1.62, z0: -0.18, x1: 0.19, y1: 1.99, z1: 
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
 
-function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null) {
+function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null, combat = csRandomEnemyCombat(klass), power = csRandomEnemyPower()) {
   return {
-    ...csNewDummy(CS_ENEMY_HP), stays: true, klass, // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
+    ...csNewDummy(CS_ENEMY_HP + (power === 'thick' ? 20 : 0)), stays: true, klass, // (Thick Deck: 170 health)
+    combat, power, cbT: 0, cbCool: 3 + Math.random() * 4, shield: 0, // its combat boost (on for cbT more seconds) and power // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
     ability, abCool: 2, dash: null, boost: null, usedDouble: false, climb: false, flinch: false, magicAt: null, // ability: a CS_ABILITIES id, or null
     x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, yaw: at.yaw ?? CS_FIGHT_ENEMY.yaw, team: 'enemy',
     cool: 1.2, ammo: null, seen: 0, stride: 0, legs: 0, clock: 0, dodgeIn: 4, dodgeSide: 1, dodgeT: 0, detour: 0, detourSide: 1, stuckT: 0,
@@ -1162,21 +1215,33 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (e.stuckT > 0.35) { e.detour = 1.1; e.detourSide = -e.detourSide; e.stuckT = 0; if (e.route) e.route.again = true; }
   } else e.stuckT = 0;
 
+  // Its combat boost: used once it has been fighting you for a moment, then again after the cooldown.
+  if (e.cbT > 0 && (e.cbT -= dt) <= 0) { e.cbT = 0; e.shield = 0; }
+  e.cbCool -= dt;
+  if (e.combat && sees && e.seen >= K.react + 0.4 && e.cbCool <= 0) {
+    const cb = csCombat(e.combat);
+    e.cbT = cb.time; e.cbCool = cb.time + cb.cooldown + Math.random() * 4;
+    if (cb.shield) e.shield = cb.shield;
+    if (cb.id === 'shuffle') { e.ammo = K.ammo; e.cool = Math.min(e.cool, K.interval); } // (a full deck at once, reload or not)
+  }
+  const on = id => e.cbT > 0 && e.combat === id;
+
   // Throw: once it has seen you for a moment and is facing you.
   e.cool -= dt;
   if (!sees || e.seen < K.react || Math.abs(toPlayer) > 0.2 || e.cool > 0) return null;
-  e.cool = K.interval * (1 + Math.random() * 0.25);
-  e.ammo = (e.ammo ?? K.ammo) - 1;
-  if (e.ammo <= 0) { e.ammo = K.ammo; e.cool = K.reload + Math.random() * 0.3; } // out: a reload before the next
+  e.cool = K.interval * (1 + Math.random() * 0.25) * (on('shuffle') ? 0.75 : 1) * (on('draw') ? 0.4 : 1);
+  e.ammo = e.ammo ?? K.ammo;
+  if (!on('stacked')) e.ammo--; // (Stacked Deck: no cards used)
+  if (e.ammo <= 0) { e.ammo = K.ammo; e.cool = K.reload * (e.power === 'hands' ? 0.75 : 1) + Math.random() * 0.3; } // out: a reload before the next (Fast Hands: shorter)
   // Aimed at your chest, a little ahead of you if you're moving (part of the way you'd get while
   // the card flies), so a card isn't dodged just by walking.
   const fly = Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]) / (K.speed || 70) * 0.4;
   const aim = [chest[0] + (p.vx || 0) * fly, chest[1], chest[2] + (p.vz || 0) * fly];
   const f = CS_VEC.norm(CS_VEC.add(aim, eye, -1));
   const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
-  const a = Math.random() * Math.PI * 2, r = K.spread * Math.sqrt(Math.random());
+  const a = Math.random() * Math.PI * 2, r = K.spread * (on('steady') ? 0.5 : 1) * Math.sqrt(Math.random()); // (Steady Hand: half the spread)
   const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-  return { eye, dir, damage: K.damage, look: K.look, speed: K.speed, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
+  return { eye, dir, damage: Math.round(K.damage * (on('ace') ? 1.25 : 1)), sharp: e.power === 'sharp', look: K.look, speed: K.speed, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
 }
 
 // =====================================================================
@@ -1487,13 +1552,52 @@ const CS_DEFAULTS = {
   stealer: { need: 5, answer: 'choice', retake: false, enemies: 5 },
   capture: { minutes: 3, need: 3, answer: 'choice', enemies: 5 },
   tdm: { lives: 20, allies: 4, enemies: 5 },
+  keys: null,       // keybinds: { action: [key, key] } (see CS_BINDS); null = the defaults
 };
+// Keybinds: each action has two keys (event.code; '' = none), changed in Settings. Esc, the
+// mouse buttons, and 1–4 and F on a flash card stay as they are.
+const CS_BINDS = [
+  { id: 'f', name: 'Move forward', keys: ['KeyW', 'ArrowUp'] },
+  { id: 'b', name: 'Move back', keys: ['KeyS', 'ArrowDown'] },
+  { id: 'l', name: 'Move left', keys: ['KeyA', 'ArrowLeft'] },
+  { id: 'r', name: 'Move right', keys: ['KeyD', 'ArrowRight'] },
+  { id: 'jump', name: 'Jump', keys: ['Space', ''] },
+  { id: 'crouch', name: 'Slide or crouch', keys: ['KeyC', ''] },
+  { id: 'ability', name: 'Movement ability', keys: ['ShiftLeft', 'KeyQ'] },
+  { id: 'combat', name: 'Combat boost', keys: ['KeyF', ''] },
+  { id: 'aim', name: 'Aim down sights (hold)', keys: ['KeyV', ''] },
+  { id: 'reload', name: 'Reload', keys: ['KeyR', ''] },
+  { id: 'steal', name: 'Take a card (at a stack or flag)', keys: ['KeyE', ''] },
+  { id: 'loadout', name: 'Loadout', keys: ['KeyM', ''] },
+];
+const csDefaultKeys = () => Object.fromEntries(CS_BINDS.map(b => [b.id, [...b.keys]]));
+// The keys in use: the saved ones, with any action missing from them at its default.
+function csKeys(st) {
+  const out = csDefaultKeys();
+  for (const b of CS_BINDS) {
+    const k = st.keys && st.keys[b.id];
+    if (Array.isArray(k) && k.length === 2) out[b.id] = k.map(c => typeof c === 'string' ? c : '');
+  }
+  return out;
+}
+// The right-hand Shift, Ctrl and Alt count as the left ones.
+const csKeyCode = code => code.replace(/^(Shift|Control|Alt)Right$/, '$1Left');
+function csKeyLabel(code) {
+  if (!code) return '';
+  const named = { Space: 'Space', ShiftLeft: 'Shift', ControlLeft: 'Ctrl', AltLeft: 'Alt', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', CapsLock: 'Caps Lock', Tab: 'Tab', Enter: 'Enter', Backspace: 'Backspace' };
+  if (named[code]) return named[code];
+  let m;
+  if ((m = /^Key([A-Z])$/.exec(code))) return m[1];
+  if ((m = /^Digit(\d)$/.exec(code))) return m[1];
+  if ((m = /^Numpad(.+)$/.exec(code))) return `Num ${m[1]}`;
+  return code;
+}
 const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#ef4444'];
 
 function csLoadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(CS_SETTINGS_KEY)) || {}; } catch {}
-  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) } };
+  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) }, keys: saved.keys || null };
 }
 function csSaveSettings(st) {
   try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(st)); } catch {}
@@ -1523,11 +1627,6 @@ function csStyleCrosshair(el, ch, spreadPx = 0) {
 // The game screen
 // =====================================================================
 
-const CS_KEYS = {
-  KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b',
-  KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r',
-  Space: 'jump',
-};
 const CS_MOUSE_SPEED = 0.0024; // radians per pixel at sensitivity 1
 const CS_TOUCH_SPEED = 0.006;
 const CS_FOV = 75;
@@ -1559,7 +1658,7 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
         allies: CS_TDM_ALLY_SPOTS.slice(0, Math.max(0, Math.min(9, Math.round(rules.allies ?? 4)))).map(a => ({ ...csNewEnemy({ ...a, yaw: Math.atan2(-a.x, a.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), team: 'player', role: 'hunt' })),
         lives: { player: rules.lives || 20, enemy: rules.lives || 20 }, kills: 0,
       } : { allies: [] }),
-      downT: 0, knockouts: 0, right: 0, wrong: 0,
+      downT: 0, downCards: null, knockouts: 0, right: 0, wrong: 0,
       packs: [], // health packs on the ground: { x, y, z, born (game seconds) }
     } : {}),
   };
@@ -1578,7 +1677,9 @@ function csRender(box, api) {
     try { saved = localStorage.getItem(CS_CLASS_KEY); } catch {}
     let savedAbility = null;
     try { savedAbility = localStorage.getItem(CS_ABILITY_KEY); } catch {}
-    Object.assign(d, csModeState(null), { klass: csClass(saved).id, ability: csAbility(savedAbility).id, menu: 'main' });
+    let savedCombat = null, savedPower = null;
+    try { savedCombat = localStorage.getItem(CS_COMBAT_KEY); savedPower = localStorage.getItem(CS_POWER_KEY); } catch {}
+    Object.assign(d, csModeState(null), { klass: csClass(saved).id, ability: csAbility(savedAbility).id, combat: csCombat(savedCombat).id, power: csPower(savedPower).id, menu: 'main' });
   }
   const p = d.player;
   const fight = d.mode === 'fight';
@@ -1591,17 +1692,30 @@ function csRender(box, api) {
   const thing = capture ? 'flag' : 'stack';       // what you take with flash cards
   const playClass = mainClass(api.cards);        // whose Cardency buys cosmetics (and whose they are)
   const settings = csLoadSettings();
+  // Keybinds: which action a key does, and how to name an action's keys in hints.
+  let binds = csKeys(settings);
+  const actOf = code => { code = csKeyCode(code); for (const id in binds) if (binds[id].includes(code)) return id; return null; };
+  const keyName = (id, joiner = ' or ') => {
+    if (coarse) return { combat: 'Boost button', ability: 'Ability button', jump: 'Jump', aim: 'Aim', reload: 'Reload', crouch: 'Slide' }[id] || '';
+    const ks = binds[id].filter(Boolean).map(csKeyLabel);
+    return ks.length ? ks.join(joiner) : 'no key';
+  };
+  const moveKeys = () => ['f', 'l', 'b', 'r'].map(id => binds[id][0]).join('') === 'KeyWKeyAKeySKeyD' ? 'WASD' : ['f', 'l', 'b', 'r'].map(id => csKeyLabel(binds[id][0]) || '?').join('');
 
   // ---- the view and its overlays ----
   const canvas = h('canvas', { className: 'cs-canvas', tabIndex: 0, 'aria-label': 'Card Shooter arena' });
   const help = h('div', { className: 'cs-help' }, coarse
-    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Aim to aim down sights, Jump to jump, Slide to slide, Ability for your ability, Reload to reload.' + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag, tap Capture' : 'card stack, tap Steal'}.`) : ''))]
-    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, hold right click or V to aim down sights (Heavy Handed: its scope). WASD or arrows to move, mouse to look, Space to jump, C to slide (or crouch), Shift or Q for your ability, R to reload, M for classes, Esc for the menu.' + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag' : 'card stack'}, E takes a card; answer with 1–4 (flip with F).`) : ''))]);
+    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Aim to aim down sights, Jump to jump, Slide to slide, Ability for your movement ability, Boost for your combat boost, Reload to reload.' + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag, tap Capture' : 'card stack, tap Steal'}.`) : ''))]
+    : [h('strong', {}, 'Click to play'), h('span', {}, `Click to throw, hold right click or ${keyName('aim')} to aim down sights (Heavy Handed: its scope). ${moveKeys()} to move, mouse to look, ${keyName('jump')} to jump, ${keyName('crouch')} to slide (or crouch), ${keyName('ability')} for your movement ability, ${keyName('combat')} for your combat boost, ${keyName('reload')} to reload, ${keyName('loadout')} for your loadout, Esc for the menu. (Change keys in Settings.)` + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag' : 'card stack'}, ${keyName('steal')} takes a card; answer with 1–4 (flip with F).`) : ''))]);
   const stickBase = h('div', { className: 'cs-stick', hidden: true }, h('div', { className: 'cs-knob' }));
   const jumpBtn = h('button', { type: 'button', className: 'cs-jump cs-round', hidden: !coarse, 'aria-label': 'Jump' }, 'Jump');
   const scopeBtn = h('button', { type: 'button', className: 'cs-scope-btn cs-round', hidden: true, 'aria-pressed': 'false' }, 'Scope');
   const slideBtn = h('button', { type: 'button', className: 'cs-slide-btn cs-round', hidden: !coarse, 'aria-label': 'Slide or crouch' }, 'Slide');
   const abilityBtn = h('button', { type: 'button', className: 'cs-ability-btn cs-round', hidden: true });
+  const combatBtn = h('button', { type: 'button', className: 'cs-combat-btn cs-round', hidden: true }, 'Boost');
+  // Your combat boost: while on, how long it has left (or the shield left); then its cooldown.
+  const combatHud = h('div', { className: 'cs-ability cs-combat' },
+    h('span', { className: 'cs-ability-name' }), h('span', { className: 'cs-ability-key' }), h('div', { className: 'cs-ability-bar' }, h('div', {})));
   // Your movement ability and its cooldown, bottom left.
   const abilityHud = h('div', { className: 'cs-ability' },
     h('span', { className: 'cs-ability-name' }), h('span', { className: 'cs-ability-key' }), h('div', { className: 'cs-ability-bar' }, h('div', {})));
@@ -1623,6 +1737,7 @@ function csRender(box, api) {
   const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
   const healFlash = h('div', { className: 'cs-heal', 'aria-hidden': 'true' });
   const killVig = h('div', { className: 'cs-kill-vig', 'aria-hidden': 'true' }); // a golden glow round the edges when you get a kill (see killFx)
+  const combatFlash = h('div', { className: 'cs-combat-flash', 'aria-hidden': 'true' }); // a flash as a combat boost comes on
   const dashLines = h('div', { className: 'cs-dash-lines', 'aria-hidden': 'true' }); // speed lines round the edges while you dash
   // The held deck(s): set by dressHands for the class (the SMG holds a half deck in each hand).
   let hand = null, handL = null;
@@ -1646,8 +1761,8 @@ function csRender(box, api) {
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, killVig, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
-    reload, hp, myHp, abilityHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, scopeBtn, stealBtn, help,
+    canvas, hurt, healFlash, killVig, combatFlash, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
+    reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
@@ -1683,6 +1798,11 @@ function csRender(box, api) {
   let jumpBuffer = 0; // a jump press waiting (briefly) for a chance to jump
   let crouchPressed = false; // C was pressed (handled on the next frame)
   let abilityPressed = false; // Shift / Q / the Ability button (handled on the next frame)
+  let combatPressed = false;  // F / the Boost button
+  let combatCool = 0, combatT = 0, shield = 0; // a combat boost's cooldown, time left while on, and Chip Stack's shield left
+  const boosting = id => combatT > 0 && d.combat === id;
+  const maxHp = () => CS_PLAYER_HP + (d.power === 'thick' ? 20 : 0);           // (Thick Deck)
+  const reloadTime = () => klass().reload * (d.power === 'hands' ? 0.75 : 1); // (Fast Hands)
   let abilityCool = 0;        // seconds until Dash or Magic Jump can be used again
   const magics = [];          // Magic Jump cards in flight: { from, to, t, dur, boom }
   const booms = [];           // their bursts, drawn over the view: { el, at, born }
@@ -1709,9 +1829,10 @@ function csRender(box, api) {
   const moving = () => Math.hypot((keys.has('r') ? 1 : 0) - (keys.has('l') ? 1 : 0) + stick.dx, (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0) - stick.dy) > 0.05;
   const spreadNow = () => {
     const k = klass();
-    let s = k.scope && zoom > 0.95 ? 0 : (k.spread + bloom) * (1 - CS_ADS_TIGHT * zoom); // (aiming down sights tightens it)
-    if (!p.ground) s += CS_AIR_SPREAD;
-    else if (moving()) s += zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD;
+    const steady = boosting('steady'); // (Steady Hand: no spread of its own, half from moving)
+    let s = (k.scope && zoom > 0.95) || steady ? 0 : (k.spread + bloom) * (1 - CS_ADS_TIGHT * zoom); // (aiming down sights tightens it)
+    if (!p.ground) s += CS_AIR_SPREAD * (steady ? 0.5 : 1);
+    else if (moving()) s += (zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD) * (steady ? 0.5 : 1);
     return s;
   };
   const zoomOf = k => k.scope || k.ads || 1; // how far in aiming down sights (or the scope) zooms
@@ -1727,6 +1848,8 @@ function csRender(box, api) {
     api.rerender(); // rebuilds the screen (the arena differs: Fight has no dummy)
   };
   const openMenu = which => {
+    stopRebind(); // (a key change waiting in Settings is dropped)
+    if (d.menu === 'warmup' && quiz) closeQuiz(); // (leaving the cards before a round: they start over)
     if (!which && (!d.mode || d.over)) which = d.over ? 'end' : 'main'; // nothing to go back to
     else if (!which && !d.started) which = 'class'; // the round starts with Fight
     d.menu = which || null;
@@ -1924,7 +2047,7 @@ function csRender(box, api) {
         h('h3', { className: 'cs-title' }, won ? 'You win!' : 'Knocked out'),
         h('p', { className: 'cs-end-note' }, won
           ? `You beat the enemy in ${Math.round(d.fightTime)} seconds with ${d.myHp} health left.`
-          : `The enemy had ${d.enemy.hp} of ${CS_ENEMY_HP} health left.`),
+          : `The enemy had ${d.enemy.hp} of ${d.enemy.max} health left.`),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'primary', onclick: () => startMode('fight') }, 'Duel again'),
           h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
@@ -1933,7 +2056,7 @@ function csRender(box, api) {
     } else if (which === 'class') {
       menu.replaceChildren(
         h('h3', {}, 'Choose your class'),
-        h('p', { className: 'cs-class-hint' }, 'Pick a class and a movement ability, then Fight.'),
+        h('p', { className: 'cs-class-hint' }, 'Pick a class, a movement ability, a combat boost and a power, then Fight.'),
         h('div', { className: 'cs-classes' }, CS_CLASSES.map(c => h('button', {
           type: 'button',
           className: 'cs-class' + (c.id === d.klass ? ' chosen' : ''),
@@ -1956,6 +2079,30 @@ function csRender(box, api) {
         h('span', { className: 'cs-ability-opt-name' }, a.name),
         h('span', { className: 'cs-ability-opt-key' }, abilityKeys(a) + (a.cooldown ? ` · ${a.cooldown} s cooldown` : ' · no cooldown')),
         h('span', { className: 'cs-class-note' }, a.note)))),
+        h('h4', { className: 'cs-ability-title' }, 'Combat boost'),
+        h('div', { className: 'cs-abilities cs-combats', role: 'group', 'aria-label': 'Combat boost' }, CS_COMBAT.map(a => h('button', {
+          type: 'button',
+          className: 'cs-ability-opt cs-combat-opt' + (a.pairs === d.klass ? ' paired' : ''),
+          'data-combat': a.id,
+          'aria-pressed': String(a.id === d.combat),
+          onclick: () => pickCombat(a.id),
+        },
+        h('span', { className: 'cs-ability-opt-name' }, a.name),
+        h('span', { className: 'cs-ability-opt-key' }, `${keyName('combat')} · ${a.cooldown} s cooldown`),
+        h('span', { className: 'cs-class-note' }, a.note),
+        h('span', { className: 'cs-pairs' }, a.pairs ? `Pairs with ${CS_CLASSES.find(c => c.id === a.pairs).name}: helps ${a.fix}.` : 'Suits any class.')))),
+        h('h4', { className: 'cs-ability-title' }, 'Power'),
+        h('p', { className: 'cs-class-hint' }, 'Always on. You can have one at a time.'),
+        h('div', { className: 'cs-abilities cs-powers', role: 'group', 'aria-label': 'Power' }, CS_POWERS.map(a => h('button', {
+          type: 'button',
+          className: 'cs-ability-opt cs-power-opt',
+          'data-power': a.id,
+          'aria-pressed': String(a.id === d.power),
+          onclick: () => pickPower(a.id),
+        },
+        h('span', { className: 'cs-ability-opt-name' }, a.name),
+        h('span', { className: 'cs-ability-opt-key' }, a.kind),
+        h('span', { className: 'cs-class-note' }, a.note)))),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'primary cs-fight', onclick: () => fightNow() }, 'Fight')),
       );
@@ -1969,13 +2116,32 @@ function csRender(box, api) {
     }
   };
   // How to use an ability, in words.
-  const abilityKeys = a => a.id === 'double' ? (coarse ? 'Jump in the air' : 'Space in the air') : (coarse ? 'Ability button' : 'Shift or Q');
+  const abilityKeys = a => a.id === 'double' ? `${keyName('jump')} in the air` : keyName('ability');
   const showAbility = () => {
     const a = csAbility(d.ability);
     abilityHud.querySelector('.cs-ability-name').textContent = a.name;
-    abilityHud.querySelector('.cs-ability-key').textContent = coarse ? '' : (a.id === 'double' ? 'Space ×2' : 'Shift / Q');
+    abilityHud.querySelector('.cs-ability-key').textContent = coarse ? '' : (a.id === 'double' ? `${keyName('jump')} ×2` : keyName('ability', ' / '));
     abilityBtn.textContent = a.id === 'magic' ? 'Magic' : a.name;
     abilityBtn.hidden = !coarse || a.id === 'double';
+  };
+  const showCombat = () => {
+    const a = csCombat(d.combat);
+    combatHud.querySelector('.cs-ability-name').textContent = a.name;
+    combatHud.querySelector('.cs-ability-key').textContent = coarse ? '' : keyName('combat', ' / ');
+    combatBtn.hidden = !coarse || !d.mode;
+  };
+  const pickPower = id => {
+    d.power = id;
+    try { localStorage.setItem(CS_POWER_KEY, id); } catch {}
+    menu.querySelectorAll('.cs-power-opt').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.power === id)));
+    if (d.myHp > maxHp()) d.myHp = maxHp();
+  };
+  const pickCombat = id => {
+    d.combat = id;
+    combatCool = 0; combatT = 0; shield = 0;
+    try { localStorage.setItem(CS_COMBAT_KEY, id); } catch {}
+    menu.querySelectorAll('.cs-combat-opt').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.combat === id)));
+    showCombat();
   };
   // Choosing an ability keeps the menu open (a class still has to be picked to play).
   const pickAbility = id => {
@@ -1995,8 +2161,25 @@ function csRender(box, api) {
     try { localStorage.setItem(CS_CLASS_KEY, id); } catch {}
     showClassBtn();
     menu.querySelectorAll('.cs-class').forEach(b => b.classList.toggle('chosen', b.dataset.class === id));
+    menu.querySelectorAll('.cs-combat-opt').forEach(b => b.classList.toggle('paired', csCombat(b.dataset.combat).pairs === id)); // (the boost made for this class)
   };
-  const fightNow = () => { d.started = true; openMenu(null); };
+  // Cards you have to do (right or wrong) before a round starts, and before coming back after
+  // a knockout. (Test is practice, so it has none.)
+  const CS_WARMUP_CARDS = 10, CS_RESPAWN_CARDS = 3;
+  const fightNow = () => {
+    if (!d.started && d.mode !== 'test' && api.cards.length) {
+      // The round waits behind the cards: the menu goes, but the game stays paused.
+      d.menu = 'warmup'; menu.hidden = true; menu.dataset.menu = '';
+      openQuiz(null, { need: CS_WARMUP_CARDS, left: CS_WARMUP_CARDS, label: 'Before the round', then: beginRound });
+      return;
+    }
+    beginRound();
+  };
+  const beginRound = () => {
+    d.started = true;
+    if (!d.fightTime) d.myHp = maxHp(); // (a round that hasn't begun starts with the power's health)
+    openMenu(null);
+  };
   // While playing (no menu, no flash card) the mouse stays taken for looking. Browsers only
   // hand it over just after a click or key press, so this is tried whenever play resumes
   // (Fight, Resume, Done, a card closing) and on any key or click while playing without it.
@@ -2010,8 +2193,51 @@ function csRender(box, api) {
   settingsBtn.addEventListener('click', () => openMenu(d.menu === 'settings' ? null : 'settings'));
   showClassBtn();
   showAbility();
+  showCombat();
 
+  // Settings' Keys section: click a key, then press the new one (Esc cancels, Backspace or
+  // Delete clears it). A key taken from another action leaves that slot empty.
+  let rebinding = null; // { id, slot, btn } while waiting for a key
+  const stopRebind = () => {
+    if (!rebinding) return;
+    rebinding.btn.classList.remove('waiting');
+    rebinding = null;
+    window.removeEventListener('keydown', onRebindKey, true);
+  };
+  function onRebindKey(e) {
+    if (!rebinding) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    const { id, slot } = rebinding;
+    if (e.code === 'Escape' || e.code === 'MetaLeft' || e.code === 'MetaRight' || !e.code) { stopRebind(); renderSettings(); return; }
+    const code = e.code === 'Backspace' || e.code === 'Delete' ? '' : csKeyCode(e.code);
+    if (code) for (const other in binds) binds[other] = binds[other].map(c => c === code ? '' : c);
+    binds[id][slot] = code;
+    settings.keys = JSON.parse(JSON.stringify(binds));
+    csSaveSettings(settings);
+    stopRebind();
+    showAbility(); showCombat();
+    renderSettings();
+  }
+  const keysSection = () => h('section', { className: 'cs-keys' },
+    h('h4', {}, 'Keys'),
+    h('p', { className: 'cs-class-hint' }, 'Click a key, then press the new one. Backspace clears it, Esc cancels.'),
+    CS_BINDS.map(b => h('div', { className: 'cs-set-row cs-key-row' },
+      h('span', {}, b.name),
+      h('span', { className: 'cs-key-btns' }, [0, 1].map(slot => {
+        const btn = h('button', {
+          type: 'button', className: 'cs-key-btn' + (binds[b.id][slot] ? '' : ' empty'), 'data-bind': `${b.id}:${slot}`,
+          'aria-label': `${b.name}, key ${slot + 1}: ${csKeyLabel(binds[b.id][slot]) || 'none'}. Click to change.`,
+          onclick: () => {
+            stopRebind();
+            rebinding = { id: b.id, slot, btn };
+            btn.classList.add('waiting'); btn.textContent = 'Press a key…';
+            window.addEventListener('keydown', onRebindKey, true);
+          },
+        }, csKeyLabel(binds[b.id][slot]) || '—');
+        return btn;
+      })))));
   function renderSettings() {
+    stopRebind();
     const st = settings, ch = st.ch;
     const preview = csCrosshairEl();
     const save = () => {
@@ -2076,11 +2302,13 @@ function csRender(box, api) {
           toggle('Dark outline', () => ch.outline, v => { ch.outline = v; }),
           toggle('Grow with spread', () => ch.dynamic, v => { ch.dynamic = v; }),
         ),
+        coarse ? null : keysSection(),
       ),
       h('div', { className: 'cs-menu-actions' },
         h('button', { type: 'button', className: 'secondary', onclick: () => {
           Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)), { stealer: settings.stealer, capture: settings.capture, tdm: settings.tdm }); // (those games' rules live on their own screens)
           csSaveSettings(settings);
+          binds = csKeys(settings); showAbility(); showCombat();
           csStyleCrosshair(crosshair, settings.ch, 0);
           renderSettings();
         } }, 'Reset to defaults'),
@@ -2111,9 +2339,9 @@ function csRender(box, api) {
   const startReload = () => {
     const k = klass();
     if (reloadT > 0 || ammo >= k.ammo || d.over || d.downT > 0) return;
-    reloadT = k.reload;
+    reloadT = reloadTime();
     for (const b of [handBox, handBoxL]) {
-      b.style.setProperty('--reload-s', `${k.reload}s`);
+      b.style.setProperty('--reload-s', `${reloadT}s`);
       b.classList.remove('reloading'); void b.offsetWidth; b.classList.add('reloading');
     }
   };
@@ -2134,8 +2362,8 @@ function csRender(box, api) {
     const k = klass();
     if (reloadT > 0) return;
     if (ammo <= 0) { startReload(); return; }
-    cooldown = k.interval;
-    ammo--;
+    cooldown = k.interval * (boosting('shuffle') ? 0.75 : 1) * (boosting('draw') ? 0.4 : 1); // (Quick Shuffle: 25% faster; Quick Draw: 2.5 times)
+    if (!boosting('stacked')) ammo--; // (Stacked Deck: no cards used)
     const left = k.look === 'twin' && leftNext; // (the SMG takes turns between its hands)
     leftNext = k.look === 'twin' && !leftNext;
     const { eye, f, right, up } = view();
@@ -2153,9 +2381,10 @@ function csRender(box, api) {
     if (hit.what === 'dummy' || foe) {
       const [head] = foe ? csPlace([CS_ENEMY_HEAD], foe.x, foe.y, foe.z) : csPlace([CS_DUMMY_HEAD], CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z);
       const headshot = csRayBox(eye, dir, head) < Infinity;
-      const dmg = headshot ? k.head : k.damage;
-      const dealt = csHitDummy(foe || d.dummy, dmg, dir);
+      const dmg = Math.round((headshot ? k.head * (d.power === 'sharp' ? 1.2 : 1) : k.damage) * (boosting('ace') ? 1.25 : 1)); // (Sharp Eye: headshots 20% more; Ace Up the Sleeve: 25% more)
+      const dealt = foe ? csHitFoe(foe, dmg, dir) : csHitDummy(d.dummy, dmg, dir);
       if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); }
+      if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
       const target = foe || d.dummy;
       if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) d.kills = (d.kills || 0) + 1; }
     }
@@ -2190,9 +2419,15 @@ function csRender(box, api) {
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
     const mine = e.team === 'player'; // (a teammate's card, Team Deathmatch)
     addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), mine ? accent : enemyColor, shot.look);
-    cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage, team: e.team, by: e };
+    cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage, sharp: shot.sharp, team: e.team, by: e };
   };
   const hurtMe = damage => {
+    if (shield > 0) { // (Chip Stack soaks it up first)
+      const soak = Math.min(shield, damage);
+      shield -= soak; damage -= soak;
+      if (shield === 0) combatT = 0;
+      if (damage === 0) return;
+    }
     d.myHp = Math.max(0, d.myHp - damage);
     hurt.classList.remove('on');
     void hurt.offsetWidth; // restart the flash
@@ -2312,14 +2547,16 @@ function csRender(box, api) {
     help.hidden = document.pointerLockElement === canvas || !!d.menu || coarse;
     if (!d.menu) canvas.focus({ preventScroll: true });
   };
-  const openQuiz = st => {
+  // st is the stack, or null for required cards (gate: { need, left, label, then? }).
+  const openQuiz = (st, gate = null) => {
     const card = nextCard();
     const backs = [...new Set(api.cards.map(c => plain(c.back)).filter(b => b && b !== plain(card.back)))];
     // Multiple choice needs other answers to choose from; with too few, the card is flipped instead.
-    const choices = d.rules.answer === 'choice' && backs.length >= 1
+    const style = (d.rules && d.rules.answer) || (settings.stealer && settings.stealer.answer) || 'choice'; // (Duel has no rules of its own)
+    const choices = style === 'choice' && backs.length >= 1
       ? shuffle([plain(card.back), ...shuffle(backs).slice(0, 3)]) : null;
     const first = !quiz;
-    quiz = { stack: st, card, choices, flipped: false, picked: null, result: null, until: 0 };
+    quiz = { stack: st, gate, card, choices, flipped: false, picked: null, result: null, until: 0 };
     drawQuiz();
     // The card fills much of the screen and frees the mouse to click an answer (without
     // opening the menu, as losing the mouse otherwise would).
@@ -2332,19 +2569,28 @@ function csRender(box, api) {
     quiz.picked = picked;
     quiz.until = now + (result ? 0.55 : 1.5);
     api.mark(quiz.card.id, result);
-    if (result) { d.right++; quiz.stack.count++; } else d.wrong++;
-    noise(quiz.stack, 16, 2); // (shuffling cards at a stack or flag can be heard)
+    if (quiz.gate) quiz.gate.left = Math.max(0, quiz.gate.left - 1); // (any answer counts; the round's tally is only cards at stacks)
+    else {
+      if (result) d.right++; else d.wrong++;
+      if (result) quiz.stack.count++;
+      noise(quiz.stack, 16, 2); // (shuffling cards at a stack or flag can be heard)
+    }
     drawQuiz();
   };
   const flipQuiz = () => { if (quiz && !quiz.choices && quiz.result === null) { quiz.flipped = !quiz.flipped; drawQuiz(); } };
   const kbd = text => coarse ? null : h('kbd', {}, text);
   function drawQuiz() {
     if (!quiz) return;
-    const { stack: st, card, choices, flipped, result } = quiz;
-    const n = d.stacks.indexOf(st) + 1;
-    const head = h('div', { className: 'cs-quiz-head' },
-      h('span', {}, capture ? `${st.where} flag · ${st.count} of ${d.rules.need}` : `Stack ${n} · ${st.count} of ${d.rules.need}`),
-      h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card and go back to the game', title: 'Back to the game (E or Esc)', onclick: () => closeQuiz() }, '×'));
+    const { stack: st, gate, card, choices, flipped, result } = quiz;
+    const warm = gate && d.menu === 'warmup';
+    const head = gate
+      ? h('div', { className: 'cs-quiz-head' },
+        h('span', {}, `${gate.label} · ${gate.need - gate.left} of ${gate.need} done`),
+        warm ? h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Back to the loadout', title: 'Back to the loadout (Esc)', onclick: cancelWarmup }, '×') : null)
+      : h('div', { className: 'cs-quiz-head' },
+        h('span', {}, capture ? `${st.where} flag · ${st.count} of ${d.rules.need}` : `Stack ${d.stacks.indexOf(st) + 1} · ${st.count} of ${d.rules.need}`),
+        h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card and go back to the game', title: `Back to the game (${keyName('steal')} or Esc)`, onclick: () => closeQuiz() }, '×'));
+    const leave = warm ? 'Esc goes back to the loadout.' : gate ? 'Right or wrong, each card counts.' : `Esc, ${keyName('steal')} or × goes back to the game.`;
     const face = h('div', { className: 'cs-quiz-face' }, ...richText(!choices && flipped ? card.back : card.front));
     let rows;
     if (choices) {
@@ -2366,13 +2612,21 @@ function csRender(box, api) {
     }
     quizBox.className = 'cs-quiz' + (result === 1 ? ' right' : result === 0 ? ' wrong' : '');
     quizBox.replaceChildren(head, h('div', { className: 'cs-quiz-side' }, !choices && flipped ? 'Back' : 'Front'), face, rows,
-      coarse ? null : h('p', { className: 'cs-quiz-keys' }, choices ? 'Click an answer or press 1–4. Esc, E or × goes back to the game.'
-        : (flipped ? 'Press 1 if you got it, 2 if you missed it. ' : 'Press F to flip. ') + 'Esc, E or × goes back to the game.'));
+      coarse ? null : h('p', { className: 'cs-quiz-keys' }, (choices ? 'Click an answer or press 1–4. '
+        : flipped ? 'Press 1 if you got it, 2 if you missed it. ' : 'Press F to flip. ') + leave));
     quizBox.hidden = false;
   }
   // After an answer shows for a moment: the stack is stolen, or the next card comes up.
   const stepQuiz = () => {
     if (!quiz) return;
+    if (quiz.gate) { // required cards: the next one, or done
+      if (quiz.result === null || now < quiz.until) return;
+      const g = quiz.gate;
+      if (g.left > 0) { openQuiz(null, g); return; }
+      closeQuiz();
+      if (g.then) g.then();
+      return;
+    }
     if (quiz.stack.owner === 'player' || !atStack(p, quiz.stack, CS_STEALER.reach + 1)) { closeQuiz(); return; }
     if (quiz.result === null || now < quiz.until) return;
     const st = quiz.stack;
@@ -2390,8 +2644,10 @@ function csRender(box, api) {
       else news(`Stack stolen! ${mine} of ${d.stacks.length}`, 'good');
     } else openQuiz(st);
   };
+  // Leaving the cards before a round: back to the loadout (they start over next time).
+  const cancelWarmup = () => { closeQuiz(); openMenu('class'); };
   const toggleQuiz = () => {
-    if (quiz) { closeQuiz(); return; }
+    if (quiz) { if (!quiz.gate) closeQuiz(); return; } // (required cards can't be put away)
     const st = stackHere();
     if (st) openQuiz(st);
   };
@@ -2720,7 +2976,8 @@ function csRender(box, api) {
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.key !== 'Escape') return;
     if (e.key === 'Escape') {
       if (d.menu === 'end') return;
-      if (quiz && !d.menu) { e.preventDefault(); closeQuiz(); return; }
+      if (d.menu === 'warmup') { e.preventDefault(); cancelWarmup(); return; }
+      if (quiz && !d.menu) { e.preventDefault(); if (quiz.gate) { openMenu('main'); escMenuAt = performance.now(); } else closeQuiz(); return; }
       if (performance.now() - escMenuAt < 400) return; // the same Esc already opened the menu
       if (d.menu === 'stealer-setup' || d.menu === 'capture-setup' || d.menu === 'tdm-setup') { e.preventDefault(); openMenu('play'); return; }
       if (d.menu === 'moves' || d.menu === 'cosmetics' || d.menu === 'play' || (d.menu === 'settings' && !d.mode) || (d.menu === 'class' && !d.started)) { e.preventDefault(); openMenu('main'); return; }
@@ -2728,31 +2985,36 @@ function csRender(box, api) {
       // (Esc with the mouse free opens the menu.)
       if (d.mode && document.pointerLockElement !== canvas) { e.preventDefault(); openMenu('main'); return; }
     }
-    if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyQ') && !e.metaKey && !e.ctrlKey) {
-      if (!e.repeat && !d.menu) abilityPressed = true; return; // Dash or Magic Jump
-    }
-    if (e.code === 'KeyR' && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); if (!d.menu && !e.repeat) startReload(); return; }
-    if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!d.menu) scoped = true; return; } // hold to aim down sights, like right click
-    if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!e.repeat && !d.menu) crouchPressed = true; return; }
-    if (castle && !d.menu && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (e.code === 'KeyE') { e.preventDefault(); if (!e.repeat) toggleQuiz(); return; }
+    // (A key held with Cmd, Ctrl or Alt is the browser's, unless the key bound is Ctrl or Alt itself.)
+    const act = e.metaKey || ((e.ctrlKey || e.altKey) && !/^(Control|Alt)/.test(e.code)) ? null : actOf(e.code);
+    if (act === 'ability') { e.preventDefault(); if (!e.repeat && !d.menu) abilityPressed = true; return; } // Dash or Magic Jump
+    if (act === 'reload') { e.preventDefault(); if (!d.menu && !e.repeat) startReload(); return; }
+    if (act === 'aim') { e.preventDefault(); if (!d.menu) scoped = true; return; } // hold to aim down sights, like right click
+    if (act === 'crouch') { e.preventDefault(); if (!e.repeat && !d.menu) crouchPressed = true; return; }
+    // A flash card up (at a stack, or required ones): 1–4 answer, F flips.
+    if (quiz && (!d.menu || d.menu === 'warmup') && !e.metaKey && !e.ctrlKey && !e.altKey) {
       const digit = /^(?:Digit|Numpad)([1-4])$/.exec(e.code);
-      if (quiz && digit) {
+      if (digit) {
         e.preventDefault();
         const i = Number(digit[1]) - 1;
         if (quiz.choices) { if (i < quiz.choices.length) answerQuiz(quiz.choices[i] === plain(quiz.card.back) ? 1 : 0, i); }
         else if (quiz.flipped && i < 2) answerQuiz(i === 0 ? 1 : 0);
         return;
       }
-      if (quiz && e.code === 'KeyF') { e.preventDefault(); if (!e.repeat) flipQuiz(); return; }
+      if (e.code === 'KeyF') { e.preventDefault(); if (!e.repeat) flipQuiz(); return; }
     }
-    if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && d.mode && !d.over) { e.preventDefault(); openMenu(d.menu === 'class' ? null : 'class'); return; }
-    const k = CS_KEYS[e.code];
-    if (!k || d.menu) return;
+    if (act === 'steal' && castle && !d.menu) { e.preventDefault(); if (!e.repeat) toggleQuiz(); return; }
+    if (act === 'loadout' && d.mode && !d.over && d.menu !== 'warmup') { e.preventDefault(); openMenu(d.menu === 'class' ? null : 'class'); return; }
+    if (act === 'combat') { e.preventDefault(); if (!e.repeat && !d.menu && !quiz) combatPressed = true; return; } // your combat boost
+    if (!act || !['f', 'b', 'l', 'r', 'jump'].includes(act) || d.menu) return;
     e.preventDefault();
-    if (k === 'jump') { if (!e.repeat) jumpBuffer = CS_BUFFER; } else keys.add(k);
+    if (act === 'jump') { if (!e.repeat) jumpBuffer = CS_BUFFER; } else keys.add(act);
   };
-  const onKeyUp = e => { if (e.code === 'KeyV') scoped = false; const k = CS_KEYS[e.code]; if (k) keys.delete(k); };
+  const onKeyUp = e => {
+    const act = actOf(e.code);
+    if (act === 'aim') scoped = false;
+    if (['f', 'b', 'l', 'r'].includes(act)) keys.delete(act);
+  };
   const onBlur = () => { keys.clear(); firing = false; scoped = false; };
 
   // ---- mouse ----
@@ -2839,6 +3101,7 @@ function csRender(box, api) {
   jumpBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) jumpBuffer = CS_BUFFER; });
   slideBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) crouchPressed = true; });
   abilityBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) abilityPressed = true; });
+  combatBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) combatPressed = true; });
   // On a phone the scope is a toggle button.
   scopeBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) scoped = !scoped; });
   reloadBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (!d.menu) startReload(); });
@@ -2941,6 +3204,19 @@ function csRender(box, api) {
       abilityCool = csAbility(d.ability).cooldown;
     }
     abilityPressed = false;
+    // Your combat boost: on when F is pressed and it's ready; then it runs out, and cools down.
+    if (!d.menu) {
+      if (combatT > 0 && (combatT = Math.max(0, combatT - dt)) === 0) shield = 0;
+      combatCool = Math.max(0, combatCool - dt);
+    }
+    if (combatPressed && !d.menu && !d.over && !out && d.mode && combatCool === 0) {
+      const a = csCombat(d.combat);
+      combatT = a.time; combatCool = a.cooldown + a.time; // (the cooldown starts once it's over)
+      if (a.id === 'shuffle') refill();
+      if (a.id === 'chip') shield = a.shield;
+      combatFlash.className = `cs-combat-flash ${a.id}`; void combatFlash.offsetWidth; combatFlash.classList.add('on');
+    }
+    combatPressed = false;
     // A slide goes its own way (held keys don't steer it), slowing from CS_SLIDE_SPEED to CS_SLIDE_END.
     let vx = wx * speed, vz = wz * speed, slideSpeed = 0;
     if (p.slide) {
@@ -2998,7 +3274,7 @@ function csRender(box, api) {
       // Your speed (for guessing where you went), footsteps (not crouched), and the roles.
       if (dt > 0) { pv.x += ((p.x - pv.px) / dt - pv.x) * Math.min(1, dt * 6); pv.z += ((p.z - pv.pz) / dt - pv.z) * Math.min(1, dt * 6); }
       pv.px = p.x; pv.pz = p.z;
-      if (!out && p.ground && !p.crouch && Math.hypot(pv.x, pv.z) > 2.5 && (pv.step -= dt) <= 0) { pv.step = 0.5; noise(p, p.slide ? 10 : 7, 1.5); }
+      if (!out && p.ground && !p.crouch && Math.hypot(pv.x, pv.z) > 2.5 && (pv.step -= dt) <= 0) { pv.step = 0.5; noise(p, (p.slide ? 10 : 7) * (d.power === 'quiet' ? 0.5 : 1), 1.5); } // (Soft Step: half as far)
       if ((rolesIn -= dt) <= 0) { rolesIn = 3; assignRoles(); }
       // When you take a flag, capturers not already taking one think again (it may be worth more).
       const yoursNow = d.stacks.filter(st => st.owner === 'player').length;
@@ -3119,13 +3395,20 @@ function csRender(box, api) {
       // You: knocked out at 0 health, back after a few seconds where enemies are fewest.
       if (!out && d.myHp <= 0) {
         d.downT = CS_STEALER.respawn; d.knockouts++;
+        combatT = 0; shield = 0; // (a combat boost ends)
         if (tdm) d.lives.player = Math.max(0, d.lives.player - 1);
         closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false;
-      } else if (out && (d.downT -= dt) <= 0) {
-        d.downT = 0;
+        // Coming back takes a few flash cards too (none when your team has no lives left).
+        d.downCards = !api.cards.length || (tdm && d.lives.player === 0) ? null
+          : { need: CS_RESPAWN_CARDS, left: CS_RESPAWN_CARDS, label: 'To come back' };
+      } else if (out && !d.menu && d.downCards && d.downCards.left > 0 && !quiz) {
+        openQuiz(null, d.downCards); // (they come up while the countdown runs)
+      }
+      if (out && (d.downT = Math.max(0.001, d.downT - dt)) <= 0.001 && !(d.downCards && d.downCards.left > 0) && !(quiz && quiz.gate)) {
+        d.downT = 0; d.downCards = null;
         const at = farthest(CS_STEALER.player, upFoes());
         Object.assign(p, { x: at.x, y: at.y, z: at.z, vy: 0, ground: true, slide: null, crouch: false, boost: null, dash: null });
-        d.yaw = Math.atan2(-at.x, at.z); d.pitch = 0; d.myHp = CS_PLAYER_HP;
+        d.yaw = Math.atan2(-at.x, at.z); d.pitch = 0; d.myHp = maxHp();
         refill();
       }
       // A knocked out enemy drops a health pack; walking over one heals you (only if you're hurt).
@@ -3134,8 +3417,8 @@ function csRender(box, api) {
       });
       d.packs = d.packs.filter(pk => {
         if (d.fightTime - pk.born > CS_STEALER.packLife) return false;
-        if (!out && d.myHp < CS_PLAYER_HP && flatDist(p, pk) < 1.2 && Math.abs(p.y - pk.y) < 1.6) {
-          const gain = Math.min(CS_STEALER.heal, CS_PLAYER_HP - d.myHp);
+        if (!out && d.myHp < maxHp() && flatDist(p, pk) < 1.2 && Math.abs(p.y - pk.y) < 1.6) {
+          const gain = Math.min(CS_STEALER.heal, maxHp() - d.myHp);
           d.myHp += gain;
           healNumber(gain, [pk.x, pk.y + 0.8, pk.z]);
           healFlash.classList.remove('on'); void healFlash.offsetWidth; healFlash.classList.add('on');
@@ -3150,7 +3433,8 @@ function csRender(box, api) {
       }
       stepQuiz();
     }
-    if (d.over && !d.endShown && now >= endAt) openMenu('end');
+    if (quiz && d.menu === 'warmup') stepQuiz(); // (the cards before a round; the game waits)
+    if (d.over && !d.endShown && now >= endAt) { if (quiz) closeQuiz(); openMenu('end'); }
 
     // Zooming (only the sniper has a scope).
     const wantZoom = scoped && !d.menu && !(d.downT > 0);
@@ -3173,7 +3457,7 @@ function csRender(box, api) {
     if (!firing || !k.auto) bloom = Math.max(0, bloom - dt * k.maxSpread * 4);
     // Under the crosshair: a reload filling up, or the slow throwers' next card coming ready.
     reload.hidden = reloadT === 0 && (cooldown === 0 || k.interval < 0.6);
-    if (!reload.hidden) reload.firstChild.style.width = `${(reloadT > 0 ? 1 - reloadT / k.reload : 1 - cooldown / k.interval) * 100}%`;
+    if (!reload.hidden) reload.firstChild.style.width = `${(reloadT > 0 ? 1 - reloadT / reloadTime() : 1 - cooldown / k.interval) * 100}%`;
     ammoHud.hidden = !d.mode;
     ammoHud.classList.toggle('low', ammo <= Math.max(1, Math.floor(k.ammo / 5)));
     ammoHud.classList.toggle('busy', reloadT > 0);
@@ -3191,7 +3475,8 @@ function csRender(box, api) {
       items.push(['dummy', CS_MAT.multiply(CS_MAT.translate(D.x, 0, D.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean))]);
     }
     for (const e of allies.length ? foes.concat(allies) : foes) {
-      const enemyColor_ = e.team === 'player' ? accent : enemyColor; // (your teammates in your color)
+      const own = e.team === 'player' ? accent : enemyColor; // (your teammates in your color)
+      const enemyColor_ = e.cbT > 0 && e.state === 'up' ? own.map((v, j) => v * 0.45 + [0.96, 0.78, 0.29][j] * 0.55) : own; // (gold while its combat boost is on)
       // An enemy: body turned to its yaw, leaning when hit or falling; legs swing as it walks.
       const lean = d.menu ? csStepDummy(e, 0) : csStepDummy(e, dt), ax = e.axis;
       const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw));
@@ -3225,10 +3510,15 @@ function csRender(box, api) {
         if (!d.over && s1 > f.s && marks.length) {
           const hit = csRay(CS_VEC.add(f.eye, f.dir, f.s), f.dir, [], marks);
           if (hit.what !== null && hit.t <= s1 - f.s) {
-            if (hit.what === 'player') hurtMe(f.damage);
+            // Sharp Eye: a card that hits the head does 20% more. Card Shark: the thrower heals 15% of it.
+            const hy = f.eye[1] + f.dir[1] * (f.s + hit.t);
+            const head = hit.what === 'player' ? hy > p.y + (p.crouch || p.slide ? CS_CROUCH_H : CS_STAND_H) - 0.35 : hy > hit.what.y + CS_ENEMY_HEAD.y0;
+            const dmg = f.sharp && head ? Math.round(f.damage * 1.2) : f.damage;
+            if (f.by.power === 'shark' && f.by.state === 'up') f.by.hp = Math.min(f.by.max, f.by.hp + Math.max(1, Math.round(dmg * 0.15)));
+            if (hit.what === 'player') hurtMe(dmg);
             else {
               const who = hit.what;
-              csHitDummy(who, f.damage, f.dir);
+              csHitFoe(who, dmg, f.dir);
               who.alert = 4; who.lastX = f.by.x; who.lastY = f.by.y; who.lastZ = f.by.z; who.lastSeen = who.clock; // (now it's after whoever threw it)
               who.flinch = true;
             }
@@ -3292,6 +3582,8 @@ function csRender(box, api) {
       if (top) {
         bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
         bar.firstChild.style.width = `${target.hp / target.max * 100}%`;
+        bar.classList.toggle('boost', target.cbT > 0); // (its combat boost is on: a gold edge)
+        bar.classList.toggle('shielded', target.shield > 0);
       }
     });
     allies.forEach((a, i) => { // your teammates' health, in your color
@@ -3302,6 +3594,8 @@ function csRender(box, api) {
       if (top) {
         bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
         bar.firstChild.style.width = `${a.hp / a.max * 100}%`;
+        bar.classList.toggle('boost', a.cbT > 0);
+        bar.classList.toggle('shielded', a.shield > 0);
         bar.firstChild.style.background = `rgb(${accent.map(v => Math.round(v * 255)).join(',')})`;
       }
     });
@@ -3348,17 +3642,21 @@ function csRender(box, api) {
       // At a stack: how to take a card.
       const here = !quiz && !d.menu ? stackHere() : null;
       prompt.hidden = !here || coarse;
-      if (here) prompt.replaceChildren(h('kbd', {}, 'E'), capture ? ` Capture the flag: answer a card (${here.count}/${d.rules.need})` : ` Steal a card (${here.count}/${d.rules.need})`);
+      if (here) prompt.replaceChildren(h('kbd', {}, keyName('steal', ' / ')), capture ? ` Capture the flag: answer a card (${here.count}/${d.rules.need})` : ` Steal a card (${here.count}/${d.rules.need})`);
       stealBtn.hidden = !here || !coarse;
-      quizBox.classList.toggle('behind', !!d.menu);
+      quizBox.classList.toggle('behind', !!d.menu && d.menu !== 'warmup');
       downBox.hidden = !out;
-      if (out) downBox.lastChild.textContent = `Back in ${Math.ceil(d.downT)}`;
+      if (out) {
+        const left = d.downCards ? d.downCards.left : 0, secs = Math.ceil(d.downT - 0.001);
+        downBox.lastChild.textContent = left ? `${left} more card${left === 1 ? '' : 's'} to come back` + (secs > 0 ? ` · ${secs}` : '')
+          : secs > 0 ? `Back in ${secs}` : 'Back now';
+      }
       if (!banner.hidden && now >= newsUntil) banner.hidden = true;
     }
     if (fight || castle) {
-      myHp.querySelector('.cs-me-fill').style.width = `${d.myHp / CS_PLAYER_HP * 100}%`;
+      myHp.querySelector('.cs-me-fill').style.width = `${d.myHp / maxHp() * 100}%`;
       myHp.querySelector('.cs-me-num').textContent = String(d.myHp);
-      myHp.classList.toggle('low', d.myHp <= CS_PLAYER_HP * 0.3);
+      myHp.classList.toggle('low', d.myHp <= maxHp() * 0.3);
     }
     for (let i = booms.length - 1; i >= 0; i--) {
       const b = booms[i];
@@ -3375,6 +3673,16 @@ function csRender(box, api) {
       abilityHud.classList.toggle('raised', !myHp.hidden);
       abilityHud.lastChild.firstChild.style.width = `${a.cooldown ? (1 - abilityCool / a.cooldown) * 100 : ready ? 100 : 0}%`;
       abilityBtn.classList.toggle('cooling', !ready);
+      // The combat boost: on (time or shield left), cooling down, or ready.
+      const ca = csCombat(d.combat), on = combatT > 0, cReady = combatCool === 0;
+      combatHud.classList.toggle('ready', cReady);
+      combatHud.classList.toggle('on', on);
+      combatHud.classList.toggle('raised', !myHp.hidden);
+      combatHud.children[1].textContent = on ? (ca.id === 'chip' ? `${shield} shield` : `${Math.ceil(combatT)} s`) : coarse ? '' : keyName('combat', ' / ');
+      combatHud.lastChild.firstChild.style.width = `${(on ? (ca.id === 'chip' ? shield / ca.shield : combatT / ca.time) : 1 - combatCool / (ca.cooldown + ca.time)) * 100}%`;
+      combatBtn.classList.toggle('cooling', !cReady && !on);
+      combatBtn.classList.toggle('on', on);
+      combatBtn.hidden = !coarse || !d.mode;
     }
     for (let i = numbers.length - 1; i >= 0; i--) {
       const n = numbers[i], age = (now - n.born) * 1000, life = n.life || CS_DMG_MS;

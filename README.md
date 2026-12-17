@@ -45,12 +45,8 @@ Add memorization methods (match, multiple choice, typing, etc.)
 
 ### Card Shooter:
 
-Add movement abilities
-
 Add movement blocks on maps
 
-Add game modes
+Maybe add secondaries?
 
-Add the memorization part
-
-Make Heavy Handed Player have a quick scope
+Maybe make it so the player gets to choose two bonuses from the list of the movement abilities, fighting abilities, and powers (not from each, two total and they get to choose which category(s) they take from)
