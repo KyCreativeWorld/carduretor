@@ -35,7 +35,7 @@
 //   brick  one thick deck held pointing out like a barrel, firing 8 cards at once as a block
 const CS_CLASSES = [
   {
-    id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 8,
+    id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 10,
     interval: 0.06, auto: true, spread: 0.01, bloom: 0.003, maxSpread: 0.035,
     ammo: 52, reload: 1.6, look: 'twin',
     note: 'Sprays cards like an SMG from a half deck in each hand. Hold to throw; the spray widens a little the longer you hold.',
@@ -47,7 +47,7 @@ const CS_CLASSES = [
     note: 'A sniper: a thick deck that fires 8 cards at once per click, dead on. No crosshair: zoom in (hold right click or V, or tap Scope) to aim.',
   },
   {
-    id: 'poker', name: 'Poker Face', kind: 'AR', damage: 12,
+    id: 'poker', name: 'Poker Face', kind: 'AR', damage: 15,
     interval: 0.1, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018,
     ammo: 26, reload: 1.8, look: 'double',
     note: 'An AR: two cards per throw, very accurate, drifts slightly if you hold it.',
@@ -966,22 +966,25 @@ const CS_ENEMY = {
   near: 6,         // backs off when closer than this
   far: 14,         // walks in when farther than this (or when it can't see you)
   react: 0.5,      // seconds it has to see you before it starts throwing
-  interval: 0.75,  // seconds between throws (plus up to 0.35 s at random)
-  spread: 0.045,   // radians
-  damage: 10,
+  interval: 0.1,   // seconds between throws (the classes' shot cooldowns, plus up to a quarter more)
+  spread: 0.08,    // radians: wide, so most of a spray misses unless you stand still up close
+  damage: 8,
+  speed: 40,       // m/s its cards fly: they take time to reach you, and only hurt if they do
   ammo: 26,        // throws before it stops to reload
   reload: 1.8,     // seconds a reload takes
   look: 'double',  // what its throws look like (see CS_CLASSES)
 };
 // Card Stealer's enemies each throw like one of the classes, picked at random whenever one
-// appears (and again when it comes back). Toned down from the player's numbers, since there
-// are several of them: the SMG one throws fast and weak and fights up close, the sniper slow,
-// hard and accurate from far off (and takes a moment longer to aim), the AR one in between.
+// appears (and again when it comes back), as fast as that class does. Since there are several
+// of them their cards are much less accurate and hit for less, and they fly (dodgeable) rather
+// than hitting at once: counting reloads, each lands about 12-15 damage a second on someone
+// standing still at the range it likes (up close for the SMG, far off for the sniper), less on
+// someone moving.
 const CS_ENEMY_CLASSES = {
-  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.3, damage: 6, spread: 0.06, near: 4, far: 10, ammo: 52, reload: 1.6, look: 'single' },
+  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.1, speed: 35, near: 4, far: 10, ammo: 52, reload: 1.6, look: 'single' },
   poker: { ...CS_ENEMY, kind: 'AR' },
-  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.6, damage: 12, spread: 0.03, near: 8, far: 18, reload: 2.4 },
-  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 2.2, damage: 40, spread: 0.012, near: 12, far: 26, react: 1, ammo: 6, reload: 2.4, look: 'brick' },
+  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.15, damage: 10, spread: 0.06, speed: 45, near: 8, far: 18, reload: 2.4 },
+  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.025, speed: 70, near: 12, far: 26, react: 1, ammo: 6, reload: 2.4, look: 'brick' },
 };
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 // They get a random movement ability too (see csStepEnemy for how each uses it).
@@ -1150,7 +1153,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   // Throw: once it has seen you for a moment and is facing you.
   e.cool -= dt;
   if (!sees || e.seen < K.react || Math.abs(toPlayer) > 0.2 || e.cool > 0) return null;
-  e.cool = K.interval + Math.random() * 0.35;
+  e.cool = K.interval * (1 + Math.random() * 0.25);
   e.ammo = (e.ammo ?? K.ammo) - 1;
   if (e.ammo <= 0) { e.ammo = K.ammo; e.cool = K.reload + Math.random() * 0.3; } // out: a reload before the next
   const pitch = Math.atan2(chest[1] - eye[1], dist);
@@ -1158,7 +1161,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
   const a = Math.random() * Math.PI * 2, r = K.spread * Math.sqrt(Math.random());
   const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-  return { eye, dir, damage: K.damage, look: K.look, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
+  return { eye, dir, damage: K.damage, look: K.look, speed: K.speed, from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
 }
 
 // =====================================================================
@@ -1632,6 +1635,8 @@ function csRender(box, api) {
   const booms = [];           // their bursts, drawn over the view: { el, at, born }
   let firing = false, cooldown = 0, bob = 0;
   let ammo = 0, reloadT = 0, leftNext = false; // throws left; seconds of reloading left; the SMG's next hand
+  const pv = { x: 0, z: 0, px: 0, pz: 0, step: 0 }; // your speed (smoothed), for the enemies' guesses
+  let rolesIn = 0; // seconds till the enemies' roles are looked at again
   let bloom = 0;      // extra spread from throwing, settles back to 0
   let scoped = false; // wants to zoom in
   let zoom = 0;       // 0 (normal) .. 1 (zoomed all the way)
@@ -2026,6 +2031,7 @@ function csRender(box, api) {
     const from = zoom > 0.5 ? CS_VEC.add(CS_VEC.add(eye, up, -0.15), f, 0.4)
       : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, left ? -0.28 : 0.28), up, -0.26), f, 0.45);
     addCard(from, at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null, k.look);
+    noise(p, k.scope ? 32 : 24, 4); // enemies nearby hear the throw
     flick(left ? handL : hand);
     if (ammo === 0) setTimeout(startReload, Math.min(250, k.interval * 1000)); // out: reload on its own
   };
@@ -2037,19 +2043,25 @@ function csRender(box, api) {
     if (what === 'floor') to[1] = 0.004;
     cards.push({ from, to, t: 0, dur: Math.max(0.02, dist / speed), spin: 0, yaw, color, stuck: false, sticks: what === 'solid' || what === 'floor',
       look, pitch: Math.asin(Math.max(-1, Math.min(1, dir[1]))) });
-    if (cards.length > 80) cards.shift();
+    if (cards.length > 240) { // too many: the oldest stuck one goes (else the oldest)
+      const i = cards.findIndex(c => c.stuck);
+      cards.splice(i >= 0 ? i : 0, 1);
+    }
   };
   // An enemy throws. A hit costs you health and flashes the view red (an open flash card stays).
+  // An enemy throws: its card flies (at shot.speed) toward where it aimed, and hurts you only if
+  // it reaches you on the way (see the cards loop), so you can dodge it. It sticks where it lands.
   const enemyThrow = (shot, e) => {
-    const hit = csRay(shot.eye, shot.dir, solids, [{ id: 'player', boxes: csPlayerBox(p, p.crouch || !!p.slide) }]);
+    const hit = csRay(shot.eye, shot.dir, solids);
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
-    if (hit.what === 'player') {
-      d.myHp = Math.max(0, d.myHp - shot.damage);
-      hurt.classList.remove('on');
-      void hurt.offsetWidth; // restart the flash
-      hurt.classList.add('on');
-    }
-    addCard(shot.from, at, shot.dir, hit.what, CS_CARD_SPEED * 0.8, Math.atan2(shot.dir[0], -shot.dir[2]), enemyColor, shot.look);
+    addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), enemyColor, shot.look);
+    cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage };
+  };
+  const hurtMe = damage => {
+    d.myHp = Math.max(0, d.myHp - damage);
+    hurt.classList.remove('on');
+    void hurt.offsetWidth; // restart the flash
+    hurt.classList.add('on');
   };
   // A press throws right away (so a quick tap counts); automatic classes keep throwing while held.
   const startFiring = () => {
@@ -2186,6 +2198,7 @@ function csRender(box, api) {
     quiz.until = now + (result ? 0.55 : 1.5);
     api.mark(quiz.card.id, result);
     if (result) { d.right++; quiz.stack.count++; } else d.wrong++;
+    noise(quiz.stack, 16, 2); // (shuffling cards at a stack or flag can be heard)
     drawQuiz();
   };
   const flipQuiz = () => { if (quiz && !quiz.choices && quiz.result === null) { quiz.flipped = !quiz.flipped; drawQuiz(); } };
@@ -2265,13 +2278,94 @@ function csRender(box, api) {
   //     stacks, it sometimes goes to stand at one you hold instead.
   const there = (e, g) => flatDist(e, g) < 1.3 && Math.abs(e.y - g.y) < 1.2;
   const rest = (e, g) => { e.waitUntil = e.clock + 0.8 + Math.random() * 1.5; return { x: e.x, y: e.y, z: e.z, hold: true, next: g }; };
+  // ---- What enemies know about you (no more than they could) ----
+  // They see you (csStepEnemy), are hit by you, hear you (throws, footsteps, cards being answered
+  // at a stack or flag: noise), and tell each other when one sees you (callout). Each gives a
+  // clue: a spot (less exact the farther off it came from) to search, like where it last saw you.
+  const levelOf = y => (y < 1 ? 0 : y < 6 ? 1 : 2);
+  const snap = (pt, y) => { const i = csNavNearest(nav, { x: pt.x, y, z: pt.z }); return i >= 0 ? nav.nodes[i] : null; };
+  const hint = (e, at, err = 0, force = false) => {
+    if (e.state !== 'up') return;
+    const fresh = e.clock - (e.hintAt ?? -99) > 1 || flatDist(at, { x: e.lastX, z: e.lastZ }) > 6;
+    if (!fresh && !force) return; // (one clue a second or so: a spray of throws is one noise)
+    const a = Math.random() * Math.PI * 2, r = err * Math.sqrt(Math.random());
+    const n = snap({ x: at.x + Math.cos(a) * r, z: at.z + Math.sin(a) * r }, at.y + 0.3);
+    const spot = n && levelOf(n.y) === levelOf(at.y) ? n : at;
+    e.lastX = spot.x; e.lastY = spot.y; e.lastZ = spot.z; e.lastSeen = e.clock; e.hintAt = e.clock;
+    e.lastVX = 0; e.lastVZ = 0; // (a clue doesn't say which way you were going)
+    // (no alert: it has to turn and look to see you, unlike when your card hits it)
+  };
+  // A sound at `at` heard `radius` m off (less through walls), placed within `err` m. Enemies busy
+  // capturing a flag only answer sounds close by.
+  const noise = (at, radius, err) => {
+    if (!castle || d.over) return;
+    for (const e of foes) {
+      if (e.state !== 'up') continue;
+      const far = Math.hypot(e.x - at.x, (e.y - at.y) * 1.5, e.z - at.z);
+      if (far > radius) continue;
+      const eye = [e.x, e.y + 1.7, e.z], to = [at.x, at.y + 1, at.z], span = Math.hypot(to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]) || 1;
+      const open = csRay(eye, CS_VEC.norm(CS_VEC.add(to, eye, -1)), solids).t >= span - 0.3;
+      if (!open && far > radius * 0.55) continue;
+      if (e.role === 'capture' && e.mode === 'take' && far > 12) continue;
+      hint(e, at, err + far * 0.12);
+    }
+  };
+  // Roles, so they play to win: in Capture the Card most go capture flags (yours first, which
+  // also stops your points) while the rest hunt you; in Card Stealer half guard the stacks and
+  // half hunt. Kept as they are where possible (so they don't keep changing their minds).
+  const assignRoles = () => {
+    const up = upFoes();
+    if (!up.length) return;
+    const want = capture ? (d.stacks.some(st => st.owner !== 'enemy') ? Math.ceil(up.length * 0.6) : 0) : 0;
+    const guards = capture ? (want ? 0 : Math.ceil(up.length * 0.4)) : Math.ceil(up.length * 0.5);
+    const first = capture && want ? 'capture' : 'guard', n = capture && want ? want : guards;
+    const keep = up.filter(e => e.role === first).slice(0, n);
+    const rest = up.filter(e => !keep.includes(e));
+    // (the nearest to an objective take the role first)
+    const near = e => Math.min(...d.stacks.map(st => flatDist(e, st) + 3 * Math.abs(e.y - st.y)));
+    rest.sort((a, b) => near(a) - near(b));
+    while (keep.length < n && rest.length) keep.push(rest.shift());
+    for (const e of keep) if (e.role !== first) { e.role = first; e.mode = null; e.goal = null; }
+    for (const e of rest) if (e.role !== 'hunt') { e.role = 'hunt'; e.mode = null; e.goal = null; }
+  };
+  // Hunters sweep the castle area by area (8 m squares on each level), heading for ones nobody
+  // has looked at for a while, more so near what you hold and toward your side of the castle.
+  const cells = new Map();
+  for (const n of roam) {
+    const key = `${levelOf(n.y)}:${Math.floor(n.x / 8)}:${Math.floor(n.z / 8)}`;
+    if (!cells.has(key)) cells.set(key, { key, nodes: [], checked: -60, x: 0, z: 0, y: n.y });
+    cells.get(key).nodes.push(n);
+  }
+  for (const c of cells.values()) { c.x = c.nodes.reduce((a, n) => a + n.x, 0) / c.nodes.length; c.z = c.nodes.reduce((a, n) => a + n.z, 0) / c.nodes.length; }
+  const cellOf = b => cells.get(`${levelOf(b.y)}:${Math.floor(b.x / 8)}:${Math.floor(b.z / 8)}`);
+  const home = CS_STEALER.player[0];
+  const sweepGoal = e => {
+    const yours = d.stacks.filter(st => st.owner === 'player' || st.count > 0);
+    const taken = new Set(foes.filter(o => o !== e && o.state === 'up' && o.role === 'hunt' && o.cell).map(o => o.cell));
+    let best = null, bestScore = -Infinity;
+    for (const c of cells.values()) {
+      if (c.nodes.length < 4 || taken.has(c)) continue;
+      const age = Math.min(60, d.fightTime - c.checked);
+      const worth = 1 + (yours.some(st => flatDist(st, c) < 14) ? 1 : 0) + 0.6 * Math.max(0, 1 - flatDist(c, home) / 90);
+      const score = age * worth - 0.5 * flatDist(e, c) - 4 * Math.abs(levelOf(e.y) - levelOf(c.y)) + Math.random() * 6;
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    if (!best) return null;
+    e.cell = best;
+    const n = anyOf(best.nodes);
+    return { x: n.x, y: n.y, z: n.z };
+  };
   const goalFor = e => {
     e.goalT -= 1 / 60;
-    // Searching where it last saw you.
-    if (e.lastSeen !== undefined && e.clock - e.lastSeen < CS_STEALER.search) {
+    // Searching where it last saw (or heard) you: first where you were heading, if it saw that.
+    if (e.lastSeen !== undefined && e.clock - e.lastSeen < CS_STEALER.search &&
+        !(e.role === 'capture' && e.mode === 'take' && e.goal && e.goal.stack && flatDist(e, e.goal) < 3 && Math.hypot(e.lastX - e.x, e.lastZ - e.z) > 15)) {
       if (e.mode !== 'search' || e.searchFor !== e.lastSeen) {
         e.mode = 'search'; e.searchFor = e.lastSeen;
-        const at = { x: e.lastX, y: e.lastY, z: e.lastZ };
+        const lead = Math.min(6, Math.hypot(e.lastVX || 0, e.lastVZ || 0) * 1.2);
+        const v = Math.hypot(e.lastVX || 0, e.lastVZ || 0) || 1;
+        const ahead = lead > 1 && snap({ x: e.lastX + (e.lastVX || 0) / v * lead, z: e.lastZ + (e.lastVZ || 0) / v * lead }, e.lastY + 0.3);
+        const at = ahead && levelOf(ahead.y) === levelOf(e.lastY) ? { x: ahead.x, y: ahead.y, z: ahead.z } : { x: e.lastX, y: e.lastY, z: e.lastZ };
         e.searchSpots = roam.filter(n => flatDist(n, at) < 8 && Math.abs(n.y - at.y) < 1.5);
         e.goal = at; e.goalT = 10; // straight there first
       } else if (e.goal.hold ? e.clock >= e.waitUntil : (there(e, e.goal) || e.goalT <= 0)) {
@@ -2286,21 +2380,33 @@ function csRender(box, api) {
     // the nearer of those), standing at it till it's theirs; when they hold them all, patrolling.
     if (capture) {
       const want = d.stacks.filter(st => st.owner !== 'enemy');
-      if (want.length) {
+      if (want.length && e.role !== 'hunt' && e.role !== 'guard') {
         if (e.mode === 'take' && want.includes(e.goal.stack)) return e.goal;
-        const away = st => flatDist(e, st) + 3 * Math.abs(e.y - st.y);
+        // The nearest, but yours count as much nearer (taking one back stops your points too), and
+        // ones others are already going for as farther (so they spread out).
+        const away = st => (flatDist(e, st) + 3 * Math.abs(e.y - st.y)) * (st.owner === 'player' ? 0.4 : 1);
         const after = st => foes.filter(o => o !== e && o.state === 'up' && o.mode === 'take' && o.goal && o.goal.stack === st).length;
-        const st = want.reduce((best, st) => !best || after(st) < after(best) || (after(st) === after(best) && away(st) < away(best)) ? st : best, null);
+        const st = want.reduce((best, st) => !best || away(st) + 40 * after(st) < away(best) + 40 * after(best) ? st : best, null);
         const spot = anyOf(nextTo[d.stacks.indexOf(st)]);
         if (spot) { e.mode = 'take'; e.goal = { x: spot.x, y: spot.y, z: spot.z, hold: true, stack: st }; e.goalT = 30; return e.goal; }
       }
     }
+    // Hunters: sweeping the castle for you, area by area.
+    if (e.role === 'hunt') {
+      if (e.mode !== 'sweep' || !e.goal) { e.mode = 'sweep'; e.goal = sweepGoal(e); e.goalT = 25; }
+      else if (e.goal.hold ? e.clock >= e.waitUntil : (there(e, e.goal) || e.goalT <= 0)) {
+        if (!e.goal.hold) return (e.goal = rest(e, e.goal));
+        e.goal = sweepGoal(e); e.goalT = 25;
+      }
+      if (e.goal) return e.goal;
+    }
     // Standing at a stack you hold, to take it back.
     const held = stealer ? d.stacks.filter(st => st.owner === 'player') : [];
     if (e.mode === 'retake' && d.rules.retake && held.includes(e.goal.stack)) return e.goal;
-    // Patrolling the stacks you haven't stolen: the nearest first, then on to the others.
-    const open = capture ? d.stacks : d.stacks.filter(st => st.owner !== 'player');
-    const away = st => flatDist(e, st) + 3 * Math.abs(e.y - st.y);
+    // Guarding: patrolling the stacks you haven't stolen (their flags, in Capture the Card): the
+    // nearest first, then on to the others; ones you've started on count as nearer.
+    const open = capture ? d.stacks.filter(st => st.owner === 'enemy').concat(d.stacks.every(st => st.owner !== 'enemy') ? d.stacks : []) : d.stacks.filter(st => st.owner !== 'player');
+    const away = st => flatDist(e, st) + 3 * Math.abs(e.y - st.y) - (st.count > 0 ? 20 : 0);
     if (e.mode !== 'patrol' || !open.includes(e.patrol)) {
       e.mode = 'patrol';
       e.patrol = open.reduce((best, st) => !best || away(st) < away(best) ? st : best, null);
@@ -2309,7 +2415,7 @@ function csRender(box, api) {
     } else if (e.clock >= e.patrolUntil && open.length > 1 && !(e.goal && !e.goal.hold)) {
       // Time to move on (once it isn't walking somewhere): to another stack, the one fewest
       // others are patrolling (the nearer of those).
-      const count = st => foes.filter(o => o !== e && o.state === 'up' && o.mode === 'patrol' && o.patrol === st).length;
+      const count = st => foes.filter(o => o !== e && o.state === 'up' && o.mode === 'patrol' && o.patrol === st).length - (st.count > 0 ? 1 : 0);
       e.patrol = open.filter(st => st !== e.patrol).reduce((best, st) => !best || count(st) < count(best) || (count(st) === count(best) && away(st) < away(best)) ? st : best, null);
       e.patrolUntil = e.clock + CS_STEALER.patrol * (0.7 + Math.random() * 0.6);
       e.goal = null;
@@ -2636,11 +2742,33 @@ function csRender(box, api) {
     if (castle && !d.menu && !d.over) {
       d.fightTime += dt;
       const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor, route: (e, to) => csNavSteer(nav, e, to) };
+      // Your speed (for guessing where you went), footsteps (not crouched), and the roles.
+      if (dt > 0) { pv.x += ((p.x - pv.px) / dt - pv.x) * Math.min(1, dt * 6); pv.z += ((p.z - pv.pz) / dt - pv.z) * Math.min(1, dt * 6); }
+      pv.px = p.x; pv.pz = p.z;
+      if (!out && p.ground && !p.crouch && Math.hypot(pv.x, pv.z) > 2.5 && (pv.step -= dt) <= 0) { pv.step = 0.5; noise(p, p.slide ? 10 : 7, 1.5); }
+      if ((rolesIn -= dt) <= 0) { rolesIn = 3; assignRoles(); }
+      // When you take a flag, capturers not already taking one think again (it may be worth more).
+      const yoursNow = d.stacks.filter(st => st.owner === 'player').length;
+      if (capture && yoursNow > (pv.yours || 0)) for (const e of foes) if (e.mode === 'take' && !(e.goal && e.goal.stack && e.goal.stack.take > 0)) { e.mode = null; e.goal = null; }
+      pv.yours = yoursNow;
       foes.forEach(e => {
         if (e.state === 'up') {
           const others = upNow.filter(o => o !== e).map(foeBoxes);
           const blockers = solids.concat(out ? [] : csPlayerBox(p, false), ...others);
           const shot = csStepEnemy(e, p, solids, blockers, dt, brain);
+          const c = cellOf(e); if (c) c.checked = d.fightTime; // (it has looked here)
+          if (e.lastSeen === e.clock && e.hintAt !== e.clock) {
+            // It sees you: which way you're going, and (now and then) a callout to the others near it.
+            e.lastVX = pv.x; e.lastVZ = pv.z;
+            if (e.clock - (e.calledAt ?? -99) > 1.5) {
+              e.calledAt = e.clock;
+              for (const o of foes) {
+                if (o === e || o.state !== 'up' || flatDist(o, e) > 35) continue;
+                if (o.role === 'capture' && o.mode === 'take' && flatDist(o, p) > 18) continue; // (busy winning)
+                hint(o, p, 3);
+              }
+            }
+          }
           if (shot && !out) enemyThrow(shot, e);
           if (e.magicAt) { burstFx(e.magicAt); e.magicAt = null; } // its magic jump (moves only it)
         } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack) {
@@ -2771,10 +2899,20 @@ function csRender(box, api) {
     for (const fl of solids.flags || []) {
       items.push(['flag', CS_MAT.chain(CS_MAT.translate(fl.x, fl.y, fl.z), CS_MAT.rotate(0, 1, 0, 0.6 + Math.sin(now * 1.3 + fl.side * 2) * 0.25)), fl.side ? enemyColor : accent]);
     }
+    const meBoxes = [{ id: 'player', boxes: csPlayerBox(p, p.crouch || !!p.slide) }];
     for (let i = cards.length - 1; i >= 0; i--) {
       const c = cards[i];
+      if (!c.stuck && c.foe && !d.menu) {
+        // An enemy's card on its way: does it pass through you this frame?
+        const f = c.foe, s1 = Math.min(f.end, f.end * Math.min(1, (c.t + dt) / c.dur));
+        if (!d.over && !(d.downT > 0) && s1 > f.s) {
+          const hit = csRay(CS_VEC.add(f.eye, f.dir, f.s), f.dir, [], meBoxes);
+          if (hit.what === 'player' && hit.t <= s1 - f.s) { hurtMe(f.damage); cards.splice(i, 1); continue; }
+        }
+        f.s = s1;
+      }
       if (!c.stuck) {
-        c.t += dt;
+        if (!(c.foe && d.menu)) c.t += dt; // (an enemy's card waits while the menu is open)
         c.spin += dt * 26;
         if (c.t >= c.dur) {
           if (!c.sticks) { cards.splice(i, 1); continue; }
