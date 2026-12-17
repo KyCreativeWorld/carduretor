@@ -169,8 +169,7 @@ const CS_STRAFE = 0.85; // moving sideways is a bit slower than forward and back
 // way you were moving, fast at first and slowing down; you can't steer it. It ends by itself,
 // on running into something or off an edge, or at once with C again or a jump (which jumps).
 const CS_CROUCH_EYE = 1.0, CS_CROUCH_SPEED = 4;
-const CS_SLIDE_SPEED = 17, CS_SLIDE_END = 7, CS_SLIDE_S = 0.8; // m/s at the start and end; seconds
-const CS_SLIDE_JUMP = 0.3; // a slide jump goes up to this much faster up (about 1.6 to 2 m high, not 1.2)
+const CS_SLIDE_SPEED = 11, CS_SLIDE_END = 8.5, CS_SLIDE_S = 0.8; // m/s at the start and end (a bit faster than walking); seconds
 const CS_STAND_H = 1.8, CS_CROUCH_H = 1.2; // how tall you are to cards
 const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
 const CS_FIGHT_PLAYER = { x: 0, z: 22, yaw: 0 };     // Fight: the two sides of the arena
@@ -977,7 +976,7 @@ const CS_ENEMY = {
   interval: 0.1,   // seconds between throws (the classes' shot cooldowns, plus up to a quarter more)
   spread: 0.075,   // radians: wide, so much of a spray misses unless you stand still up close
   damage: 7,
-  speed: 70,       // m/s its cards fly: they take time to reach you, and only hurt if they do
+  speed: 120,      // m/s its cards fly: they take time to reach you, and only hurt if they do
   ammo: 26,        // throws before it stops to reload
   reload: 1.3,     // seconds a reload takes
   look: 'double',  // what its throws look like (see CS_CLASSES)
@@ -989,10 +988,10 @@ const CS_ENEMY = {
 // direction dodges them): counting reloads, each lands about 15 damage a second on someone at
 // the range it likes (up close for the SMG, far off for the sniper).
 const CS_ENEMY_CLASSES = {
-  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.095, speed: 60, near: 4, far: 10, ammo: 52, reload: 1.2, look: 'single' },
+  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.095, speed: 100, near: 4, far: 10, ammo: 52, reload: 1.2, look: 'single' },
   poker: { ...CS_ENEMY, kind: 'AR' },
-  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.055, speed: 80, near: 8, far: 18, reload: 1.8 },
-  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.022, speed: 120, near: 12, far: 26, react: 1, ammo: 6, reload: 1.8, look: 'brick' },
+  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.055, speed: 135, near: 8, far: 18, reload: 1.8 },
+  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.022, speed: 200, near: 12, far: 26, react: 1, ammo: 6, reload: 1.8, look: 'brick' },
 };
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 // They get a random movement ability too (see csStepEnemy for how each uses it).
@@ -1623,7 +1622,7 @@ function csRender(box, api) {
     h('span', { className: 'cs-me-num' }));
   const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
   const healFlash = h('div', { className: 'cs-heal', 'aria-hidden': 'true' });
-  const killVig = h('div', { className: 'cs-kill-vig', 'aria-hidden': 'true' }); // a glow round the edges when you get a kill (see killFx)
+  const killVig = h('div', { className: 'cs-kill-vig', 'aria-hidden': 'true' }); // a golden glow round the edges when you get a kill (see killFx)
   const dashLines = h('div', { className: 'cs-dash-lines', 'aria-hidden': 'true' }); // speed lines round the edges while you dash
   // The held deck(s): set by dressHands for the class (the SMG holds a half deck in each hand).
   let hand = null, handL = null;
@@ -2621,11 +2620,8 @@ function csRender(box, api) {
     numbers.push({ el, at, born: now, life: 600, rise: 0, center: false });
   };
   const GOLD = [1, 0.78, 0.25];
-  // The kill vignette's color, by kill effect: Card Burst white (like its ring), Card Cyclone a
-  // windy sky blue, Royal Flush gold.
-  const KILL_VIGNETTE = { burst: '255, 250, 250', cyclone: '94, 200, 255', royal: '255, 210, 94' };
   const killFx = (at, dir, id = Cardency.killEffectOf(playClass)) => {
-    killVig.style.setProperty('--kv', KILL_VIGNETTE[id] || KILL_VIGNETTE.burst);
+    // (the golden kill vignette, pouring down from the top: the same whatever the effect)
     killVig.classList.remove('on'); void killVig.offsetWidth; killVig.classList.add('on'); // (restart it)
     const chest = [at[0], at[1] + 1.2, at[2]];
     const flat = CS_VEC.norm([dir[0], 0, dir[2]]);
@@ -2918,16 +2914,13 @@ function csRender(box, api) {
       if (csJump(p)) {
         jumpBuffer = 0; p.slide = null; p.crouch = false; // a jump ends a slide (and a crouch)
         if (sliding) {
-          // A slide jump keeps the slide's momentum: you carry on at its speed (held for a moment,
-          // then fading back to a walk, faster once you land), and the jump goes higher the faster
-          // you were sliding (half of CS_SLIDE_JUMP more at least, all of it at a slide's start).
+          // A slide jump is the slide with a jump: you carry on at the slide's speed (held for a
+          // moment, then fading back to a walk, faster once you land), jumping as high as usual.
           const k01 = Math.min(1, sliding.t / CS_SLIDE_S);
           const sp = CS_SLIDE_SPEED + (CS_SLIDE_END - CS_SLIDE_SPEED) * k01 * (2 - k01);
           const len = Math.hypot(wx, wz), along = len > 0.05 ? Math.max(0, (wx * sliding.x + wz * sliding.z) / len) : 0;
           const extra = Math.max(0, sp - CS_WALK * along); // (on top of the walk you're steering, if it's the same way)
           p.boost = { vx: sliding.x * extra, vz: sliding.z * extra, t: 0, dur: 1.1, hold: 0.35 };
-          const rush = Math.max(0, Math.min(1, (sp - CS_SLIDE_END) / (CS_SLIDE_SPEED - CS_SLIDE_END))); // 1 at a slide's start, 0 at its end
-          p.vy = CS_JUMP * (1 + CS_SLIDE_JUMP * (0.5 + 0.5 * rush));
         }
       }
       else if (d.ability === 'double' && !p.ground && !p.usedDouble && !p.dash) {

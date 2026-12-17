@@ -4575,17 +4575,42 @@ button.td-close {
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  box-shadow: inset 0 0 90px 30px rgba(80, 210, 90, 0.6);
+  /* Gaining health: a soft green glow round the edges, like the red one for damage. */
+  box-shadow: inset 0 0 130px 22px rgba(70, 215, 95, 0.5);
 }
-.cs-heal.on { animation: cs-hurt 0.6s ease-out; }
+.cs-heal.on { animation: cs-heal-vig 0.8s ease-out; }
+@keyframes cs-heal-vig { 0% { opacity: 0.5; } 15% { opacity: 1; } 100% { opacity: 0; } }
 
-/* A kill: a glow round the edges in the kill effect's color (--kv: "r, g, b", set by the game). */
+/* A kill: a golden glow in the shape of a vignette that pours in from the top and flows down
+   the sides (a mask sweeping down reveals it), with light rays fanning down from the top edge;
+   then it fades. */
 .cs-kill-vig {
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  box-shadow: inset 0 0 110px 34px rgba(var(--kv, 255, 250, 250), 0.55);
+  box-shadow: inset 0 0 120px 30px rgba(255, 204, 77, 0.6), inset 0 0 26px 4px rgba(255, 236, 170, 0.55);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 58%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 58%, transparent 100%);
+  -webkit-mask-size: 100% 220%;
+  mask-size: 100% 220%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: 0 100%;
+  mask-position: 0 100%;
 }
-.cs-kill-vig.on { animation: cs-kill-vig 0.75s ease-out; }
-@keyframes cs-kill-vig { 0% { opacity: 0; } 15% { opacity: 1; } 100% { opacity: 0; } }
+.cs-kill-vig::before { /* the rays, from above the top edge, kept to the edges like the glow */
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-conic-gradient(from 180deg at 50% -30%,
+    rgba(255, 214, 102, 0) 0deg 5deg, rgba(255, 214, 102, 0.32) 5deg 6deg, rgba(255, 214, 102, 0) 6deg 11deg);
+  -webkit-mask-image: radial-gradient(ellipse at center, transparent 55%, #000 95%);
+  mask-image: radial-gradient(ellipse at center, transparent 55%, #000 95%);
+}
+.cs-kill-vig.on { animation: cs-kill-vig 1.2s linear; }
+@keyframes cs-kill-vig {
+  0% { opacity: 1; -webkit-mask-position: 0 100%; mask-position: 0 100%; animation-timing-function: ease-in-out; }
+  55% { opacity: 1; -webkit-mask-position: 0 0; mask-position: 0 0; animation-timing-function: ease-in; }
+  100% { opacity: 0; -webkit-mask-position: 0 0; mask-position: 0 0; }
+}
