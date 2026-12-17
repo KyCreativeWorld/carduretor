@@ -19,13 +19,14 @@
  * Do NOT commit your real token.
  *
  * Cardency (the in-game currency) lives in a second tab per person, "Cardency - <name>":
- *   class | device | earned | spent | updated_at | owned | finish | finish_at | pattern | pattern_at | win | win_at
+ *   class | device | earned | spent | updated_at | owned | finish | finish_at | pattern | pattern_at | win | win_at | kill | kill_at
  * One row per class per device. The numbers only go up; the app and the sheet each keep
  * the larger, so devices can earn offline at the same time. A class's balance is the sum
  * of earned - spent over its rows.
  *   owned: cosmetics bought on that device, comma-separated (only ever grows)
- *   finish / finish_at, pattern / pattern_at, win / win_at: the color finish, pattern and win
- *   effect last chosen there, and when (for each, the latest choice on any device wins)
+ *   finish / finish_at, pattern / pattern_at, win / win_at, kill / kill_at: the color finish,
+ *   pattern, win effect and Card Shooter kill effect last chosen there, and when (for each, the
+ *   latest choice on any device wins)
  *
  * Upgrading from the single "Cards" tab: rename that tab to "Cards - <your name>"
  * (the name you'll type in the app) so your cards stay yours.
@@ -35,7 +36,7 @@ const TOKEN = 'CHANGE-ME';
 const API_VERSION = 4; // 2 = folders, 3 = class colors, 4 = Cardency
 const TAB_PREFIX = 'Cards - '; // + the person's name
 const WALLET_PREFIX = 'Cardency - '; // + the person's name
-const COSMETIC_SLOTS = ['finish', 'pattern', 'win']; // each has <slot> and <slot>_at columns, in this order after "owned"
+const COSMETIC_SLOTS = ['finish', 'pattern', 'win', 'kill']; // each has <slot> and <slot>_at columns, in this order after "owned"
 const WALLET_HEADERS = ['class', 'device', 'earned', 'spent', 'updated_at', 'owned']
   .concat(...COSMETIC_SLOTS.map(slot => [slot, slot + '_at']));
 const WALLET_TEXT_COLUMNS = WALLET_HEADERS.map((h, i) => i + 1).filter(col => col !== 3 && col !== 4);
@@ -367,7 +368,7 @@ function getWalletSheet_(name, create) {
 }
 
 function syncWallet_(incoming, name, now) {
-  const hasAny = (Array.isArray(incoming) ? incoming : []).some(n => n && (walletCount_(n.earned) || walletCount_(n.spent) || cosmeticList_(n.owned).length || str_(n.finish_at)));
+  const hasAny = (Array.isArray(incoming) ? incoming : []).some(n => n && (walletCount_(n.earned) || walletCount_(n.spent) || cosmeticList_(n.owned).length || COSMETIC_SLOTS.some(slot => str_(n[slot + '_at']))));
   const sh = getWalletSheet_(name, hasAny);
   if (!sh) return [];
   const last = sh.getLastRow();

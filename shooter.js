@@ -27,16 +27,18 @@
 // Each class throws like a kind of gun. interval is the shot cooldown: the seconds between
 // throws (shown in the class menu). Aim: a card leaves within `spread` radians of the crosshair; each
 // throw adds `bloom` (up to maxSpread), which settles back when you stop. auto: hold to keep
-// throwing. scope: hold to zoom in (sniper). head: damage for a hit to the head (else damage).
+// throwing. Every class aims down sights (hold right click or V): `ads` is how far it zooms in,
+// tightening its spread; scope: the sniper's scope instead (zooms further, no crosshair). head: damage for a hit to the head (else damage).
 // ammo: throws before a reload (R, or on its own when empty), which takes `reload` seconds.
 // look: how the deck is held and what flies (damage is per throw, whatever it looks like):
 //   twin   two half decks, one in each hand, throwing from each in turn (52 = a deck in all)
 //   double one deck, two cards at once in a thicker shot (26 throws = 52 cards)
 //   brick  one thick deck held pointing out like a barrel, firing 8 cards at once as a block
+const CS_ADS_TIGHT = 0.6; // aiming down sights takes this share off the spread
 const CS_CLASSES = [
   {
     id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 10, head: 12,
-    interval: 0.06, auto: true, spread: 0.01, bloom: 0.003, maxSpread: 0.035,
+    interval: 0.06, auto: true, spread: 0.01, bloom: 0.003, maxSpread: 0.035, ads: 1.25,
     ammo: 52, reload: 1.6, look: 'twin',
     note: 'Sprays cards like an SMG from a half deck in each hand. Hold to throw; the spray widens a little the longer you hold.',
   },
@@ -48,13 +50,13 @@ const CS_CLASSES = [
   },
   {
     id: 'poker', name: 'Poker Face', kind: 'AR', damage: 15, head: 18,
-    interval: 0.1, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018,
+    interval: 0.1, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018, ads: 1.4,
     ammo: 26, reload: 1.8, look: 'double',
     note: 'An AR: two cards per throw, very accurate, drifts slightly if you hold it.',
   },
   {
     id: 'deliberate', name: 'Deliberate Dealer', kind: 'Rifle', damage: 22, head: 25,
-    interval: 0.2, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018,
+    interval: 0.2, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018, ads: 1.6,
     ammo: 26, reload: 2.4, look: 'double',
     note: 'A heavier AR: slower throws that hit harder, and a longer reload.',
   },
@@ -217,6 +219,11 @@ const CS_CAPTURE = {
   take: 6,
   rate: 1,
 };
+// Team Deathmatch: you and AI teammates (your color) against the enemies on the castle map. Each
+// team has `lives` (the same for both); every knockout costs that team one, and the team that
+// runs out first loses. Teammates come back in your spawn room, at these spots (the enemies'
+// spawn spots turned around to your side: the castle is the same both ways).
+const CS_TDM_ALLY_SPOTS = CS_STEALER.enemies.map(e => ({ x: -e.x, y: e.y, z: -e.z }));
 // How high a flag's middle is over its platform (lower in the tunnels, under their roof).
 const csFlagTop = f => (f.y < 1 ? 2.1 : 2.9);
 
@@ -225,7 +232,7 @@ const csFlagTop = f => (f.y < 1 ? 2.1 : 2.9);
 // 6 castle stone (bricks), 7 earth (grass on top, dark stone at the sides), 8 wood (planks).
 // A box with `ghost` is solid to walk into but not drawn and not hit by cards.
 function csWorld(accent, { dummy = true, mode = null } = {}) {
-  if (mode === 'stealer' || mode === 'capture') return csStealerWorld(accent, mode);
+  if (mode === 'stealer' || mode === 'capture' || mode === 'tdm') return csStealerWorld(accent, mode);
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const solids = [];
@@ -1020,7 +1027,9 @@ function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null) {
     ability, abCool: 2, dash: null, boost: null, usedDouble: false, climb: false, flinch: false, magicAt: null, // ability: a CS_ABILITIES id, or null
     x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, yaw: at.yaw ?? CS_FIGHT_ENEMY.yaw, team: 'enemy',
     cool: 1.2, ammo: null, seen: 0, stride: 0, legs: 0, clock: 0, dodgeIn: 4, dodgeSide: 1, dodgeT: 0, detour: 0, detourSide: 1, stuckT: 0,
-    alert: 0, lastX: at.x, lastZ: at.z, goal: null, goalT: 0, downFor: 0,
+    alert: 0, lastX: at.x, lastZ: at.z, goal: null, goalT: 0, downFor: 0, dropped: false, counted: false,
+    // (coming back forgets what it was doing: its search, its area to sweep, whom it was after)
+    mode: null, lastSeen: undefined, searchFor: undefined, hintAt: undefined, calledAt: undefined, cell: null, tgt: null, pickIn: 0, waitUntil: 0,
   };
 }
 
@@ -1447,13 +1456,10 @@ function csBrick(accentHex) {
 // =====================================================================
 
 const CS_SETTINGS_KEY = 'carduretor_shooter_settings';
-// Kill effects: what plays where an enemy (or the dummy) you knock out stands. One for now; the
-// chosen one is settings.killFx, so cosmetics can add more (each draws itself in csRender's killFx).
-const CS_KILL_EFFECTS = [
-  { id: 'cards', name: 'Card Burst', note: 'A burst of cards in your color, and a flash.' },
-];
+// Kill effects (what plays where an enemy, or the dummy, you knock out stood) are cosmetics:
+// KILL_EFFECTS in cardency.js, bought with the playing class's Cardency in the Cosmetics menu.
+// csRender's killFx draws each.
 const CS_DEFAULTS = {
-  killFx: 'cards',  // the kill effect (one of CS_KILL_EFFECTS)
   sens: 1,          // look sensitivity (times the normal speed)
   scopedSens: 1,    // extra factor while zoomed in
   invert: false,    // up/down reversed
@@ -1463,13 +1469,14 @@ const CS_DEFAULTS = {
   // take back a stolen stack.
   stealer: { need: 5, answer: 'choice', retake: false, enemies: 5 },
   capture: { minutes: 3, need: 3, answer: 'choice', enemies: 5 },
+  tdm: { lives: 20, allies: 4, enemies: 5 },
 };
 const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#ef4444'];
 
 function csLoadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(CS_SETTINGS_KEY)) || {}; } catch {}
-  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) } };
+  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) } };
 }
 function csSaveSettings(st) {
   try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(st)); } catch {}
@@ -1516,7 +1523,7 @@ const CS_DMG_MS = 1100;
 // A fresh round of `mode` (null = nothing started yet, shown behind the main menu). `rules` are
 // Card Stealer's settings, kept for the whole game.
 function csModeState(mode, rules = CS_DEFAULTS.stealer) {
-  const stealer = mode === 'stealer' || mode === 'capture'; // (the castle modes)
+  const stealer = mode === 'stealer' || mode === 'capture' || mode === 'tdm'; // (the castle modes)
   const at = mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: Math.atan2(-CS_STEALER.player[0].x, CS_STEALER.player[0].z) } : { ...CS_START, yaw: 0 };
   return {
     mode, player: { x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, team: 'player' }, yaw: at.yaw, pitch: 0,
@@ -1528,8 +1535,13 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
       enemies: CS_STEALER.enemies.slice(0, Math.max(1, Math.min(10, Math.round(rules.enemies) || 5))).map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass(), csRandomEnemyAbility())),
       // The stacks (Card Stealer) or flags (Capture the Card): count = cards you've answered right
       // there; retake / take = how long enemies have stood at it to take it.
-      stacks: (mode === 'capture' ? CS_CAPTURE.flags : CS_STEALER.stacks).map(s => ({ x: s.x, y: s.y, z: s.z, where: s.where, count: 0, owner: null, retake: 0, take: 0 })),
+      stacks: (mode === 'capture' ? CS_CAPTURE.flags : mode === 'tdm' ? [] : CS_STEALER.stacks).map(s => ({ x: s.x, y: s.y, z: s.z, where: s.where, count: 0, owner: null, retake: 0, take: 0 })),
       ...(mode === 'capture' ? { score: { player: 0, enemy: 0 }, timeLeft: (rules.minutes || 3) * 60 } : {}),
+      // Team Deathmatch: your teammates, and each team's lives left.
+      ...(mode === 'tdm' ? {
+        allies: CS_TDM_ALLY_SPOTS.slice(0, Math.max(0, Math.min(9, Math.round(rules.allies ?? 4)))).map(a => ({ ...csNewEnemy({ ...a, yaw: Math.atan2(-a.x, a.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), team: 'player', role: 'hunt' })),
+        lives: { player: rules.lives || 20, enemy: rules.lives || 20 }, kills: 0,
+      } : { allies: [] }),
       downT: 0, knockouts: 0, right: 0, wrong: 0,
       packs: [], // health packs on the ground: { x, y, z, born (game seconds) }
     } : {}),
@@ -1554,17 +1566,20 @@ function csRender(box, api) {
   const p = d.player;
   const fight = d.mode === 'fight';
   const capture = d.mode === 'capture';          // Capture the Card
+  const tdm = d.mode === 'tdm';                  // Team Deathmatch
   const stealer = d.mode === 'stealer';           // Card Stealer
-  const castle = stealer || capture;              // (both on the castle map)
+  const castle = stealer || capture || tdm;       // (all on the castle map)
+  const allies = tdm ? d.allies : [];             // your teammates (Team Deathmatch)
   const foes = fight ? [d.enemy] : castle ? d.enemies : []; // the enemies in this round
   const thing = capture ? 'flag' : 'stack';       // what you take with flash cards
+  const playClass = mainClass(api.cards);        // whose Cardency buys cosmetics (and whose they are)
   const settings = csLoadSettings();
 
   // ---- the view and its overlays ----
   const canvas = h('canvas', { className: 'cs-canvas', tabIndex: 0, 'aria-label': 'Card Shooter arena' });
   const help = h('div', { className: 'cs-help' }, coarse
-    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Jump to jump, Slide to slide, Ability for your ability, Reload to reload.' + (castle ? ` Walk into a ladder to climb it. At a ${capture ? 'flag, tap Capture' : 'card stack, tap Steal'}.` : ''))]
-    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, right click or V to zoom (Heavy Handed). WASD or arrows to move, mouse to look, Space to jump, C to slide (or crouch), Shift or Q for your ability, R to reload, M for classes, Esc for the menu.' + (castle ? ` Walk into a ladder to climb it. At a ${capture ? 'flag' : 'card stack'}, E takes a card; answer with 1–4 (flip with F).` : ''))]);
+    ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Aim to aim down sights, Jump to jump, Slide to slide, Ability for your ability, Reload to reload.' + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag, tap Capture' : 'card stack, tap Steal'}.`) : ''))]
+    : [h('strong', {}, 'Click to play'), h('span', {}, 'Click to throw, hold right click or V to aim down sights (Heavy Handed: its scope). WASD or arrows to move, mouse to look, Space to jump, C to slide (or crouch), Shift or Q for your ability, R to reload, M for classes, Esc for the menu.' + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag' : 'card stack'}, E takes a card; answer with 1–4 (flip with F).`) : ''))]);
   const stickBase = h('div', { className: 'cs-stick', hidden: true }, h('div', { className: 'cs-knob' }));
   const jumpBtn = h('button', { type: 'button', className: 'cs-jump cs-round', hidden: !coarse, 'aria-label': 'Jump' }, 'Jump');
   const scopeBtn = h('button', { type: 'button', className: 'cs-scope-btn cs-round', hidden: true, 'aria-pressed': 'false' }, 'Scope');
@@ -1600,6 +1615,7 @@ function csRender(box, api) {
   const menu = h('div', { className: 'cs-menu', hidden: true });
   // Health bars over the enemies (Fight and Card Stealer) or over the dummy (Test).
   const bars = foes.length ? foes.map((e, i) => i === 0 ? hp : h('div', { className: 'cs-hp', hidden: true }, h('div', { className: 'cs-hp-fill' }))) : [hp];
+  const allyBars = allies.map(() => h('div', { className: 'cs-hp ally', hidden: true }, h('div', { className: 'cs-hp-fill' }))); // (your teammates', in your color)
   // Card Stealer: the stacks' labels, how many are yours, the prompt at a stack, the flash card,
   // news ("Stack stolen!"), and the knocked out screen.
   const tags = castle ? d.stacks.map(() => h('div', { className: 'cs-stack-tag', hidden: true },
@@ -1611,7 +1627,7 @@ function csRender(box, api) {
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, scope, hitMark, crosshair, ...bars.slice(1), ...tags,
+    canvas, hurt, healFlash, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
@@ -1671,19 +1687,20 @@ function csRender(box, api) {
   const moving = () => Math.hypot((keys.has('r') ? 1 : 0) - (keys.has('l') ? 1 : 0) + stick.dx, (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0) - stick.dy) > 0.05;
   const spreadNow = () => {
     const k = klass();
-    let s = k.scope && zoom > 0.95 ? 0 : k.spread + bloom;
+    let s = k.scope && zoom > 0.95 ? 0 : (k.spread + bloom) * (1 - CS_ADS_TIGHT * zoom); // (aiming down sights tightens it)
     if (!p.ground) s += CS_AIR_SPREAD;
-    else if (moving()) s += k.scope && zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD;
+    else if (moving()) s += zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD;
     return s;
   };
-  const fov = () => CS_FOV / (1 + ((klass().scope || 1) - 1) * zoom);
+  const zoomOf = k => k.scope || k.ads || 1; // how far in aiming down sights (or the scope) zooms
+  const fov = () => CS_FOV / (1 + (zoomOf(klass()) - 1) * zoom);
 
   // ---- menus: main, class, settings, and the end of a fight ----
   const showClassBtn = () => { classBtn.textContent = klass().name; };
   // Start Test or Fight: a fresh round in that arena, then pick a class.
   const startMode = mode => {
     retired = true; // this screen's loop stops now (the new one may take a moment to appear)
-    Object.assign(d, csModeState(mode, mode === 'capture' ? settings.capture : settings.stealer), { menu: 'class' });
+    Object.assign(d, csModeState(mode, mode === 'capture' ? settings.capture : mode === 'tdm' ? settings.tdm : settings.stealer), { menu: 'class' });
     refill();
     api.rerender(); // rebuilds the screen (the arena differs: Fight has no dummy)
   };
@@ -1706,11 +1723,12 @@ function csRender(box, api) {
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Card Shooter'),
         h('div', { className: 'cs-modes' },
-          d.mode && !d.over && d.started ? item('Resume', `Back to ${d.mode === 'fight' ? 'the duel' : d.mode === 'stealer' ? 'Card Stealer' : d.mode === 'capture' ? 'Capture the Card' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
+          d.mode && !d.over && d.started ? item('Resume', `Back to ${d.mode === 'fight' ? 'the duel' : d.mode === 'stealer' ? 'Card Stealer' : d.mode === 'capture' ? 'Capture the Card' : d.mode === 'tdm' ? 'Team Deathmatch' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
           item('Test', 'Practice in the arena with a target dummy.', () => startMode('test'), { 'data-mode': 'test' }),
-          item('Play', 'A duel, Card Stealer, or Capture the Card.', () => openMenu('play'), { 'data-mode': 'play' }),
+          item('Play', 'A duel, Card Stealer, Capture the Card, or Team Deathmatch.', () => openMenu('play'), { 'data-mode': 'play' }),
           item('How to move', 'Jumping, sliding and dodging.', () => openMenu('moves'), { 'data-mode': 'moves' }),
           item('Settings', 'Look sensitivity and the crosshair.', () => openMenu('settings'), { 'data-mode': 'settings' }),
+          item('Cosmetics', `Kill effects, bought with ${playClass}'s Cardency.`, () => openMenu('cosmetics'), { 'data-mode': 'cosmetics' }),
           item('Exit', 'Leave Card Shooter.', () => { retired = true; leaveGame(); }, { 'data-mode': 'exit' })),
       );
       const first = menu.querySelector('.cs-mode');
@@ -1722,7 +1740,8 @@ function csRender(box, api) {
         h('div', { className: 'cs-modes' },
           item('Duel', 'Face one enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
           item('Card Stealer', 'Steal 3 card stacks from a castle (on the ground, in the tunnels and up on the walls) by answering your flash cards at them, past roaming enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' }),
-          item('Capture the Card', 'Capture flags made of cards around the castle by answering your flash cards at them; enemies capture them too. A timed game: holding flags scores points, and the most points wins.', () => openMenu('capture-setup'), { 'data-mode': 'capture' })),
+          item('Capture the Card', 'Capture flags made of cards around the castle by answering your flash cards at them; enemies capture them too. A timed game: holding flags scores points, and the most points wins.', () => openMenu('capture-setup'), { 'data-mode': 'capture' }),
+          item('Team Deathmatch', 'You and AI teammates against the enemies. Each team has the same number of lives and every knockout costs one: the last team with lives left wins.', () => openMenu('tdm-setup'), { 'data-mode': 'tdm' })),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('main') }, 'Back')),
       );
@@ -1766,6 +1785,38 @@ function csRender(box, api) {
           h('button', { type: 'button', className: 'primary cs-continue', onclick: () => startMode(cap ? 'capture' : 'stealer') }, 'Continue')),
       );
       menu.querySelector('.cs-continue').focus({ preventScroll: true });
+    } else if (which === 'cosmetics') {
+      // Kill effects, bought with the class's Cardency (its cards are the ones being played).
+      const owned = Cardency.owned(playClass), wallet = Cardency.balance(playClass), using = Cardency.killEffectOf(playClass);
+      const row = fx => {
+        const have = owned.has(fx.id), short = fx.price - wallet;
+        let action;
+        if (fx.id === using) action = h('span', { className: 'cs-cos-using' }, 'Using');
+        else if (have) action = h('button', { type: 'button', className: 'small', onclick: () => { Cardency.choose(playClass, fx.id); openMenu('cosmetics'); } }, 'Use');
+        else {
+          action = h('button', { type: 'button', className: 'small cs-cos-buy', disabled: short > 0 }, 'Buy ', Cardency.coin(), ` ${fx.price.toLocaleString()}`);
+          action.onclick = () => { // (a second tap buys: no slip of the finger)
+            if (action.dataset.sure) { if (Cardency.buy(playClass, fx.id)) news(`${fx.name} bought`, 'good'); openMenu('cosmetics'); return; }
+            action.dataset.sure = '1'; action.replaceChildren(`Buy for ${fx.price.toLocaleString()}?`);
+            setTimeout(() => { if (action.isConnected) { delete action.dataset.sure; action.replaceChildren('Buy ', Cardency.coin(), ` ${fx.price.toLocaleString()}`); } }, 3000);
+          };
+        }
+        return h('li', { className: 'cs-cos' + (fx.id === using ? ' using' : ''), 'data-fx': fx.id },
+          h('div', { className: 'cs-cos-info' },
+            h('span', { className: 'cs-cos-name' }, fx.name),
+            h('span', { className: 'cs-cos-note' }, !have && short > 0 ? `${fx.note} ${short.toLocaleString()} more Cardency to go.` : fx.note)),
+          h('div', { className: 'cs-cos-actions' },
+            h('button', { type: 'button', className: 'small secondary cs-cos-preview', onclick: () => previewFx(fx.id) }, 'Preview'),
+            action));
+      };
+      menu.replaceChildren(
+        h('div', { className: 'cs-cos-head' }, h('h3', {}, 'Kill effects'), Cardency.badge(playClass)),
+        h('p', { className: 'cs-end-note' }, `What plays where an enemy you knock out stood. Bought with ${playClass}'s Cardency: study its cards (or win games with them) to earn more.`),
+        h('ul', { className: 'cs-cos-list' }, KILL_EFFECTS.map(row)),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'primary', onclick: () => openMenu('main') }, 'Back')),
+      );
+      menu.querySelector('.cs-menu-actions button').focus({ preventScroll: true });
     } else if (which === 'moves') {
       const key = (pc, phone) => coarse ? phone : pc;
       const tip = (name, how) => h('li', {}, h('strong', {}, name), ' ', how);
@@ -1780,6 +1831,45 @@ function csRender(box, api) {
           tip('Abilities.', 'Pick one with your class. Dash (' + key('Shift or Q', 'Ability') + '): a burst the way you look, up included. Magic Jump (' + key('Shift or Q', 'Ability') + '): throw a card at the floor or a wall near you and its burst flings you away from it. Double Jump (' + key('Space', 'Jump') + ' in the air): a second full jump in a new direction.')),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'primary', onclick: () => openMenu('main') }, 'Back')),
+      );
+      menu.querySelector('button').focus({ preventScroll: true });
+    } else if (which === 'tdm-setup') {
+      // Team Deathmatch's rules (kept for next time).
+      const sr = settings.tdm;
+      const choice = (label, opts, get, set) => h('div', { className: 'cs-set-row' }, h('span', {}, label),
+        h('div', { className: 'cs-seg' }, opts.map(([v, text]) => h('button', {
+          type: 'button', className: 'cs-seg-btn', 'aria-pressed': String(get() === v),
+          onclick: e => { set(v); csSaveSettings(settings); e.currentTarget.parentElement.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(opts[i][0] === v))); },
+        }, text))));
+      const slider = (label, key, min, max) => {
+        const out = h('output', {}, String(sr[key]));
+        const input = h('input', {
+          type: 'range', min, max, step: 1, value: sr[key], className: `cs-${key}-count`, 'aria-label': label,
+          oninput: () => { sr[key] = Number(input.value); out.textContent = String(sr[key]); csSaveSettings(settings); },
+        });
+        return h('label', { className: 'cs-set-row cs-count-row' }, h('span', {}, label), input, out);
+      };
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, 'Team Deathmatch'),
+        h('p', { className: 'cs-end-note' }, 'You and your AI teammates (in your color) against the enemies, on the castle. Each team has the same number of lives: every knockout, yours or a teammate’s or an enemy’s, costs that team one. The last team with lives left wins.'),
+        h('div', { className: 'cs-stealer-set' },
+          choice('Lives per team', [[10, '10'], [20, '20'], [30, '30']], () => sr.lives, v => { sr.lives = v; }),
+          slider('Teammates', 'allies', 0, 9),
+          slider('Enemies', 'enemies', 1, 10)),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('play') }, 'Back'),
+          h('button', { type: 'button', className: 'primary cs-continue', onclick: () => startMode('tdm') }, 'Continue')),
+      );
+      menu.querySelector('.cs-continue').focus({ preventScroll: true });
+    } else if (which === 'end' && tdm) {
+      d.endShown = true;
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, d.over === 'win' ? 'Your team wins!' : 'The enemies win'),
+        h('p', { className: 'cs-end-note cs-final-score' }, `Lives left: your team ${d.lives.player} · ${d.lives.enemy} enemies`),
+        h('p', { className: 'cs-end-note' }, `You knocked out ${d.kills === 1 ? '1 enemy' : `${d.kills} enemies`}, and were knocked out ${d.knockouts === 1 ? 'once' : d.knockouts === 0 ? 'no times' : `${d.knockouts} times`}.`),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'primary', onclick: () => startMode('tdm') }, 'Play again'),
+          h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
       );
       menu.querySelector('button').focus({ preventScroll: true });
     } else if (which === 'end' && capture) {
@@ -1967,7 +2057,7 @@ function csRender(box, api) {
       ),
       h('div', { className: 'cs-menu-actions' },
         h('button', { type: 'button', className: 'secondary', onclick: () => {
-          Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)), { stealer: settings.stealer, capture: settings.capture, killFx: settings.killFx }); // (those games' rules live on their own screens; the kill effect is a cosmetic)
+          Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)), { stealer: settings.stealer, capture: settings.capture, tdm: settings.tdm }); // (those games' rules live on their own screens)
           csSaveSettings(settings);
           csStyleCrosshair(crosshair, settings.ch, 0);
           renderSettings();
@@ -2045,12 +2135,13 @@ function csRender(box, api) {
       const dealt = csHitDummy(foe || d.dummy, dmg, dir);
       if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); }
       const target = foe || d.dummy;
-      if (dealt && target.hp === 0) killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir);
+      if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) d.kills = (d.kills || 0) + 1; }
     }
     bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
     // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
-    const from = zoom > 0.5 ? CS_VEC.add(CS_VEC.add(eye, up, -0.15), f, 0.4)
-      : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, left ? -0.28 : 0.28), up, -0.26), f, 0.45);
+    const ads = !k.scope && zoom > 0.5; // (aiming down sights: the hands are in nearer the middle)
+    const from = k.scope && zoom > 0.5 ? CS_VEC.add(CS_VEC.add(eye, up, -0.15), f, 0.4)
+      : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, (left ? -1 : 1) * (ads ? 0.1 : 0.28)), up, ads ? -0.2 : -0.26), f, 0.45);
     addCard(from, at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null, k.look);
     noise(p, k.scope ? 32 : 24, 4); // enemies nearby hear the throw
     flick(left ? handL : hand);
@@ -2075,8 +2166,9 @@ function csRender(box, api) {
   const enemyThrow = (shot, e) => {
     const hit = csRay(shot.eye, shot.dir, solids);
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
-    addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), enemyColor, shot.look);
-    cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage };
+    const mine = e.team === 'player'; // (a teammate's card, Team Deathmatch)
+    addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), mine ? accent : enemyColor, shot.look);
+    cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage, team: e.team, by: e };
   };
   const hurtMe = damage => {
     d.myHp = Math.max(0, d.myHp - damage);
@@ -2285,6 +2377,7 @@ function csRender(box, api) {
   // How enemies find their way around the castle (see csNavBuild), and the spots they wander
   // to: anywhere they can get to but the spawn rooms, and, for each stack, the spots near it.
   const nav = castle ? csNavBuild(solids, 'enemy') : null;
+  const allyNav = tdm ? csNavBuild(solids, 'player') : null; // (your teammates go through your base's barrier, not theirs)
   const inRoom = n => CS_STEALER.rooms.some(([x0, z0, x1, z1]) => n.x > x0 && n.x < x1 && n.z > z0 && n.z < z1 && n.y >= CS_STEALER.ground);
   const roam = nav ? csNavReach(nav, CS_STEALER.enemies[0], inRoom) : [];
   const guardSpots = castle ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) < 10)) : [];
@@ -2318,9 +2411,9 @@ function csRender(box, api) {
   };
   // A sound at `at` heard `radius` m off (less through walls), placed within `err` m. Enemies busy
   // capturing a flag only answer sounds close by.
-  const noise = (at, radius, err) => {
+  const noise = (at, radius, err, who = foes) => { // (who hears: the enemies, or your teammates)
     if (!castle || d.over) return;
-    for (const e of foes) {
+    for (const e of who) {
       if (e.state !== 'up') continue;
       const far = Math.hypot(e.x - at.x, (e.y - at.y) * 1.5, e.z - at.z);
       if (far > radius) continue;
@@ -2338,7 +2431,7 @@ function csRender(box, api) {
     const up = upFoes();
     if (!up.length) return;
     const want = capture ? (d.stacks.some(st => st.owner !== 'enemy') ? Math.ceil(up.length * 0.6) : 0) : 0;
-    const guards = capture ? (want ? 0 : Math.ceil(up.length * 0.4)) : Math.ceil(up.length * 0.5);
+    const guards = tdm ? 0 : capture ? (want ? 0 : Math.ceil(up.length * 0.4)) : Math.ceil(up.length * 0.5); // (Team Deathmatch: all hunt)
     const first = capture && want ? 'capture' : 'guard', n = capture && want ? want : guards;
     const keep = up.filter(e => e.role === first).slice(0, n);
     const rest = up.filter(e => !keep.includes(e));
@@ -2354,20 +2447,22 @@ function csRender(box, api) {
   const cells = new Map();
   for (const n of roam) {
     const key = `${levelOf(n.y)}:${Math.floor(n.x / 8)}:${Math.floor(n.z / 8)}`;
-    if (!cells.has(key)) cells.set(key, { key, nodes: [], checked: -60, x: 0, z: 0, y: n.y });
+    if (!cells.has(key)) cells.set(key, { key, nodes: [], checked: -60, allyChecked: -60, x: 0, z: 0, y: n.y });
     cells.get(key).nodes.push(n);
   }
   for (const c of cells.values()) { c.x = c.nodes.reduce((a, n) => a + n.x, 0) / c.nodes.length; c.z = c.nodes.reduce((a, n) => a + n.z, 0) / c.nodes.length; }
   const cellOf = b => cells.get(`${levelOf(b.y)}:${Math.floor(b.x / 8)}:${Math.floor(b.z / 8)}`);
   const home = CS_STEALER.player[0];
   const sweepGoal = e => {
+    // (your teammates sweep too, for the enemies: their own record of where they've looked, toward the enemies' side)
+    const ally = e.team === 'player', mates = ally ? allies : foes, toward = ally ? CS_STEALER.enemies[0] : home;
     const yours = d.stacks.filter(st => st.owner === 'player' || st.count > 0);
-    const taken = new Set(foes.filter(o => o !== e && o.state === 'up' && o.role === 'hunt' && o.cell).map(o => o.cell));
+    const taken = new Set(mates.filter(o => o !== e && o.state === 'up' && o.role === 'hunt' && o.cell).map(o => o.cell));
     let best = null, bestScore = -Infinity;
     for (const c of cells.values()) {
       if (c.nodes.length < 4 || taken.has(c)) continue;
-      const age = Math.min(60, d.fightTime - c.checked);
-      const worth = 1 + (yours.some(st => flatDist(st, c) < 14) ? 1 : 0) + 0.6 * Math.max(0, 1 - flatDist(c, home) / 90);
+      const age = Math.min(60, d.fightTime - (ally ? c.allyChecked : c.checked));
+      const worth = 1 + (yours.some(st => flatDist(st, c) < 14) ? 1 : 0) + 0.6 * Math.max(0, 1 - flatDist(c, toward) / 90);
       const score = age * worth - 0.5 * flatDist(e, c) - 4 * Math.abs(levelOf(e.y) - levelOf(c.y)) + Math.random() * 6;
       if (score > bestScore) { bestScore = score; best = c; }
     }
@@ -2389,8 +2484,8 @@ function csRender(box, api) {
         const at = ahead && levelOf(ahead.y) === levelOf(e.lastY) ? { x: ahead.x, y: ahead.y, z: ahead.z } : { x: e.lastX, y: e.lastY, z: e.lastZ };
         e.searchSpots = roam.filter(n => flatDist(n, at) < 8 && Math.abs(n.y - at.y) < 1.5);
         e.goal = at; e.goalT = 10; // straight there first
-      } else if (e.goal.hold ? e.clock >= e.waitUntil : (there(e, e.goal) || e.goalT <= 0)) {
-        if (!e.goal.hold) return (e.goal = rest(e, e.goal));
+      } else if (!e.goal || (e.goal.hold ? e.clock >= e.waitUntil : (there(e, e.goal) || e.goalT <= 0))) {
+        if (e.goal && !e.goal.hold) return (e.goal = rest(e, e.goal));
         const spot = anyOf(e.searchSpots);
         e.goal = spot ? { x: spot.x, y: spot.y, z: spot.z } : { x: e.lastX, y: e.lastY, z: e.lastZ };
         e.goalT = 8;
@@ -2459,6 +2554,21 @@ function csRender(box, api) {
     return near > best.near ? { s, near } : best;
   }, { s: spots[0], near: -1 }).s;
   const upFoes = () => foes.filter(e => e.state === 'up');
+  // Team Deathmatch: whom each fighter goes after: the nearest of `list` it can see (within
+  // sight, not through walls), or null. And the shape csStepEnemy aims at (with which way it's going).
+  const pickTarget = (e, list) => {
+    let best = null, bestD = CS_STEALER.sight;
+    const eye = [e.x, e.y + 1.7, e.z];
+    for (const t of list) {
+      const far = Math.hypot(t.x - e.x, (t.y - e.y) * 1.5, t.z - e.z);
+      if (far >= bestD) continue;
+      const to = [t.x, t.y + 1.3, t.z], span = Math.hypot(to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]) || 1;
+      if (csRay(eye, CS_VEC.norm(CS_VEC.add(to, eye, -1)), solids).t >= span - 0.3) { best = t; bestD = far; }
+    }
+    return best;
+  };
+  const bodyOf = t => t === p ? p : { x: t.x, y: t.y, z: t.z, vx: t.mvx || 0, vz: t.mvz || 0 };
+  const nearestOf = (e, list) => list.reduce((best, t) => !best || flatDist(e, t) < flatDist(e, best) ? t : best, null);
 
   // A green "+35" where a health pack was picked up.
   const healNumber = (amount, at) => {
@@ -2477,27 +2587,71 @@ function csRender(box, api) {
     clearTimeout(hitMark.timer);
     hitMark.timer = setTimeout(() => { hitMark.hidden = true; }, 320);
   };
-  // The kill effect, where someone you knocked out stood (feet at `at`), `dir` the way your card went.
-  const killFx = (at, dir) => {
-    const id = CS_KILL_EFFECTS.some(fx => fx.id === settings.killFx) ? settings.killFx : CS_KILL_EFFECTS[0].id;
+  // The kill effect, where someone you knocked out stood (feet at `at`), `dir` the way your card
+  // went: the class's chosen one (see KILL_EFFECTS), or `id` (a preview).
+  const ring = (at, gold = false) => {
+    const el = h('div', { className: 'cs-kill-ring' + (gold ? ' gold' : '') });
+    const s = lastView && csProject(lastView.vp, at, lastView.w, lastView.h);
+    el.hidden = !s;
+    if (s) el.style.transform = `translate(${s.x}px, ${s.y}px)`;
+    wrap.append(el);
+    numbers.push({ el, at, born: now, life: 600, rise: 0, center: false });
+  };
+  const GOLD = [1, 0.78, 0.25];
+  const killFx = (at, dir, id = Cardency.killEffectOf(playClass)) => {
     const chest = [at[0], at[1] + 1.2, at[2]];
-    if (id === 'cards') {
-      // Cards burst out: some fly up and away (and vanish), the rest land around and stick a while.
-      for (let i = 0; i < 22; i++) {
-        const a = Math.random() * Math.PI * 2, up = i < 10;
-        const r = up ? 1.2 + Math.random() * 1.6 : 0.8 + Math.random() * 2.2;
-        const to = up ? [chest[0] + Math.cos(a) * r + dir[0] * 0.8, chest[1] + 0.8 + Math.random() * 1.4, chest[2] + Math.sin(a) * r + dir[2] * 0.8]
-          : [at[0] + Math.cos(a) * r + dir[0] * 0.6, at[1] + 0.01, at[2] + Math.sin(a) * r + dir[2] * 0.6];
-        addCard(chest, to, CS_VEC.norm(CS_VEC.add(to, chest, -1)), up ? null : 'solid', 5 + Math.random() * 4, a, null, 'single');
+    const flat = CS_VEC.norm([dir[0], 0, dir[2]]);
+    if (id === 'cyclone') {
+      // Card Cyclone: cards whirl up around where it stood, the circle widening, then blow away.
+      for (let i = 0; i < 26; i++) {
+        const a0 = i / 26 * Math.PI * 2, rise = 2.6 + Math.random() * 1.2, delay = Math.random() * 0.25;
+        addCard(chest, chest, [0, 1, 0], null, 1, a0, null, 'single');
+        Object.assign(cards[cards.length - 1], { dur: 1.2 + delay, path: t => {
+          const k = Math.max(0, (t * (1.2 + delay) - delay) / 1.2), a = a0 + k * Math.PI * 5, r = 0.35 + k * 1.3;
+          return [at[0] + Math.cos(a) * r + flat[0] * k * k * 2, at[1] + 0.2 + k * rise, at[2] + Math.sin(a) * r + flat[2] * k * k * 2];
+        } });
       }
-      // ...and a ring flashes out at its chest.
-      const el = h('div', { className: 'cs-kill-ring' });
-      const s = lastView && csProject(lastView.vp, chest, lastView.w, lastView.h);
-      el.hidden = !s;
-      if (s) el.style.transform = `translate(${s.x}px, ${s.y}px)`;
-      wrap.append(el);
-      numbers.push({ el, at: chest, born: now, life: 500, rise: 0, center: false });
+      return;
     }
+    if (id === 'royal') {
+      // Royal Flush: five gold cards rise and fan out facing you, hold a moment, then go;
+      // gold sparks burst out and a gold ring flashes.
+      const side = [-flat[2], 0, flat[0]], yaw = Math.atan2(-flat[0], flat[2]);
+      for (let i = 0; i < 5; i++) {
+        const fan = (i - 2) * 0.32;
+        addCard(chest, chest, [0, 1, 0], null, 1, yaw, GOLD, 'single');
+        Object.assign(cards[cards.length - 1], { dur: 1.4, still: true, tilt: Math.PI / 2 - 0.1, roll: fan, path: t => {
+          const k = Math.min(1, t / 0.35), e = 1 - (1 - k) * (1 - k);
+          return [chest[0] + side[0] * Math.sin(fan) * 0.9 * e - flat[0] * 0.05 * i, chest[1] + 0.5 * e + Math.cos(fan) * 0.25 * e, chest[2] + side[2] * Math.sin(fan) * 0.9 * e - flat[2] * 0.05 * i];
+        } });
+      }
+      for (let i = 0; i < 12; i++) {
+        const a = i / 12 * Math.PI * 2;
+        addCard(chest, [chest[0] + Math.cos(a) * 1.6, chest[1] + 0.3 + (i % 3) * 0.4, chest[2] + Math.sin(a) * 1.6], [0, 1, 0], null, 7, a, GOLD, 'single');
+      }
+      ring(chest, true);
+      return;
+    }
+    // Card Burst (the default): cards burst out; some fly up and away (and vanish), the rest
+    // land around and stick a while; and a ring flashes out at its chest.
+    for (let i = 0; i < 22; i++) {
+      const a = Math.random() * Math.PI * 2, up = i < 10;
+      const r = up ? 1.2 + Math.random() * 1.6 : 0.8 + Math.random() * 2.2;
+      const to = up ? [chest[0] + Math.cos(a) * r + dir[0] * 0.8, chest[1] + 0.8 + Math.random() * 1.4, chest[2] + Math.sin(a) * r + dir[2] * 0.8]
+        : [at[0] + Math.cos(a) * r + dir[0] * 0.6, at[1] + 0.01, at[2] + Math.sin(a) * r + dir[2] * 0.6];
+      addCard(chest, to, CS_VEC.norm(CS_VEC.add(to, chest, -1)), up ? null : 'solid', 5 + Math.random() * 4, a, null, 'single');
+    }
+    ring(chest);
+  };
+  // A preview from the Cosmetics menu: the menu steps aside while it plays 6 m in front of you.
+  const previewFx = id => {
+    const fwd = [Math.sin(d.yaw), 0, -Math.cos(d.yaw)], at = [p.x + fwd[0] * 6, p.y, p.z + fwd[2] * 6];
+    const hit = csRay([p.x, p.y + 1, p.z], fwd, solids); // (nearer, if a wall is closer)
+    if (hit.t < 6.5) { at[0] = p.x + fwd[0] * Math.max(2, hit.t - 1.5); at[2] = p.z + fwd[2] * Math.max(2, hit.t - 1.5); }
+    menu.classList.add('previewing');
+    killFx(at, fwd, id);
+    clearTimeout(menu.previewT);
+    menu.previewT = setTimeout(() => menu.classList.remove('previewing'), 1700);
   };
   // The same x, small, on the target where the card hit (placed each frame like the numbers).
   const markHit = (at, head) => {
@@ -2528,7 +2682,7 @@ function csRender(box, api) {
 
   // ---- looking ----
   const turn = (dx, dy, base) => {
-    const zoomed = 1 / (1 + ((klass().scope || 1) - 1) * zoom); // slower when zoomed in
+    const zoomed = 1 / (1 + (zoomOf(klass()) - 1) * zoom); // slower when zoomed in
     const s = base * settings.sens * (zoom > 0 ? zoomed * settings.scopedSens : 1);
     d.yaw += dx * s;
     d.pitch = Math.max(-1.5, Math.min(1.5, d.pitch - dy * s * (settings.invert ? -1 : 1)));
@@ -2544,8 +2698,8 @@ function csRender(box, api) {
       if (d.menu === 'end') return;
       if (quiz && !d.menu) { e.preventDefault(); closeQuiz(); return; }
       if (performance.now() - escMenuAt < 400) return; // the same Esc already opened the menu
-      if (d.menu === 'stealer-setup' || d.menu === 'capture-setup') { e.preventDefault(); openMenu('play'); return; }
-      if (d.menu === 'moves' || d.menu === 'play' || (d.menu === 'settings' && !d.mode) || (d.menu === 'class' && !d.started)) { e.preventDefault(); openMenu('main'); return; }
+      if (d.menu === 'stealer-setup' || d.menu === 'capture-setup' || d.menu === 'tdm-setup') { e.preventDefault(); openMenu('play'); return; }
+      if (d.menu === 'moves' || d.menu === 'cosmetics' || d.menu === 'play' || (d.menu === 'settings' && !d.mode) || (d.menu === 'class' && !d.started)) { e.preventDefault(); openMenu('main'); return; }
       if (d.menu) { e.preventDefault(); openMenu(null); return; }
       // (Esc with the mouse free opens the menu.)
       if (d.mode && document.pointerLockElement !== canvas) { e.preventDefault(); openMenu('main'); return; }
@@ -2554,7 +2708,7 @@ function csRender(box, api) {
       if (!e.repeat && !d.menu) abilityPressed = true; return; // Dash or Magic Jump
     }
     if (e.code === 'KeyR' && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); if (!d.menu && !e.repeat) startReload(); return; }
-    if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!d.menu && klass().scope) scoped = true; return; } // hold to zoom, like right click
+    if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!d.menu) scoped = true; return; } // hold to aim down sights, like right click
     if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!e.repeat && !d.menu) crouchPressed = true; return; }
     if (castle && !d.menu && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (e.code === 'KeyE') { e.preventDefault(); if (!e.repeat) toggleQuiz(); return; }
@@ -2611,7 +2765,7 @@ function csRender(box, api) {
     if (d.menu || quiz) return;
     if (document.pointerLockElement === canvas) {
       if (e.button === 0) startFiring();
-      else if (e.button === 2 && klass().scope) scoped = true;
+      else if (e.button === 2) scoped = true;
       return;
     }
     if (e.button === 0 && canvas.requestPointerLock) {
@@ -2717,7 +2871,7 @@ function csRender(box, api) {
     const len = Math.hypot(mx, mz);
     if (len > 1) { mx /= len; mz /= len; }
     mx *= CS_STRAFE; // sideways is a bit slower
-    const speed = (p.crouch ? CS_CROUCH_SPEED : CS_WALK) * (zoom > 0.5 ? 0.55 : 1); // m/s, slower while zoomed in
+    const speed = (p.crouch ? CS_CROUCH_SPEED : CS_WALK) * (zoom > 0.5 ? (klass().scope ? 0.55 : 0.75) : 1); // m/s, slower while zoomed in (aiming down sights, a bit slower)
     const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
     const wx = (mx * cos + mz * sin), wz = (mx * sin - mz * cos); // the held direction, in the world
 
@@ -2778,7 +2932,8 @@ function csRender(box, api) {
     }
     const foeBoxes = e => csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z);
     const upNow = upFoes();
-    const moved = csStep(p, upNow.length ? solids.concat(...upNow.map(foeBoxes)) : solids, vx, vz, dt, solids.ladders);
+    const upAllies = allies.filter(a => a.state === 'up');
+    const moved = csStep(p, upNow.length || upAllies.length ? solids.concat(...upNow.map(foeBoxes), ...upAllies.map(foeBoxes)) : solids, vx, vz, dt, solids.ladders);
     if (p.slide && (p.slide.t >= CS_SLIDE_S || !p.ground || moved < slideSpeed * dt * 0.3)) p.slide = null; // done, off an edge, or hit something
     if (p.ground) p.usedDouble = false;
     // Stay inside the arena (a dash or fling could otherwise clear the outer walls).
@@ -2801,6 +2956,7 @@ function csRender(box, api) {
     if (castle && !d.menu && !d.over) {
       d.fightTime += dt;
       const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor, route: (e, to) => csNavSteer(nav, e, to) };
+      const allyBrain = tdm ? { sight: CS_STEALER.sight, ignore: false, goal: goalFor, route: (e, to) => csNavSteer(allyNav, e, to) } : null;
       // Your speed (for guessing where you went), footsteps (not crouched), and the roles.
       if (dt > 0) { pv.x += ((p.x - pv.px) / dt - pv.x) * Math.min(1, dt * 6); pv.z += ((p.z - pv.pz) / dt - pv.z) * Math.min(1, dt * 6); }
       pv.px = p.x; pv.pz = p.z;
@@ -2810,31 +2966,82 @@ function csRender(box, api) {
       const yoursNow = d.stacks.filter(st => st.owner === 'player').length;
       if (capture && yoursNow > (pv.yours || 0)) for (const e of foes) if (e.mode === 'take' && !(e.goal && e.goal.stack && e.goal.stack.take > 0)) { e.mode = null; e.goal = null; }
       pv.yours = yoursNow;
+      // Team Deathmatch: each enemy goes after the nearest of you and your teammates it can see
+      // (looked at again every 0.3 s), you when it sees no one.
+      const theirTargets = tdm ? (out ? [] : [p]).concat(upAllies) : null;
       foes.forEach(e => {
         if (e.state === 'up') {
+          let tgt = p;
+          if (tdm) {
+            if ((e.pickIn = (e.pickIn || 0) - dt) <= 0 || !e.tgt || (e.tgt !== p && e.tgt.state !== 'up') || (e.tgt === p && out)) {
+              e.pickIn = 0.3;
+              e.tgt = pickTarget(e, theirTargets) || (out ? nearestOf(e, upAllies) : p) || p;
+            }
+            tgt = e.tgt;
+          }
+          const tb = bodyOf(tgt), gone = tgt === p && out; // (you, knocked out: no one to go after)
           const others = upNow.filter(o => o !== e).map(foeBoxes);
-          const blockers = solids.concat(out ? [] : csPlayerBox(p, false), ...others);
-          const shot = csStepEnemy(e, p, solids, blockers, dt, brain);
+          const blockers = solids.concat(out ? [] : csPlayerBox(p, false), ...others, ...upAllies.map(foeBoxes));
+          const x0 = e.x, z0 = e.z;
+          const shot = csStepEnemy(e, tb, solids, blockers, dt, gone === brain.ignore ? brain : { ...brain, ignore: gone });
+          if (dt > 0) { e.mvx = (e.x - x0) / dt; e.mvz = (e.z - z0) / dt; }
           const c = cellOf(e); if (c) c.checked = d.fightTime; // (it has looked here)
           if (e.lastSeen === e.clock && e.hintAt !== e.clock) {
-            // It sees you: which way you're going, and (now and then) a callout to the others near it.
-            e.lastVX = pv.x; e.lastVZ = pv.z;
+            // It sees you (or a teammate of yours): which way they're going, and (now and then) a callout to the others near it.
+            e.lastVX = tb.vx || 0; e.lastVZ = tb.vz || 0;
+            if (tgt === p) { e.lastVX = pv.x; e.lastVZ = pv.z; }
             if (e.clock - (e.calledAt ?? -99) > 1.5) {
               e.calledAt = e.clock;
               for (const o of foes) {
                 if (o === e || o.state !== 'up' || flatDist(o, e) > 35) continue;
-                if (o.role === 'capture' && o.mode === 'take' && flatDist(o, p) > 18) continue; // (busy winning)
-                hint(o, p, 3);
+                if (o.role === 'capture' && o.mode === 'take' && flatDist(o, tb) > 18) continue; // (busy winning)
+                hint(o, tb, 3);
               }
             }
           }
-          if (shot && !out) enemyThrow(shot, e);
+          if (shot && !gone) { enemyThrow(shot, e); if (tdm) noise(e, 24, 4, allies); }
           if (e.magicAt) { burstFx(e.magicAt); e.magicAt = null; } // its magic jump (moves only it)
         } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack) {
           const at = farthest(CS_STEALER.enemies, upFoes()); // back in their spawn room
           Object.assign(e, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility())); // a new class and ability each time
         }
       });
+      // Team Deathmatch: your teammates. They play like the enemies (seeing, hearing, sweeping the
+      // castle area by area), but for your side: after the nearest enemy they can see.
+      allies.forEach(a => {
+        if (a.state === 'up') {
+          if ((a.pickIn = (a.pickIn || 0) - dt) <= 0 || !a.tgt || a.tgt.state !== 'up') {
+            a.pickIn = 0.3;
+            a.tgt = pickTarget(a, upNow) || nearestOf(a, upNow);
+          }
+          const tb = a.tgt ? bodyOf(a.tgt) : { x: CS_STEALER.enemies[0].x, y: CS_STEALER.enemies[0].y, z: CS_STEALER.enemies[0].z };
+          const blockers = solids.concat(out ? [] : csPlayerBox(p, false), ...upAllies.filter(o => o !== a).map(foeBoxes), ...upNow.map(foeBoxes));
+          const x0 = a.x, z0 = a.z;
+          const shot = csStepEnemy(a, tb, solids, blockers, dt, { ...allyBrain, ignore: !a.tgt });
+          if (dt > 0) { a.mvx = (a.x - x0) / dt; a.mvz = (a.z - z0) / dt; }
+          const c = cellOf(a); if (c) c.allyChecked = d.fightTime;
+          if (a.lastSeen === a.clock && a.hintAt !== a.clock && a.tgt) {
+            a.lastVX = tb.vx || 0; a.lastVZ = tb.vz || 0;
+            if (a.clock - (a.calledAt ?? -99) > 1.5) {
+              a.calledAt = a.clock;
+              for (const o of allies) if (o !== a && o.state === 'up' && flatDist(o, a) < 35) hint(o, tb, 3);
+            }
+          }
+          if (shot && a.tgt) { enemyThrow(shot, a); noise(a, 24, 4); }
+          if (a.magicAt) { burstFx(a.magicAt); a.magicAt = null; }
+        } else if (a.state === 'down' && (a.downFor += dt) >= CS_STEALER.enemyBack) {
+          const at = farthest(CS_TDM_ALLY_SPOTS, upFoes()); // back in your spawn room
+          Object.assign(a, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), { team: 'player', role: 'hunt' });
+        }
+      });
+      // Team Deathmatch: every knockout costs its team a life; a team with none left loses.
+      if (tdm) {
+        for (const b of foes.concat(allies)) if (b.state !== 'up' && !b.counted) {
+          b.counted = true;
+          const side = b.team === 'player' ? 'player' : 'enemy';
+          d.lives[side] = Math.max(0, d.lives[side] - 1);
+        }
+      }
       // Capture the Card: enemies capture a flag by standing at it (not while you're there too);
       // each side scores for the flags it holds; when time's up, the most points wins.
       if (capture) {
@@ -2874,6 +3081,7 @@ function csRender(box, api) {
       // You: knocked out at 0 health, back after a few seconds where enemies are fewest.
       if (!out && d.myHp <= 0) {
         d.downT = CS_STEALER.respawn; d.knockouts++;
+        if (tdm) d.lives.player = Math.max(0, d.lives.player - 1);
         closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false;
       } else if (out && (d.downT -= dt) <= 0) {
         d.downT = 0;
@@ -2897,17 +3105,24 @@ function csRender(box, api) {
         }
         return true;
       });
+      if (tdm && !d.over && (d.lives.player === 0 || d.lives.enemy === 0)) {
+        d.over = d.lives.enemy === 0 ? 'win' : 'lose';
+        endAt = now + 1.4; firing = false;
+        news(d.over === 'win' ? 'The enemies are out of lives: your team wins!' : 'Your team is out of lives', d.over === 'win' ? 'good' : 'bad');
+      }
       stepQuiz();
     }
     if (d.over && !d.endShown && now >= endAt) openMenu('end');
 
     // Zooming (only the sniper has a scope).
-    const wantZoom = scoped && !!k.scope && !d.menu;
-    zoom = Math.max(0, Math.min(1, zoom + (wantZoom ? dt : -dt) / 0.15));
-    scopeBtn.hidden = !coarse || !k.scope;
+    const wantZoom = scoped && !d.menu && !(d.downT > 0);
+    zoom = Math.max(0, Math.min(1, zoom + (wantZoom ? dt : -dt) / (k.scope ? 0.15 : 0.12)));
+    scopeBtn.hidden = !coarse || !d.mode;
+    if (scopeBtn.textContent !== (k.scope ? 'Scope' : 'Aim')) scopeBtn.textContent = k.scope ? 'Scope' : 'Aim';
     scopeBtn.setAttribute('aria-pressed', String(scoped));
-    scope.hidden = zoom < 0.9;
-    wrap.classList.toggle('zoomed', zoom >= 0.9);
+    scope.hidden = !k.scope || zoom < 0.9;
+    wrap.classList.toggle('zoomed', !!k.scope && zoom >= 0.9);
+    wrap.classList.toggle('aiming', !k.scope && zoom > 0.5); // aiming down sights: the hands come in
     wrap.classList.toggle('no-cross', !!k.scope); // the sniper only aims through its scope
 
     // Throwing, and spread settling back.
@@ -2936,14 +3151,15 @@ function csRender(box, api) {
       const lean = csStepDummy(d.dummy, dt), ax = d.dummy.axis;
       items.push(['dummy', CS_MAT.multiply(CS_MAT.translate(D.x, 0, D.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean))]);
     }
-    for (const e of foes) {
+    for (const e of allies.length ? foes.concat(allies) : foes) {
+      const enemyColor_ = e.team === 'player' ? accent : enemyColor; // (your teammates in your color)
       // An enemy: body turned to its yaw, leaning when hit or falling; legs swing as it walks.
       const lean = d.menu ? csStepDummy(e, 0) : csStepDummy(e, dt), ax = e.axis;
       const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw));
       const swing = Math.sin(e.stride) * 0.6 * e.legs;
-      items.push(['enemy', base, enemyColor]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor]);
+      items.push(['enemy', base, enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor_]);
     }
     if (castle) for (const pk of d.packs) {
       const age = d.fightTime - pk.born;
@@ -2964,9 +3180,21 @@ function csRender(box, api) {
       if (!c.stuck && c.foe && !d.menu) {
         // An enemy's card on its way: does it pass through you this frame?
         const f = c.foe, s1 = Math.min(f.end, f.end * Math.min(1, (c.t + dt) / c.dur));
-        if (!d.over && !(d.downT > 0) && s1 > f.s) {
-          const hit = csRay(CS_VEC.add(f.eye, f.dir, f.s), f.dir, [], meBoxes);
-          if (hit.what === 'player' && hit.t <= s1 - f.s) { hurtMe(f.damage); cards.splice(i, 1); continue; }
+        // (Team Deathmatch: a teammate's card hits enemies; an enemy's hits you or a teammate. No one hits their own side.)
+        const marks = f.team === 'player' ? foes.filter(e => e.state === 'up').map(e => ({ id: e, boxes: foeBoxes(e) }))
+          : (d.downT > 0 ? [] : meBoxes).concat(allies.filter(a => a.state === 'up').map(a => ({ id: a, boxes: foeBoxes(a) })));
+        if (!d.over && s1 > f.s && marks.length) {
+          const hit = csRay(CS_VEC.add(f.eye, f.dir, f.s), f.dir, [], marks);
+          if (hit.what !== null && hit.t <= s1 - f.s) {
+            if (hit.what === 'player') hurtMe(f.damage);
+            else {
+              const who = hit.what;
+              csHitDummy(who, f.damage, f.dir);
+              who.alert = 4; who.lastX = f.by.x; who.lastY = f.by.y; who.lastZ = f.by.z; who.lastSeen = who.clock; // (now it's after whoever threw it)
+              who.flinch = true;
+            }
+            cards.splice(i, 1); continue;
+          }
         }
         f.s = s1;
       }
@@ -2980,7 +3208,11 @@ function csRender(box, api) {
         }
       } else if (now >= c.until) { cards.splice(i, 1); continue; }
       const t = Math.min(1, c.t / c.dur);
-      const at = CS_VEC.add(c.from, CS_VEC.add(c.to, c.from, -1), t);
+      const at = c.path ? c.path(t) : CS_VEC.add(c.from, CS_VEC.add(c.to, c.from, -1), t);
+      if (c.still) { // (a kill effect's card that stands, facing a way, rather than spinning)
+        items.push(['card', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, -c.yaw), CS_MAT.rotate(0, 0, 1, c.roll || 0), CS_MAT.rotate(1, 0, 0, c.tilt || 0)), c.color]);
+        continue;
+      }
       if (c.look === 'brick') // (flies long side first, pointing the way it goes, without spinning)
         items.push(['brick', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, -c.yaw), CS_MAT.rotate(1, 0, 0, c.pitch)), c.color]);
       else items.push([c.look === 'double' ? 'card2' : 'card', CS_MAT.chain(CS_MAT.translate(...at), CS_MAT.rotate(0, 1, 0, -c.yaw + c.spin), CS_MAT.rotate(1, 0, 0, 0.08)), c.color]);
@@ -3023,6 +3255,17 @@ function csRender(box, api) {
         bar.firstChild.style.width = `${target.hp / target.max * 100}%`;
       }
     });
+    allies.forEach((a, i) => { // your teammates' health, in your color
+      let top = a.state === 'up' ? csProject(vp, [a.x, a.y + 2.25, a.z], cw, ch) : null;
+      if (top && (Math.hypot(a.x - eye[0], a.y - eye[1], a.z - eye[2]) > 45 || ![0.5, 1.2, 1.75].some(hgt => canSee([a.x, a.y + hgt, a.z])))) top = null;
+      const bar = allyBars[i];
+      bar.hidden = !top;
+      if (top) {
+        bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
+        bar.firstChild.style.width = `${a.hp / a.max * 100}%`;
+        bar.firstChild.style.background = `rgb(${accent.map(v => Math.round(v * 255)).join(',')})`;
+      }
+    });
     if (castle) {
       // Each stack's (or flag's) label (seen through walls, so you can find them): how far along you are.
       d.stacks.forEach((st, i) => {
@@ -3058,6 +3301,9 @@ function csRender(box, api) {
           h('span', { className: 'cs-score' }, h('b', { className: 'mine' }, String(Math.floor(d.score.player))), ' : ', h('b', { className: 'theirs' }, String(Math.floor(d.score.enemy)))),
           h('span', { className: 'cs-clock' + (secs <= 30 ? ' low' : '') }, `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`),
           ...d.stacks.map(st => h('span', { className: 'cs-pip' + (st.owner ? ` ${st.owner}` : ''), title: st.where })));
+      } else if (tdm) { // each team's lives left
+        stealHud.replaceChildren(h('span', {}, 'Lives'),
+          h('span', { className: 'cs-score cs-lives' }, h('b', { className: 'mine' }, String(d.lives.player)), ' : ', h('b', { className: 'theirs' }, String(d.lives.enemy))));
       } else stealHud.replaceChildren(h('span', {}, `Stacks ${mine}/${d.stacks.length}`),
         ...d.stacks.map(st => h('span', { className: 'cs-pip' + (st.owner ? ` ${st.owner}` : '') })));
       // At a stack: how to take a card.

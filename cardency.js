@@ -24,10 +24,12 @@ const CARDENCY = {
   winBonus: 5,
 };
 
-// Cosmetics, in three slots (see cosmetics.js and playOutcome in games.js for how they look):
+// Cosmetics, in four slots (see cosmetics.js, playOutcome in games.js, and killFx in shooter.js
+// for how they look):
 //   finish:  a coat on the class color (top bar, color dot, class buttons, text boxes, flash cards)
 //   pattern: a design in the class color (top bar, page background, class buttons, flash cards)
 //   win:     the celebration when a game with the class's cards is won
+//   kill:    Card Shooter's effect where an enemy you knock out stood (bought in its menu)
 // The first of each slot is the free default. Each costs more than the one before it.
 const COSMETICS = [
   { id: 'plain', slot: 'finish', name: 'Plain', price: 0, note: 'The class color as it is.' },
@@ -45,11 +47,15 @@ const COSMETICS = [
   { id: 'petals', slot: 'win', name: 'Petal shower', price: 500, note: 'Petals in the class color drift down.' },
   { id: 'coins', slot: 'win', name: 'Coin rain', price: 800, note: 'Spinning Cardency coins rain down.' },
   { id: 'fireworks', slot: 'win', name: 'Fireworks', price: 1500, note: 'Fireworks burst in the class color and gold.' },
+  { id: 'burst', slot: 'kill', name: 'Card Burst', price: 0, note: 'Cards burst out in your class color, with a flash.' },
+  { id: 'cyclone', slot: 'kill', name: 'Card Cyclone', price: 400, note: 'Cards spin up into a little whirlwind and blow away.' },
+  { id: 'royal', slot: 'kill', name: 'Royal Flush', price: 1000, note: 'Five gold cards rise and fan out like a winning hand, in a gold flash.' },
 ];
-const COSMETIC_SLOTS = { finish: 'plain', pattern: 'none', win: 'confetti' }; // slot -> its free default
+const COSMETIC_SLOTS = { finish: 'plain', pattern: 'none', win: 'confetti', kill: 'burst' }; // slot -> its free default
 const FINISHES = COSMETICS.filter(c => c.slot === 'finish');
 const PATTERNS = COSMETICS.filter(c => c.slot === 'pattern');
 const WIN_EFFECTS = COSMETICS.filter(c => c.slot === 'win');
+const KILL_EFFECTS = COSMETICS.filter(c => c.slot === 'kill');
 
 const Cardency = (() => {
   const KEY = 'carduretor_cardency';
@@ -156,6 +162,7 @@ const Cardency = (() => {
   const finishOf = cls => using(cls, 'finish');
   const patternOf = cls => using(cls, 'pattern');
   const winEffectOf = cls => using(cls, 'win');
+  const killEffectOf = cls => using(cls, 'kill');
 
   function setSlot(m, id) {
     const { slot } = BY_ID.get(id);
@@ -267,5 +274,5 @@ const Cardency = (() => {
     setTimeout(() => el.remove(), 2000); // in case animations are off
   }
 
-  return Object.assign(api, { earn, transfer, balance, rows, applyServer, reset, owned, using, finishOf, patternOf, winEffectOf, choose, buy, badge, coin, float });
+  return Object.assign(api, { earn, transfer, balance, rows, applyServer, reset, owned, using, finishOf, patternOf, winEffectOf, killEffectOf, choose, buy, badge, coin, float });
 })();

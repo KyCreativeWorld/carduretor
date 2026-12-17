@@ -287,7 +287,7 @@ test('wallet: bad rows are skipped, numbers cleaned', () => {
   api.mergeWallet_(rows, [null, 'x', W('Bio', '', 5, 0), W('Bio', 'd', -4, 'abc'), W('Bio', 'e', 2.9, 1e12), W('Bio', 'f', 0, 0)], NOW);
   assert.strictEqual(rows.length, 1);
   assert.deepStrictEqual([rows[0].device, rows[0].earned, rows[0].spent], ['e', 2, 1e9]);
-  assert.strictEqual(JSON.stringify(api.walletToRow_(rows[0])), JSON.stringify(['Bio', 'e', 2, 1e9, NOW, '', '', '', '', '', '', '']));
+  assert.strictEqual(JSON.stringify(api.walletToRow_(rows[0])), JSON.stringify(['Bio', 'e', 2, 1e9, NOW, '', '', '', '', '', '', '', '', '']));
 });
 
 test('wallet: cosmetics combine, and the newest finish choice wins', () => {
@@ -323,8 +323,21 @@ test('wallet: the win effect slot syncs like the others', () => {
   api.mergeWallet_(rows, [{ class: 'Bio', device: 'phone', earned: 900, spent: 750, owned: ['petals'], win: 'petals', win_at: T(4) }], NOW);
   assert.deepStrictEqual([rows[0].win, rows[0].owned.join()], ['petals', 'balloons,petals']);
   const out = api.walletToRow_(rows[0]);
-  assert.strictEqual(out.length, 12);
+  assert.strictEqual(out.length, 14);
   assert.strictEqual(JSON.stringify([out[10], out[11]]), JSON.stringify(['petals', T(4)]));
+});
+
+test('wallet: the kill effect slot (Card Shooter) syncs like the others', () => {
+  const rows = api.walletFromRows_([['Bio', 'phone', 900, 400, T(1), 'cyclone', '', '', '', '', '', '', 'cyclone', T(2)]], 2);
+  assert.deepStrictEqual([rows[0].kill, rows[0].kill_at], ['cyclone', T(2)]);
+  api.mergeWallet_(rows, [{ class: 'Bio', device: 'phone', earned: 1500, spent: 1400, owned: ['royal'], kill: 'royal', kill_at: T(4) }], NOW);
+  assert.deepStrictEqual([rows[0].kill, rows[0].owned.join()], ['royal', 'cyclone,royal']);
+  const out = api.walletToRow_(rows[0]);
+  assert.strictEqual(JSON.stringify([out[12], out[13]]), JSON.stringify(['royal', T(4)]));
+  // a kill effect choice alone (no Cardency yet) still makes a row
+  const fresh = [];
+  api.mergeWallet_(fresh, [{ class: 'Chem', device: 'phone', earned: 0, spent: 0, owned: [], kill: 'burst', kill_at: T(5) }], NOW);
+  assert.strictEqual(fresh.length, 1);
 });
 
 let failed = 0;

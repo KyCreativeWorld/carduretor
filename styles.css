@@ -3472,6 +3472,7 @@ button.td-close {
   box-shadow: 0 0 12px rgba(255, 250, 250, 0.8);
   animation: cs-kill-ring 0.5s ease-out forwards;
 }
+.cs-kill-ring.gold::before { border-color: #ffd25e; box-shadow: 0 0 16px rgba(255, 210, 94, 0.9); }
 @keyframes cs-kill-ring {
   0% { opacity: 1; scale: 0.2; }
   100% { opacity: 0; scale: 2.2; }
@@ -3695,6 +3696,10 @@ button.td-close {
   width: calc(var(--hand-w) * 0.82);
 }
 .cs-hand-box.left.phone { left: 34%; }
+/* Aiming down sights: the hands come in toward the middle, a little lower. */
+.cs-hand-box, .cs-hand-box.left { transition: right 0.12s ease-out, left 0.12s ease-out, bottom 0.12s ease-out; }
+.cs-wrap.aiming .cs-hand-box:not(.left) { right: 30%; bottom: -4%; }
+.cs-wrap.aiming .cs-hand-box.left { left: 30%; bottom: -4%; }
 .cs-hand-box.left[hidden] { display: none; }
 .cs-hand-box.left .cs-deck { transform: scaleX(-1) rotate(-8deg); transform-origin: bottom center; }
 
@@ -3806,6 +3811,9 @@ button.td-close {
 
 .cs-hp[hidden], .cs-dmg[hidden] { display: none; }
 
+/* Team Deathmatch: your teammates' health (filled in your class color) is a little smaller. */
+.cs-hp.ally { width: 56px; height: 5px; }
+
 .cs-hp-fill {
   height: 100%;
   background: #6fcf6a;
@@ -3816,7 +3824,9 @@ button.td-close {
   position: absolute;
   left: 0;
   top: 0;
-  font-weight: 800;
+  /* Trebuchet MS, or the nearest humanist sans the device has (it isn't on every phone). */
+  font-family: 'Trebuchet MS', 'Lucida Grande', 'Lucida Sans Unicode', 'Lucida Sans', 'Segoe UI', Tahoma, 'Fira Sans', 'Noto Sans', sans-serif;
+  font-weight: 700;
   font-size: 1.35rem;
   color: #FFFAFA;
   text-shadow: 0 0 3px #000, 0 2px 2px rgba(0, 0, 0, 0.7);
@@ -3864,6 +3874,45 @@ button.td-close {
 }
 
 .cs-menu[hidden] { display: none; }
+
+/* A kill effect preview: the menu steps aside while it plays. */
+.cs-menu.previewing { opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+
+/* Cosmetics: the kill effects, each with Preview and Buy / Use. */
+.cs-cos-head {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin-top: auto;
+}
+.cs-cos-head h3 { margin: 0; }
+.cs-cos-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+  width: min(100%, 560px);
+}
+.cs-cos {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 12px;
+  border: 2px solid rgba(255, 250, 250, 0.25);
+  background: rgba(77, 70, 74, 0.6);
+}
+.cs-cos.using { border-color: #FFFAFA; }
+.cs-cos-info { display: flex; flex-direction: column; gap: 0.15rem; flex: 1; min-width: 0; }
+.cs-cos-name { font-weight: 700; }
+.cs-cos-note { font-size: 0.85rem; opacity: 0.8; }
+.cs-cos-actions { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
+.cs-cos-using { font-weight: 700; font-size: 0.85rem; padding: 0 0.4rem; }
+@media (max-width: 520px) {
+  .cs-cos { flex-direction: column; align-items: stretch; }
+  .cs-cos-actions { justify-content: flex-end; }
+}
 
 .cs-menu h3 { margin: 0; }
 
