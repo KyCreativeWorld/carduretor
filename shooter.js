@@ -39,25 +39,25 @@ const CS_CLASSES = [
   {
     id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 10, head: 12,
     interval: 0.06, auto: true, spread: 0.01, bloom: 0.003, maxSpread: 0.035, ads: 1.25,
-    ammo: 52, reload: 1.6, look: 'twin',
+    ammo: 52, reload: 1.2, look: 'twin',
     note: 'Sprays cards like an SMG from a half deck in each hand. Hold to throw; the spray widens a little the longer you hold.',
   },
   {
     id: 'heavy', name: 'Heavy Handed Player', kind: 'Sniper', damage: 75, head: 150,
     interval: 1.5, auto: false, spread: 0, bloom: 0, maxSpread: 0, scope: 4,
-    ammo: 6, reload: 2.4, look: 'brick',
+    ammo: 6, reload: 1.8, look: 'brick',
     note: 'A sniper: a thick deck that fires 8 cards at once per click, dead on. No crosshair: zoom in (hold right click or V, or tap Scope) to aim.',
   },
   {
     id: 'poker', name: 'Poker Face', kind: 'AR', damage: 15, head: 18,
     interval: 0.1, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018, ads: 1.4,
-    ammo: 26, reload: 1.8, look: 'double',
+    ammo: 26, reload: 1.3, look: 'double',
     note: 'An AR: two cards per throw, very accurate, drifts slightly if you hold it.',
   },
   {
     id: 'deliberate', name: 'Deliberate Dealer', kind: 'Rifle', damage: 22, head: 25,
     interval: 0.2, auto: true, spread: 0.002, bloom: 0.002, maxSpread: 0.018, ads: 1.6,
-    ammo: 26, reload: 2.4, look: 'double',
+    ammo: 26, reload: 1.8, look: 'double',
     note: 'A heavier AR: slower throws that hit harder, and a longer reload.',
   },
 ];
@@ -75,7 +75,7 @@ const CS_ABILITIES = [
 ];
 const CS_ABILITY_KEY = 'carduretor_shooter_ability';
 const csAbility = id => CS_ABILITIES.find(a => a.id === id) || CS_ABILITIES[2];
-const CS_DASH_SPEED = 26, CS_DASH_S = 0.16;  // m/s; how long the burst lasts
+const CS_DASH_SPEED = 26, CS_DASH_S = 0.25;  // m/s; how long the burst lasts (about 6.5 m, then easing out)
 const CS_MAGIC_SPEED = 32;   // m/s the magic card flies
 const CS_MAGIC_RANGE = 40;   // it bursts only on something within this
 const CS_MAGIC_RADIUS = 6;   // you're flung if you're this near the burst
@@ -163,13 +163,14 @@ const CS_RADIUS = 0.35;   // how wide the player is
 const CS_STEP = 0.4;      // ledges this low are stepped up onto
 // Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
 // snappy (a jump is about 1 m high and lasts about 0.6 s).
-const CS_WALK = 8, CS_JUMP = 7.4, CS_GRAVITY = 26;
+const CS_WALK = 8, CS_JUMP = 7.9, CS_GRAVITY = 26; // (a jump, or a double jump's second, rises about 1.2 m)
 const CS_STRAFE = 0.85; // moving sideways is a bit slower than forward and back
 // Crouching (C while standing still) and sliding (C while moving). A slide shoots you along the
 // way you were moving, fast at first and slowing down; you can't steer it. It ends by itself,
 // on running into something or off an edge, or at once with C again or a jump (which jumps).
 const CS_CROUCH_EYE = 1.0, CS_CROUCH_SPEED = 4;
 const CS_SLIDE_SPEED = 17, CS_SLIDE_END = 7, CS_SLIDE_S = 0.8; // m/s at the start and end; seconds
+const CS_SLIDE_JUMP = 0.3; // a slide jump goes up to this much faster up (about 1.6 to 2 m high, not 1.2)
 const CS_STAND_H = 1.8, CS_CROUCH_H = 1.2; // how tall you are to cards
 const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
 const CS_FIGHT_PLAYER = { x: 0, z: 22, yaw: 0 };     // Fight: the two sides of the arena
@@ -978,7 +979,7 @@ const CS_ENEMY = {
   damage: 7,
   speed: 70,       // m/s its cards fly: they take time to reach you, and only hurt if they do
   ammo: 26,        // throws before it stops to reload
-  reload: 1.8,     // seconds a reload takes
+  reload: 1.3,     // seconds a reload takes
   look: 'double',  // what its throws look like (see CS_CLASSES)
 };
 // Card Stealer's enemies each throw like one of the classes, picked at random whenever one
@@ -988,10 +989,10 @@ const CS_ENEMY = {
 // direction dodges them): counting reloads, each lands about 15 damage a second on someone at
 // the range it likes (up close for the SMG, far off for the sniper).
 const CS_ENEMY_CLASSES = {
-  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.095, speed: 60, near: 4, far: 10, ammo: 52, reload: 1.6, look: 'single' },
+  speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.06, damage: 3, spread: 0.095, speed: 60, near: 4, far: 10, ammo: 52, reload: 1.2, look: 'single' },
   poker: { ...CS_ENEMY, kind: 'AR' },
-  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.055, speed: 80, near: 8, far: 18, reload: 2.4 },
-  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.022, speed: 120, near: 12, far: 26, react: 1, ammo: 6, reload: 2.4, look: 'brick' },
+  deliberate: { ...CS_ENEMY, kind: 'Rifle', interval: 0.2, damage: 10, spread: 0.055, speed: 80, near: 8, far: 18, reload: 1.8 },
+  heavy: { ...CS_ENEMY, kind: 'Sniper', interval: 1.5, damage: 30, spread: 0.022, speed: 120, near: 12, far: 26, react: 1, ammo: 6, reload: 1.8, look: 'brick' },
 };
 const csRandomEnemyClass = () => { const ids = Object.keys(CS_ENEMY_CLASSES); return ids[Math.floor(Math.random() * ids.length)]; };
 // They get a random movement ability too (see csStepEnemy for how each uses it).
@@ -1210,6 +1211,14 @@ vec2 bricks(vec2 q, float w, float h) {
 }
 void main() {
   vec3 c = vCol;
+  if (vKind > 8.5 && vKind < 9.5) {
+    // A spawn room's barrier: see-through, in its team's color, with a faint grid (every half
+    // meter) and a brighter band at the bottom, so it reads as a wall you can see through.
+    float grid = max(line(vUv.x * 2.0, 0.05), line(vUv.y * 2.0, 0.05));
+    float foot = 1.0 - smoothstep(0.0, 0.35, vUv.y);
+    gl_FragColor = vec4(mix(c, vec3(1.0), 0.35 * grid + 0.3 * foot), 0.22 + 0.4 * grid + 0.35 * foot);
+    return;
+  }
   if (vKind < 0.5) {
     // Floor: a tile grid, with the class color every 8 m.
     float minor = max(line(vUv.x, 0.03), line(vUv.y, 0.03));
@@ -1264,6 +1273,7 @@ void main() {
   gl_FragColor = vec4(c, 1.0);
 }`;
 
+const CS_SEE_THROUGH = new Set(['barrier']); // meshes drawn see-through (see csGl's draw)
 // `dim`: the height below which things are drawn darker (the tunnels; far below for no tunnels).
 function csGl(canvas, meshes, accent, { dim = -100 } = {}) {
   const gl = canvas.getContext('webgl', { antialias: true }) || canvas.getContext('experimental-webgl');
@@ -1326,7 +1336,15 @@ function csGl(canvas, meshes, accent, { dim = -100 } = {}) {
       const vp = CS_MAT.multiply(proj, CS_MAT.look(eye, f));
       gl.uniformMatrix4fv(uViewProj, false, vp);
       gl.uniform3fv(uEye, eye);
-      for (const [name, model, cardColor] of items) drawMesh(gpu[name], model, cardColor);
+      // See-through things (the spawn rooms' barriers) last, blended over the rest, from both sides.
+      for (const [name, model, cardColor] of items) if (!CS_SEE_THROUGH.has(name)) drawMesh(gpu[name], model, cardColor);
+      const clear = items.filter(([name]) => CS_SEE_THROUGH.has(name));
+      if (clear.length) {
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false); gl.disable(gl.CULL_FACE);
+        for (const [name, model, cardColor] of clear) drawMesh(gpu[name], model, cardColor);
+        gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.disable(gl.BLEND);
+      }
       return vp;
     },
     // Free the GPU context (the screen is being rebuilt or left).
@@ -1516,7 +1534,7 @@ const CS_TOUCH_SPEED = 0.006;
 const CS_FOV = 75;
 // m/s, for the card you see fly. Only a picture: the hit is an instant, invisible shot, counted
 // the moment the card is thrown (by you or an enemy); the card just shows where it went.
-const CS_CARD_SPEED = 90;
+const CS_CARD_SPEED = 150; // m/s your thrown cards fly at (the sniper's twice that): just the look, the hit lands at once
 const CS_STUCK_S = 4;          // how long a card stays stuck where it landed
 const CS_DMG_MS = 1100;
 
@@ -1605,6 +1623,8 @@ function csRender(box, api) {
     h('span', { className: 'cs-me-num' }));
   const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
   const healFlash = h('div', { className: 'cs-heal', 'aria-hidden': 'true' });
+  const killVig = h('div', { className: 'cs-kill-vig', 'aria-hidden': 'true' }); // a glow round the edges when you get a kill (see killFx)
+  const dashLines = h('div', { className: 'cs-dash-lines', 'aria-hidden': 'true' }); // speed lines round the edges while you dash
   // The held deck(s): set by dressHands for the class (the SMG holds a half deck in each hand).
   let hand = null, handL = null;
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
@@ -1627,7 +1647,7 @@ function csRender(box, api) {
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
+    canvas, hurt, healFlash, killVig, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
@@ -1637,6 +1657,7 @@ function csRender(box, api) {
 
   const solids = csWorld(accent, { dummy: !fight && !castle, mode: d.mode });
   const enemyColor = csEnemyColor(accent); // the enemies' cards
+  const barriers = solids.filter(b => b.pass); // (the spawn rooms' doors)
   let gfx = null;
   try {
     gfx = csGl(canvas, {
@@ -1650,6 +1671,8 @@ function csRender(box, api) {
       card: csMesh(CS_CARD_PARTS, { bottoms: true }),
       card2: csMesh(CS_CARD2_PARTS, { bottoms: true }),
       brick: csMesh(CS_BRICK_PARTS, { bottoms: true }),
+      // The spawn rooms' barriers, see-through in their team's color (kind 9).
+      barrier: csMesh(barriers.map(b => ({ ...b, hidden: false, kind: 9, color: b.pass === 'player' ? accent : enemyColor })), { bottoms: true }),
     }, accent, { dim: castle ? CS_STEALER.roof : -100 });
   } catch (err) { console.error(err); }
   if (!gfx) {
@@ -2598,7 +2621,12 @@ function csRender(box, api) {
     numbers.push({ el, at, born: now, life: 600, rise: 0, center: false });
   };
   const GOLD = [1, 0.78, 0.25];
+  // The kill vignette's color, by kill effect: Card Burst white (like its ring), Card Cyclone a
+  // windy sky blue, Royal Flush gold.
+  const KILL_VIGNETTE = { burst: '255, 250, 250', cyclone: '94, 200, 255', royal: '255, 210, 94' };
   const killFx = (at, dir, id = Cardency.killEffectOf(playClass)) => {
+    killVig.style.setProperty('--kv', KILL_VIGNETTE[id] || KILL_VIGNETTE.burst);
+    killVig.classList.remove('on'); void killVig.offsetWidth; killVig.classList.add('on'); // (restart it)
     const chest = [at[0], at[1] + 1.2, at[2]];
     const flat = CS_VEC.norm([dir[0], 0, dir[2]]);
     if (id === 'cyclone') {
@@ -2886,7 +2914,22 @@ function csRender(box, api) {
     }
     crouchPressed = false;
     if (jumpBuffer > 0 && !d.menu && !d.over && !out) {
-      if (csJump(p)) { jumpBuffer = 0; p.slide = null; p.crouch = false; } // a jump ends a slide (and a crouch)
+      const sliding = p.slide;
+      if (csJump(p)) {
+        jumpBuffer = 0; p.slide = null; p.crouch = false; // a jump ends a slide (and a crouch)
+        if (sliding) {
+          // A slide jump keeps the slide's momentum: you carry on at its speed (held for a moment,
+          // then fading back to a walk, faster once you land), and the jump goes higher the faster
+          // you were sliding (half of CS_SLIDE_JUMP more at least, all of it at a slide's start).
+          const k01 = Math.min(1, sliding.t / CS_SLIDE_S);
+          const sp = CS_SLIDE_SPEED + (CS_SLIDE_END - CS_SLIDE_SPEED) * k01 * (2 - k01);
+          const len = Math.hypot(wx, wz), along = len > 0.05 ? Math.max(0, (wx * sliding.x + wz * sliding.z) / len) : 0;
+          const extra = Math.max(0, sp - CS_WALK * along); // (on top of the walk you're steering, if it's the same way)
+          p.boost = { vx: sliding.x * extra, vz: sliding.z * extra, t: 0, dur: 1.1, hold: 0.35 };
+          const rush = Math.max(0, Math.min(1, (sp - CS_SLIDE_END) / (CS_SLIDE_SPEED - CS_SLIDE_END))); // 1 at a slide's start, 0 at its end
+          p.vy = CS_JUMP * (1 + CS_SLIDE_JUMP * (0.5 + 0.5 * rush));
+        }
+      }
       else if (d.ability === 'double' && !p.ground && !p.usedDouble && !p.dash) {
         // Double Jump: a full jump from mid air, heading wherever you steer now.
         p.vy = CS_JUMP; p.usedDouble = true; p.boost = null; jumpBuffer = 0;
@@ -2900,6 +2943,7 @@ function csRender(box, api) {
         const { f } = view();
         p.dash = { x: f[0], y: f[1], z: f[2], t: 0 };
         p.slide = null; p.crouch = false; p.boost = null;
+        dashLines.classList.remove('on'); void dashLines.offsetWidth; dashLines.classList.add('on'); // (restart the streaks)
       } else throwMagic();
       abilityCool = csAbility(d.ability).cooldown;
     }
@@ -2915,7 +2959,8 @@ function csRender(box, api) {
     // A fling's extra speed, fading (faster once you've landed).
     if (p.boost) {
       p.boost.t += dt * (p.ground && p.boost.t > 0.08 ? 2.5 : 1);
-      const left = Math.max(0, 1 - p.boost.t / p.boost.dur), fade = left * left;
+      const hold = p.boost.hold || 0; // (a slide jump's: full speed for a moment before fading)
+      const left = Math.max(0, 1 - Math.max(0, p.boost.t - hold) / (p.boost.dur - hold)), fade = left * left;
       vx += p.boost.vx * fade; vz += p.boost.vz * fade;
       if (left <= 0) p.boost = null;
     }
@@ -3147,6 +3192,7 @@ function csRender(box, api) {
     // The dummy and the cards.
     const D = CS_DUMMY_AT;
     const items = [['world', CS_MAT.identity()]];
+    if (barriers.length) items.push(['barrier', CS_MAT.identity()]);
     if (!foes.length) {
       const lean = csStepDummy(d.dummy, dt), ax = d.dummy.axis;
       items.push(['dummy', CS_MAT.multiply(CS_MAT.translate(D.x, 0, D.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean))]);
