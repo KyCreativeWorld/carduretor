@@ -1,8 +1,8 @@
 // Card Shooter: a first person 3D arena where you throw playing cards. A pixel art deck sits in
 // the bottom right of the view. Each class throws like a kind of gun (SMG, sniper, AR): how
 // often, how hard, how accurately. A practice dummy stands in the arena:
-// it has CS_DUMMY_HP health, falls over at 0 and gets back up. Damage numbers fade in and out
-// where a card hits. A settings menu sets look sensitivity and the crosshair.
+// it has CS_DUMMY_HP health, falls over at 0 and gets back up. Damage numbers pop in where a card hits
+// (the moment it's thrown) and fade out. A settings menu sets look sensitivity and the crosshair.
 //   Computer: click the view to take the mouse, then click to throw (hold to keep throwing with
 //             the SMG and AR); right click or V (hold) zooms the sniper. WASD or the arrow keys move,
 //             the mouse looks, Space jumps, C slides (when moving) or crouches, Shift or Q
@@ -13,7 +13,7 @@
 //             zooms the sniper.
 // Modes: Test (a dummy), and under Play: Duel (one enemy; 'fight' in the code) and Card Stealer (a castle
 // on three levels, with tunnels, ground and walls: steal three card stacks by answering flash cards at them,
-// past five roaming enemies, who drop health packs; E at a stack shows a card, 1-4 answers it, F flips it;
+// past roaming enemies (5, or 1 to 10 as set), who drop health packs; E at a stack shows a card, 1-4 answers it, F flips it;
 // walk into a ladder to climb it).
 // A thrown card flies so you can see it, but the hit counts the moment it leaves your hand.
 // Drawn with plain WebGL (no libraries) so it works offline. Registered in GAMES (see games.js).
@@ -161,7 +161,8 @@ const CS_DUMMY_HP = 150;
 
 // Card Stealer: a castle map (see csStealerWorld) with three large card stacks. Answer `need`
 // flash cards right at a stack (not necessarily in a row) to steal it; steal all three to win.
-// Five enemies roam the map; you and they come back after being knocked out, in your bases.
+// Enemies (5 unless set otherwise, up to 10) roam the map; you and they come back after being
+// knocked out, in your bases.
 const CS_STEALER = {
   size: 48,        // the map runs from -48 to 48
   ground: 4,       // the three levels: the tunnels' floor is at 0, the ground at this height (the
@@ -172,13 +173,15 @@ const CS_STEALER = {
   stacks: [{ x: 0, y: 4, z: 0, where: 'Ground' }, { x: -12, y: 0, z: -12, where: 'Tunnel' }, { x: 13, y: 9, z: 13, where: 'Wall' }],
   // Where you and the enemies (re)appear: the spawn rooms of the two bases, in opposite corners.
   player: [{ x: -44.5, y: 4, z: 44.5 }, { x: -46.5, y: 4, z: 42 }, { x: -42, y: 4, z: 46.5 }, { x: -46.5, y: 4, z: 46.5 }, { x: -42, y: 4, z: 42 }],
-  enemies: [{ x: 44.5, y: 4, z: -44.5 }, { x: 46.5, y: 4, z: -42 }, { x: 42, y: 4, z: -46.5 }, { x: 46.5, y: 4, z: -46.5 }, { x: 42, y: 4, z: -42 }],
+  enemies: [{ x: 44.5, y: 4, z: -44.5 }, { x: 46.5, y: 4, z: -42 }, { x: 42, y: 4, z: -46.5 }, { x: 46.5, y: 4, z: -46.5 }, { x: 42, y: 4, z: -42 },
+    { x: 44.5, y: 4, z: -42 }, { x: 44.5, y: 4, z: -46.5 }, { x: 42, y: 4, z: -44.5 }, { x: 46.5, y: 4, z: -44.5 }, { x: 43.2, y: 4, z: -43.2 }], // (one each, up to 10)
   rooms: [[-48, 40, -40.6, 48], [40.6, -48, 48, -40]], // the spawn rooms (yours, theirs): x0, z0, x1, z1
   reach: 3.4,      // how near a stack's middle you must be to take cards from it
   sight: 34,       // how far away an enemy notices you
   respawn: 3,      // seconds you're out after a knockout
   enemyBack: 5,    // seconds an enemy stays down
   retake: 6,       // seconds an enemy must stand at a stolen stack to take it back (when allowed)
+  search: 15,      // seconds an enemy searches around where it last saw you
   dais: 0.3,       // the stacks stand on low platforms this high
   heal: 35,        // a health pack (dropped by a knocked out enemy) gives back this much
   packLife: 25,    // seconds a health pack stays before it vanishes
@@ -912,7 +915,7 @@ function csStepDummy(dm, dt) {
 // The enemy (Fight): turns to point at you, walks, and throws cards (no DOM)
 // =====================================================================
 
-const CS_ENEMY_HP = 150, CS_PLAYER_HP = 100;
+const CS_ENEMY_HP = 150, CS_PLAYER_HP = 150;
 const CS_ENEMY = {
   turn: 5,         // radians per second it can turn
   near: 6,         // backs off when closer than this
@@ -924,7 +927,7 @@ const CS_ENEMY = {
 };
 // Card Stealer's enemies each throw like one of the classes, picked at random whenever one
 // appears (and again when it comes back). Toned down from the player's numbers, since there
-// are five of them: the SMG one throws fast and weak and fights up close, the sniper slow,
+// are several of them: the SMG one throws fast and weak and fights up close, the sniper slow,
 // hard and accurate from far off (and takes a moment longer to aim), the AR one in between.
 const CS_ENEMY_CLASSES = {
   speed: { ...CS_ENEMY, kind: 'SMG', interval: 0.3, damage: 6, spread: 0.06, near: 4, far: 10 },
@@ -978,8 +981,8 @@ function csLocalToWorld([lx, ly, lz], x, y, z, yaw) {
 // In Fight it always knows where you are. On a big map a `brain` makes it roam instead:
 // { sight, ignore, goal(e) }. It notices you only when it can see you within `sight` and you're
 // near (9 m), in front of it, or it's already after you (e.alert, set too when you hit it). Then
-// it fights as in Fight; when it loses sight of you it goes to where it last saw you, and after
-// a few seconds goes back to walking to goal(e) ({x, z, hold}: hold = stay there).
+// it fights as in Fight; when it can't see you it walks to goal(e) ({x, y, z, hold}: hold =
+// stay there), which knows where and when it last saw you (e.lastX/Y/Z, e.lastSeen).
 function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.state !== 'up') return null;
   e.clock += dt;
@@ -994,10 +997,10 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   let sees = !(brain && brain.ignore) && (!brain || dist < brain.sight) && csRay(eye, look, solids).t >= span - 0.2;
   let goal = null; // where it walks when it isn't fighting you
   if (brain) {
-    if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0)) { e.alert = 4; e.lastX = p.x; e.lastY = p.y; e.lastZ = p.z; }
+    if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0)) { e.alert = 4; e.lastX = p.x; e.lastY = p.y; e.lastZ = p.z; e.lastSeen = e.clock; }
     else { sees = false; e.alert = Math.max(0, e.alert - dt); }
     if (brain.ignore) e.alert = 0;
-    if (!sees) goal = e.alert > 0 ? { x: e.lastX, y: e.lastY ?? e.y, z: e.lastZ } : brain.goal(e);
+    if (!sees) goal = brain.goal(e); // (which searches where it last saw you: e.lastX/Y/Z, e.lastSeen)
   }
   e.seen = sees ? e.seen + dt : 0;
 
@@ -1125,7 +1128,7 @@ void main() {
 
 const CS_FRAG = `
 precision mediump float;
-uniform vec3 uEye; uniform vec3 uSky; uniform vec3 uAccent; uniform vec3 uCard; uniform float uDim;
+uniform vec3 uEye; uniform vec3 uAccent; uniform vec3 uCard; uniform float uDim;
 varying vec3 vPos; varying vec3 vNrm; varying vec3 vCol; varying vec2 vUv; varying float vKind;
 float line(float v, float w) { float d = abs(fract(v) - 0.5); return smoothstep(0.5 - w, 0.5, d); }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43.7585); }
@@ -1187,12 +1190,9 @@ void main() {
   vec3 sun = normalize(vec3(0.45, 0.85, 0.3));
   float light = 0.55 + 0.45 * max(dot(normalize(vNrm), sun), 0.0);
   c *= light;
-  // Below uDim (the tunnels, on the castle map) it's darker, and seen from down there the
-  // distance fades to dark, sooner.
+  // Below uDim (the tunnels, on the castle map) it's darker. (No fog: far things stay clear.)
   c *= 1.0 - 0.4 * (1.0 - smoothstep(uDim - 0.8, uDim + 0.3, vPos.y));
-  float deep = 1.0 - smoothstep(uDim - 0.6, uDim + 0.6, uEye.y), dist = distance(vPos, uEye);
-  float fog = mix(smoothstep(18.0, 70.0, dist), smoothstep(8.0, 40.0, dist), deep);
-  gl_FragColor = vec4(mix(c, mix(uSky, vec3(0.07, 0.06, 0.06), deep), fog), 1.0);
+  gl_FragColor = vec4(c, 1.0);
 }`;
 
 // `dim`: the height below which things are drawn darker (the tunnels; far below for no tunnels).
@@ -1230,7 +1230,6 @@ function csGl(canvas, meshes, accent, { dim = -100 } = {}) {
 
   const u = name => gl.getUniformLocation(prog, name);
   const uViewProj = u('uViewProj'), uModel = u('uModel'), uEye = u('uEye'), uCard = u('uCard');
-  gl.uniform3fv(u('uSky'), CS_SKY);
   gl.uniform3fv(u('uAccent'), accent);
   gl.uniform1f(u('uDim'), dim);
   gl.enable(gl.DEPTH_TEST);
@@ -1359,7 +1358,7 @@ const CS_DEFAULTS = {
   // Card Stealer, used when a game starts: cards to answer per stack, how you answer
   // ('choice' = pick from 4, 'flip' = flip and say if you got it), and whether enemies can
   // take back a stolen stack.
-  stealer: { need: 5, answer: 'choice', retake: false },
+  stealer: { need: 5, answer: 'choice', retake: false, enemies: 5 },
 };
 const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#ef4444'];
 
@@ -1404,7 +1403,9 @@ const CS_KEYS = {
 const CS_MOUSE_SPEED = 0.0024; // radians per pixel at sensitivity 1
 const CS_TOUCH_SPEED = 0.006;
 const CS_FOV = 75;
-const CS_CARD_SPEED = 38;      // m/s, for the card you see fly (the hit already counted)
+// m/s, for the card you see fly. Only a picture: the hit is an instant, invisible shot, counted
+// the moment the card is thrown (by you or an enemy); the card just shows where it went.
+const CS_CARD_SPEED = 90;
 const CS_STUCK_S = 4;          // how long a card stays stuck where it landed
 const CS_DMG_MS = 1100;
 
@@ -1420,7 +1421,7 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
     started: false, // set by Fight on the class menu: the round runs from then on
     ...(stealer ? {
       rules: { ...rules },
-      enemies: CS_STEALER.enemies.map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass(), csRandomEnemyAbility())),
+      enemies: CS_STEALER.enemies.slice(0, Math.max(1, Math.min(10, Math.round(rules.enemies) || 5))).map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass(), csRandomEnemyAbility())),
       stacks: CS_STEALER.stacks.map(s => ({ x: s.x, y: s.y, z: s.z, where: s.where, count: 0, owner: null, retake: 0 })),
       downT: 0, knockouts: 0, right: 0, wrong: 0,
       packs: [], // health packs on the ground: { x, y, z, born (game seconds) }
@@ -1482,8 +1483,6 @@ function csRender(box, api) {
   const menu = h('div', { className: 'cs-menu', hidden: true });
   // Health bars over the enemies (Fight and Card Stealer) or over the dummy (Test).
   const bars = foes.length ? foes.map((e, i) => i === 0 ? hp : h('div', { className: 'cs-hp', hidden: true }, h('div', { className: 'cs-hp-fill' }))) : [hp];
-  // Card Stealer: which class each enemy throws like, over its health bar.
-  const kinds = stealer ? foes.map(() => h('div', { className: 'cs-foe-kind', hidden: true })) : [];
   // Card Stealer: the stacks' labels, how many are yours, the prompt at a stack, the flash card,
   // news ("Stack stolen!"), and the knocked out screen.
   const tags = stealer ? d.stacks.map(() => h('div', { className: 'cs-stack-tag', hidden: true },
@@ -1495,7 +1494,7 @@ function csRender(box, api) {
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, scope, crosshair, ...bars.slice(1), ...kinds, ...tags,
+    canvas, hurt, healFlash, scope, crosshair, ...bars.slice(1), ...tags,
     reload, hp, myHp, abilityHud, handBox, stickBase, jumpBtn, slideBtn, abilityBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
@@ -1601,7 +1600,7 @@ function csRender(box, api) {
         h('h3', { className: 'cs-title' }, 'Play'),
         h('div', { className: 'cs-modes' },
           item('Duel', 'Face one enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
-          item('Card Stealer', 'Steal 3 card stacks from a castle (on the ground, in the tunnels and up on the walls) by answering your flash cards at them, past 5 enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' })),
+          item('Card Stealer', 'Steal 3 card stacks from a castle (on the ground, in the tunnels and up on the walls) by answering your flash cards at them, past roaming enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' })),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('main') }, 'Back')),
       );
@@ -1623,11 +1622,19 @@ function csRender(box, api) {
       };
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Card Stealer'),
-        h('p', { className: 'cs-end-note' }, 'Steal all 4 card stacks to win. At a stack, answer flash cards right to take it (they don’t have to be in a row). 5 enemies roam the map, and everyone comes back after a knockout.'),
+        h('p', { className: 'cs-end-note' }, 'Steal all 3 card stacks to win. At a stack, answer flash cards right to take it (they don’t have to be in a row). Enemies roam the castle, and everyone comes back after a knockout.'),
         h('div', { className: 'cs-stealer-set' },
           choice('Cards per stack', [[5, '5'], [10, '10']], () => sr.need, v => { sr.need = v; }),
           choice('Answer by', [['choice', 'Multiple choice'], ['flip', 'Flip the card']], () => sr.answer, v => { sr.answer = v; }),
-          choice('Knocked out', [[false, 'Keep everything'], [true, 'Enemies can retake']], () => sr.retake, v => { sr.retake = v; })),
+          choice('Knocked out', [[false, 'Keep everything'], [true, 'Enemies can retake']], () => sr.retake, v => { sr.retake = v; }),
+          (() => { // how many enemies, 1 to 10
+            const out = h('output', {}, String(sr.enemies));
+            const input = h('input', {
+              type: 'range', min: 1, max: 10, step: 1, value: sr.enemies, className: 'cs-enemy-count', 'aria-label': 'Enemies',
+              oninput: () => { sr.enemies = Number(input.value); out.textContent = String(sr.enemies); csSaveSettings(settings); },
+            });
+            return h('label', { className: 'cs-set-row cs-count-row' }, h('span', {}, 'Enemies'), input, out);
+          })()),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('play') }, 'Back'),
           h('button', { type: 'button', className: 'primary cs-continue', onclick: () => startMode('stealer') }, 'Continue')),
@@ -1855,7 +1862,7 @@ function csRender(box, api) {
     const foe = typeof hit.what === 'number' ? foes[hit.what] : null;
     if (foe) {
       if (foe.dodgeIn > 0.4 && Math.random() < 0.35) foe.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
-      foe.alert = 4; foe.lastX = p.x; foe.lastZ = p.z; // now it's after you
+      foe.alert = 4; foe.lastX = p.x; foe.lastY = p.y; foe.lastZ = p.z; foe.lastSeen = foe.clock; // now it's after you
       foe.flinch = true; // (a dash or magic jump away, if it has one ready)
     }
     if (hit.what === 'dummy' || foe) {
@@ -1875,7 +1882,7 @@ function csRender(box, api) {
     const dist = Math.hypot(at[0] - from[0], at[1] - from[1], at[2] - from[2]);
     const to = what ? CS_VEC.add(at, dir, what === 'floor' ? 0 : -0.04) : at; // poke out of a surface
     if (what === 'floor') to[1] = 0.004;
-    cards.push({ from, to, t: 0, dur: Math.max(0.04, dist / speed), spin: 0, yaw, color, stuck: false, sticks: what === 'solid' || what === 'floor' });
+    cards.push({ from, to, t: 0, dur: Math.max(0.02, dist / speed), spin: 0, yaw, color, stuck: false, sticks: what === 'solid' || what === 'floor' });
     if (cards.length > 80) cards.shift();
   };
   // An enemy throws. A hit costs you health and flashes the view red (an open flash card stays).
@@ -2089,20 +2096,51 @@ function csRender(box, api) {
   const guardSpots = stealer ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) < 10)) : [];
   const nextTo = stealer ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) > 2.2 && flatDist(n, st) < CS_STEALER.reach - 0.4)) : [];
   const anyOf = list => list[Math.floor(Math.random() * list.length)];
-  // Where an enemy walks when it isn't after you: somewhere new now and then, often near a stack
-  // (guarding it); or, when enemies may retake stacks, to a stack you hold, to stand beside it.
+  // Where an enemy walks when it can't see you:
+  //   - after losing sight of you (or being hit from out of sight): to where it last saw you,
+  //     then around that area, spot to spot, for CS_STEALER.search seconds;
+  //   - otherwise: to the nearest stack you haven't stolen, patrolling around it (stopping a
+  //     moment at each spot). When enemies may retake stacks, it sometimes goes to stand at one
+  //     you hold instead.
+  const there = (e, g) => flatDist(e, g) < 1.3 && Math.abs(e.y - g.y) < 1.2;
+  const rest = (e, g) => { e.waitUntil = e.clock + 0.8 + Math.random() * 1.5; return { x: e.x, y: e.y, z: e.z, hold: true, next: g }; };
   const goalFor = e => {
-    const held = d.stacks.filter(st => st.owner === 'player');
-    if (e.goal && e.goal.hold && !(d.rules.retake && held.includes(e.goal.stack))) e.goal = null;
     e.goalT -= 1 / 60;
-    if (e.goal && (e.goal.hold || ((flatDist(e, e.goal) > 1.2 || Math.abs(e.y - e.goal.y) > 1.2) && e.goalT > 0))) return e.goal;
-    if (d.rules.retake && held.length && Math.random() < 0.6) {
-      const st = anyOf(held), spot = anyOf(nextTo[d.stacks.indexOf(st)]);
-      if (spot) { e.goal = { x: spot.x, y: spot.y, z: spot.z, hold: true, stack: st }; return e.goal; }
+    // Searching where it last saw you.
+    if (e.lastSeen !== undefined && e.clock - e.lastSeen < CS_STEALER.search) {
+      if (e.mode !== 'search' || e.searchFor !== e.lastSeen) {
+        e.mode = 'search'; e.searchFor = e.lastSeen;
+        const at = { x: e.lastX, y: e.lastY, z: e.lastZ };
+        e.searchSpots = roam.filter(n => flatDist(n, at) < 8 && Math.abs(n.y - at.y) < 1.5);
+        e.goal = at; e.goalT = 10; // straight there first
+      } else if (e.goal.hold ? e.clock >= e.waitUntil : (there(e, e.goal) || e.goalT <= 0)) {
+        if (!e.goal.hold) return (e.goal = rest(e, e.goal));
+        const spot = anyOf(e.searchSpots);
+        e.goal = spot ? { x: spot.x, y: spot.y, z: spot.z } : { x: e.lastX, y: e.lastY, z: e.lastZ };
+        e.goalT = 8;
+      }
+      return e.goal;
     }
-    const spot = anyOf(Math.random() < 0.45 ? anyOf(guardSpots) : roam) || anyOf(roam);
+    // Standing at a stack you hold, to take it back.
+    const held = d.stacks.filter(st => st.owner === 'player');
+    if (e.mode === 'retake' && d.rules.retake && held.includes(e.goal.stack)) return e.goal;
+    // Patrolling the nearest stack you haven't stolen.
+    const open = d.stacks.filter(st => st.owner !== 'player');
+    if (e.mode !== 'patrol' || !open.includes(e.patrol)) {
+      e.mode = 'patrol';
+      e.patrol = open.reduce((best, st) => !best || flatDist(e, st) + 3 * Math.abs(e.y - st.y) < flatDist(e, best) + 3 * Math.abs(e.y - best.y) ? st : best, null);
+      e.goal = null;
+    }
+    if (e.goal && !e.goal.hold && !there(e, e.goal) && e.goalT > 0) return e.goal;  // on its way
+    if (e.goal && !e.goal.hold) return (e.goal = rest(e, e.goal));                    // got there: a moment's stop
+    if (e.goal && e.clock < e.waitUntil) return e.goal;
+    if (d.rules.retake && held.length && Math.random() < 0.4) {
+      const st = anyOf(held), spot = anyOf(nextTo[d.stacks.indexOf(st)]);
+      if (spot) { e.mode = 'retake'; e.goal = { x: spot.x, y: spot.y, z: spot.z, hold: true, stack: st }; return e.goal; }
+    }
+    const spot = e.patrol && anyOf(guardSpots[d.stacks.indexOf(e.patrol)]) || anyOf(roam);
     e.goal = spot ? { x: spot.x, y: spot.y, z: spot.z } : { x: e.x, y: e.y, z: e.z };
-    e.goalT = 30; // give up on a goal it can't reach
+    e.goalT = 20; // give up on a spot it can't get to
     return e.goal;
   };
   // A spot to (re)appear: of `spots`, the one farthest from `others` (and clear).
@@ -2120,10 +2158,16 @@ function csRender(box, api) {
   };
 
   // ---- damage numbers ----
+  // A damage number where a hit landed, shown at once (placed now, not on the next frame).
+  let lastView = null; // the last frame's view-projection and size, to place it with
   const damageNumber = (amount, at, big) => {
     const el = h('div', { className: 'cs-dmg' + (big ? ' big' : '') }, String(amount));
+    const n = { el, at: CS_VEC.add(at, [(Math.random() - 0.5) * 0.3, 0.1, 0]), born: now };
+    const s = lastView && csProject(lastView.vp, n.at, lastView.w, lastView.h);
+    el.hidden = !s;
+    if (s) el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -50%)`;
     wrap.append(el);
-    numbers.push({ el, at: CS_VEC.add(at, [(Math.random() - 0.5) * 0.3, 0.1, 0]), born: now });
+    numbers.push(n);
   };
 
   // ---- sizing ----
@@ -2403,7 +2447,7 @@ function csRender(box, api) {
       if (d.enemy.state !== 'up') { d.over = 'win'; endAt = now + CS_FALL_S + 0.6; }
       else if (d.myHp <= 0) { d.over = 'lose'; endAt = now + 0.9; firing = false; }
     }
-    // Card Stealer: five enemies roam; anyone knocked out comes back after a moment.
+    // Card Stealer: the enemies roam; anyone knocked out comes back after a moment.
     if (stealer && !d.menu && !d.over) {
       d.fightTime += dt;
       const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor, route: (e, to) => csNavSteer(nav, e, to) };
@@ -2528,34 +2572,31 @@ function csRender(box, api) {
 
     const { eye, f } = view();
     const vp = gfx.draw(eye, f, items, fov());
+    lastView = { vp, w: canvas.clientWidth, h: canvas.clientHeight };
 
     // The crosshair widens with the spread (how far from the middle a card may land, in pixels).
     const cw = canvas.clientWidth, ch = canvas.clientHeight;
     const spreadPx = Math.tan(spreadNow()) / Math.tan(fov() * Math.PI / 360) * ch / 2;
     csStyleCrosshair(crosshair, settings.ch, Math.max(0, spreadPx - 1));
 
-    // Overlays placed over the 3D view: health bars over the dummy or the enemies (on the big
-    // map, only enemies you can see), and the damage numbers.
+    // Overlays placed over the 3D view: health bars over the dummy or the enemies (only enemies
+    // whose body you can see: not through a wall, nor just above one), and the damage numbers.
+    const canSee = pt => {
+      const span = Math.hypot(pt[0] - eye[0], pt[1] - eye[1], pt[2] - eye[2]);
+      return csRay(eye, CS_VEC.norm(CS_VEC.add(pt, eye, -1)), solids).t >= span - 0.3;
+    };
     (foes.length ? foes : [d.dummy]).forEach((target, i) => {
       const head = foes.length ? [target.x, target.y + 2.25, target.z] : [D.x, 2.2, D.z];
       let top = target.state === 'up' ? csProject(vp, head, cw, ch) : null;
-      if (top && stealer) {
-        const span = Math.hypot(head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]);
-        if (span > 45 || csRay(eye, CS_VEC.norm(CS_VEC.add(head, eye, -1)), solids).t < span - 0.3) top = null;
+      if (top && foes.length) {
+        const far = Math.hypot(target.x - eye[0], target.y - eye[1], target.z - eye[2]) > 45;
+        if (far || ![0.5, 1.2, 1.75].some(hgt => canSee([target.x, target.y + hgt, target.z]))) top = null; // (legs, chest or head)
       }
       const bar = bars[i];
       bar.hidden = !top;
       if (top) {
         bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
         bar.firstChild.style.width = `${target.hp / target.max * 100}%`;
-      }
-      const kind = kinds[i];
-      if (kind) {
-        kind.hidden = !top;
-        if (top) {
-          kind.textContent = (CS_ENEMY_CLASSES[target.klass] || CS_ENEMY_CLASSES.poker).kind + (target.ability ? ` · ${csAbility(target.ability).name}` : '');
-          kind.style.transform = `translate(${top.x}px, ${top.y - 9}px) translate(-50%, -100%)`;
-        }
       }
     });
     if (stealer) {
@@ -2589,7 +2630,7 @@ function csRender(box, api) {
     if (fight || stealer) {
       myHp.querySelector('.cs-me-fill').style.width = `${d.myHp / CS_PLAYER_HP * 100}%`;
       myHp.querySelector('.cs-me-num').textContent = String(d.myHp);
-      myHp.classList.toggle('low', d.myHp <= 30);
+      myHp.classList.toggle('low', d.myHp <= CS_PLAYER_HP * 0.3);
     }
     for (let i = booms.length - 1; i >= 0; i--) {
       const b = booms[i];
