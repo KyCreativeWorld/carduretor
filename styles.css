@@ -3815,6 +3815,8 @@ button.td-close {
 .cs-hp.ally { width: 56px; height: 5px; }
 /* An enemy (or teammate) using its combat boost: a gold edge for a moment. */
 .cs-hp.boost { border-color: #f5c84b; }
+/* Found by your side's Card Radar: shown through walls, outlined in red. */
+.cs-hp.revealed { outline: 2px solid #ef4444; outline-offset: 2px; }
 
 .cs-hp-fill {
   height: 100%;
@@ -4241,37 +4243,6 @@ button.td-close {
 }
 .cs-steal-hud[hidden] { display: none; }
 
-/* The card radar, top left under the menu buttons: a playing card with a map on its face
-   (ahead is up), its corners marked like a card's. */
-.cs-radar {
-  position: absolute;
-  top: calc(3.1rem + env(safe-area-inset-top));
-  left: calc(0.6rem + env(safe-area-inset-left));
-  width: 108px;
-  height: 148px;
-  border-radius: 9px;
-  border: 2px solid rgba(255, 250, 250, 0.55);
-  background: rgba(30, 27, 29, 0.66);
-  box-shadow: inset 0 0 0 3px rgba(30, 27, 29, 0.5), inset 0 0 0 4px rgba(255, 250, 250, 0.14), 0 2px 8px rgba(0, 0, 0, 0.35);
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 1;
-}
-.cs-radar[hidden] { display: none; }
-.cs-radar canvas { display: block; width: 100%; height: 100%; }
-.cs-radar::before,
-.cs-radar::after {
-  content: '\2660';
-  position: absolute;
-  font-size: 0.6rem;
-  line-height: 1;
-  color: rgba(255, 250, 250, 0.45);
-}
-.cs-radar::before { top: 4px; left: 5px; }
-.cs-radar::after { bottom: 4px; right: 5px; transform: rotate(180deg); }
-@media (max-width: 600px), (max-height: 500px) {
-  .cs-radar { width: 78px; height: 106px; }
-}
 .cs-steal-hud .cs-pip {
   width: 0.7rem;
   height: 0.95rem;
@@ -4480,6 +4451,14 @@ button.td-close {
 
 /* Card Shooter: movement abilities */
 .cs-class-hint { margin: -0.3rem 0 0; font-size: 0.85rem; opacity: 0.8; text-align: center; }
+/* Duel, between rounds: how long is left to change the loadout (stays in view while scrolling) */
+.cs-round-timer {
+  position: sticky; top: 0; z-index: 1; flex-shrink: 0;
+  padding: 0.4rem 1rem; border-radius: 999px;
+  background: #4d464a; color: #FFFAFA; font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.cs-round-timer b { font-variant-numeric: tabular-nums; }
 .cs-ability-title { margin: 0.2rem 0 0; }
 .cs-abilities {
   display: grid;
@@ -4722,4 +4701,67 @@ button.td-close {
 @keyframes cs-kill-shine { /* bottom (18%) to top (82%) */
   from { -webkit-mask-position: 0 18%; mask-position: 0 18%; }
   to { -webkit-mask-position: 0 82%; mask-position: 0 82%; }
+}
+
+/* The loadout (class menu): laid out to fit on one screen. The classes in a row, then movement,
+   combat boost and power side by side; each choice shows its name and numbers, and what the one
+   pointed at does shows underneath (the notes stay in the buttons for that, hidden). */
+.cs-loadout {
+  display: flex; flex-direction: column; align-items: stretch; gap: 0.55rem;
+  width: min(100%, 1080px); margin: auto 0;
+}
+.cs-lo-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.8rem; }
+.cs-lo-head h3 { margin: 0; text-align: center; }
+.cs-lo-head > :first-child { justify-self: start; }
+.cs-lo-head .cs-menu-actions { justify-self: end; }
+.cs-lo-head .cs-round-timer { position: static; }
+.cs-loadout .cs-class-hint { margin: -0.3rem 0 0; }
+.cs-loadout .cs-class-note { display: none; }
+.cs-loadout .cs-classes { grid-template-columns: repeat(5, 1fr); width: 100%; gap: 0.5rem; }
+#app .game .cs-loadout button.cs-class { gap: 0.15rem; padding: 0.5rem 0.65rem; border-radius: 10px; }
+.cs-loadout .cs-class-name { font-size: 0.92rem; display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; }
+.cs-loadout .cs-kind { margin-left: 0; }
+.cs-loadout .cs-stat { font-size: 0.8rem; }
+.cs-lo-row { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 0.8rem; align-items: start; }
+.cs-lo-col { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
+.cs-loadout .cs-ability-title { margin: 0; font-size: 0.9rem; opacity: 0.85; }
+.cs-loadout .cs-abilities { grid-template-columns: 1fr; width: 100%; gap: 0.4rem; }
+.cs-loadout .cs-combats { grid-template-columns: repeat(3, 1fr); }
+#app .game .cs-loadout button.cs-ability-opt { gap: 0.05rem; padding: 0.35rem 0.6rem; border-radius: 10px; }
+.cs-loadout .cs-ability-opt-name { font-size: 0.88rem; }
+.cs-loadout .cs-ability-opt-key { font-size: 0.72rem; }
+.cs-loadout-info {
+  margin: 0; min-height: 2.6em; padding: 0.45rem 0.8rem; border-radius: 10px;
+  background: rgba(77, 70, 74, 0.7); font-size: 0.85rem; line-height: 1.3;
+}
+/* Narrow screens: fewer to a row (the menu scrolls if it must). */
+@media (max-width: 760px) {
+  .cs-loadout { gap: 0.45rem; }
+  .cs-loadout .cs-class-hint, .cs-loadout .cs-lo-key { display: none; }
+  .cs-loadout .cs-classes { grid-template-columns: repeat(3, 1fr); gap: 0.35rem; }
+  #app .game .cs-loadout button.cs-class { padding: 0.35rem 0.45rem; }
+  .cs-loadout .cs-class-name { font-size: 0.8rem; }
+  .cs-loadout .cs-stat { font-size: 0.7rem; gap: 0.2rem; }
+  .cs-loadout .cs-abilities { gap: 0.3rem; }
+  #app .game .cs-loadout button.cs-ability-opt { padding: 0.3rem 0.45rem; }
+  .cs-loadout .cs-ability-opt-name { font-size: 0.8rem; }
+  .cs-loadout .cs-ability-opt-key { font-size: 0.68rem; }
+  .cs-loadout-info { font-size: 0.78rem; min-height: 3.9em; }
+  .cs-lo-row { grid-template-columns: 1fr 1fr; }
+  .cs-lo-wide { grid-column: 1 / -1; order: -1; }
+  .cs-lo-head { grid-template-columns: 1fr auto; }
+  .cs-lo-head > :first-child:empty { display: none; }
+}
+@media (max-width: 460px) {
+  /* Each class's three numbers side by side, short labels over them. */
+  #app .game .cs-loadout button.cs-class { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; column-gap: 0.3rem; }
+  .cs-loadout .cs-class-name { grid-column: 1 / -1; }
+  .cs-loadout .cs-stat { flex-direction: column; align-items: flex-start; gap: 0; }
+  .cs-loadout .cs-stat > span { font-size: 0; }
+  .cs-loadout .cs-stat > span::before { font-size: 0.6rem; opacity: 0.75; }
+  .cs-loadout .cs-stat:nth-of-type(2) > span::before { content: 'Rate'; }
+  .cs-loadout .cs-stat:nth-of-type(3) > span::before { content: 'Dmg'; }
+  .cs-loadout .cs-stat:nth-of-type(4) > span::before { content: 'Head'; }
+  .cs-loadout .cs-stat strong { font-size: 0.72rem; }
+  .cs-loadout .cs-powers .cs-ability-opt-key { display: none; } /* (the info underneath says what it does) */
 }

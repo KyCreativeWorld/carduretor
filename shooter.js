@@ -61,7 +61,7 @@ const CS_CLASSES = [
     note: 'A heavier AR: slower throws that hit harder, and a longer reload.',
   },
   {
-    id: 'counter', name: 'Card Counter', kind: 'Semi-auto', damage: 30, head: 50,
+    id: 'counter', name: 'Card Counter', kind: 'Semi-auto', damage: 35, head: 50,
     interval: 0.3, auto: false, spread: 0.001, bloom: 0.004, maxSpread: 0.012, ads: 1.8,
     ammo: 6, reload: 1.5, look: 'double',
     note: 'A semi-auto rifle: one hard-hitting throw per click, precise, with a sniper\'s six cards before a reload.',
@@ -92,24 +92,27 @@ const CS_COMBAT = [
   { id: 'burst', name: 'Card Burst', cooldown: 12, note: 'Lob a bundle of cards that bursts just after it lands: up to 45 damage, less toward the edge, and it knocks enemies back.' },
   { id: 'spread', name: 'Spread Hand', cooldown: 9, note: 'Fan out 7 cards at once in a wide cone, 14 damage each: deadly up close, most miss far away. Uses none of your deck.' },
   { id: 'wall', name: 'Card Wall', cooldown: 16, note: 'Throw a card that stands up where it lands as a wall for 5 s. Cards, people and eyes don’t get through.' },
-  { id: 'glare', name: 'Glare', cooldown: 15, note: 'Throw a shiny card that flashes where it lands. Enemies that can see the flash lose track of you for 2.5 s.' },
+  { id: 'glare', name: 'Glare', cooldown: 15, note: 'Shoot out a shiny card that flashes a moment later (or when it hits something). Enemies that can see the flash lose track of you for 2.5 s. Look away: it blinds you too if you\'re looking at it.' },
   { id: 'sticky', name: 'Sticky Ace', cooldown: 11, note: 'Throw an ace that sticks where it lands. On an enemy it pops right away; on a wall or the floor it waits like a mine and pops when an enemy comes near: 50 damage up close, 20 at the edge.' },
   { id: 'smoke', name: 'Smoke Shuffle', cooldown: 15, note: 'Lob a deck that bursts into a cloud of card dust for 6 s. No one can see through it.' },
-  { id: 'rebound', name: 'Rebound', cooldown: 8, note: 'Throw a hard card that bounces off walls up to 3 times: 35 damage (50 to the head) to whoever it reaches. Uses none of your deck.' },
+  { id: 'heal', name: 'Healing Whirl', cooldown: 20, note: 'Lob a deck that spins up a green whirl of cards 8 m across for 5 s: you and your teammates inside heal 7 health every half second.' },
   { id: 'hurricane', name: 'Card Hurricane', cooldown: 20, note: 'Lob a deck that spins up a whirl of cards 8 m across for 4 s: 10 damage every half second to each enemy inside.' },
+  { id: 'radar', name: 'Card Radar', cooldown: 16, note: 'Send out a pulse that finds every enemy within 40 m: for 5 s their health bars show through walls, outlined in red, so you know where they are.' },
 ];
 const CS_CB = {
   lob: 17, lobUp: 4, gravity: 20, fly: 40, // m/s: lobbed throws (plus some upward) and straight ones
   burst: { radius: 4.5, max: 45, min: 15, fuse: 0.5, push: 10 },
   spread: { cards: 7, cone: 0.13, damage: 14, head: 18 },
   wall: { width: 2.8, height: 2.1, thick: 0.25, time: 5, range: 20 },
-  glare: { radius: 22, time: 2.5 },
+  glare: { radius: 22, time: 2.5, speed: 24, fuse: 0.7 }, // (it flies out at `speed` and goes off after `fuse` s, or sooner on what it hits)
   sticky: { fuse: 0.35, arm: 0.5, trigger: 2.5, life: 25, damage: 50, splash: 20, radius: 3 }, // (fuse: from tripping to popping; a mine waits up to `life` s; whoever trips it is in its reach)
   smoke: { radius: 3.5, time: 6 },
-  rebound: { bounces: 3, damage: 35, head: 50 },
+  heal: { radius: 4, time: 5, every: 0.5, amount: 7 }, // (Healing Whirl: a Card Hurricane that heals your side)
   hurricane: { radius: 4, time: 4, every: 0.5, damage: 10 },
+  radar: { range: 40, time: 5 }, // (an enemy's tells its whole side where you are)
 };
-const CS_CB_LOBBED = new Set(['burst', 'smoke', 'hurricane']);
+const CS_CB_LOBBED = new Set(['burst', 'smoke', 'hurricane', 'heal']);
+const CS_HEAL_GREEN = [0.3, 0.85, 0.45]; // (Healing Whirl's cards and ground)
 const CS_COMBAT_KEY = 'carduretor_shooter_combat';
 // Powers: one small buff that's always on, picked with the rest of the loadout (one at a time).
 const CS_POWERS = [
@@ -222,8 +225,8 @@ const CS_CROUCH_EYE = 1.0, CS_CROUCH_SPEED = 4;
 const CS_SLIDE_SPEED = 14, CS_SLIDE_END = 9, CS_SLIDE_S = 0.8; // m/s at the start and end (faster than walking, 8); seconds
 const CS_STAND_H = 1.8, CS_CROUCH_H = 1.2; // how tall you are to cards
 const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
-const CS_FIGHT_PLAYER = { x: 0, z: 22, yaw: 0 };     // Fight: the two sides of the arena
-const CS_FIGHT_ENEMY = { x: 0, z: -22, yaw: Math.PI };
+const CS_FIGHT_PLAYER = { x: 0, z: 13.5, yaw: 0 };   // Duel: the two ends of its arena (see csDuelWorld)
+const CS_FIGHT_ENEMY = { x: 0, z: -13.5, yaw: Math.PI };
 const CS_DUMMY_AT = { x: 0, z: -4 };
 const CS_DUMMY_HP = 150;
 
@@ -283,6 +286,7 @@ const csFlagTop = f => (f.y < 1 ? 2.1 : 2.9);
 // A box with `ghost` is solid to walk into but not drawn and not hit by cards.
 function csWorld(accent, { dummy = true, mode = null } = {}) {
   if (mode === 'stealer' || mode === 'capture' || mode === 'tdm') return csStealerWorld(accent, mode);
+  if (mode === 'fight') return csDuelWorld(accent);
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const solids = [];
@@ -324,7 +328,7 @@ function csWorld(accent, { dummy = true, mode = null } = {}) {
     const x = (rnd() * 2 - 1) * (A - 3), z = (rnd() * 2 - 1) * (A - 3);
     const s = 0.5 + Math.floor(rnd() * 3) * 0.25; // half size 0.5, 0.75 or 1
     if (Math.hypot(x, z) < 5 || (Math.abs(x) < 2.5 && z < 6 && z > -7) || !clear(x, z, s)) continue;
-    if (Math.hypot(x - CS_FIGHT_PLAYER.x, z - CS_FIGHT_PLAYER.z) < 3.5 || Math.hypot(x - CS_FIGHT_ENEMY.x, z - CS_FIGHT_ENEMY.z) < 3.5) continue;
+    if (Math.hypot(x, z - 22) < 3.5 || Math.hypot(x, z + 22) < 3.5) continue; // (the old Fight spots: kept, so Test's arena stays the same)
     box(x - s, 0, z - s, x + s, s * 2, z + s, crate(), 1);
     if (rnd() < 0.35) { // a smaller crate on top
       const t = s * 0.6, ox = (rnd() - 0.5) * (s - t), oz = (rnd() - 0.5) * (s - t);
@@ -334,6 +338,69 @@ function csWorld(accent, { dummy = true, mode = null } = {}) {
   }
   solids.size = A;
   return solids;
+}
+
+// Duel's arena: small and packed like a paintball field, all in gray blocks with a grid on them
+// (kind 12). Two levels to fight on: the ground, among bunkers (tall blocks to hide behind, low
+// walls to crouch behind or shoot over, and knee-high blocks to hop onto), and the decks up top
+// (DECK high: the middle one and a tower on each side of each half), reached by stairs, or by
+// jumping from a knee-high block next to them. Each half is the other turned half way round, so
+// both sides get the same field. The ends (where everyone starts) are kept clear.
+function csDuelWorld(accent) {
+  const A = 16, DECK = 1.6, WALL_H = 4;
+  const solids = [];
+  const box = (x0, y0, z0, x1, y1, z1, color) => solids.push({ x0, y0, z0, x1, y1, z1, color, kind: 12 });
+  const wallC = [0.36, 0.34, 0.35], deckC = [0.42, 0.40, 0.41], tallC = [0.50, 0.48, 0.49], lowC = [0.56, 0.54, 0.55], stepC = [0.47, 0.45, 0.46];
+  // The outer walls.
+  box(-A - 1, 0, -A - 1, A + 1, WALL_H, -A, wallC);
+  box(-A - 1, 0, A, A + 1, WALL_H, A + 1, wallC);
+  box(-A - 1, 0, -A, -A, WALL_H, A, wallC);
+  box(A, 0, -A, A + 1, WALL_H, A, wallC);
+  // A block given by its middle and size, on the ground (or on y0), in the player's half; and
+  // the same turned round into the enemies' half.
+  const pair = (x, z, w, d, h, color, y0 = 0) => {
+    box(x - w / 2, y0, z - d / 2, x + w / 2, y0 + h, z + d / 2, color);
+    box(-x - w / 2, y0, -z - d / 2, -x + w / 2, y0 + h, -z + d / 2, color);
+  };
+  // Stairs up to a deck: four steps (0.32 m each, low enough to walk up) from x0 to x1 wide,
+  // starting at the deck's edge z = from and going away along dir (+1 or -1).
+  const stairs = (x0, x1, from, dir) => {
+    for (let k = 0; k < 4; k++) {
+      const za = from + dir * 0.7 * k, zb = from + dir * 0.7 * (k + 1);
+      pair((x0 + x1) / 2, (za + zb) / 2, x1 - x0, 0.7, Math.round((DECK - 0.32 * (k + 1)) * 100) / 100, stepC);
+    }
+  };
+
+  // The middle deck (one block, shared by both halves), with stairs up from each side and a
+  // knee-high block to hide behind on top at each end.
+  box(-2.5, 0, -2, 2.5, DECK, 2, deckC);
+  stairs(-2.5, -0.7, 2, 1);
+  pair(1.4, 0.9, 0.9, 0.9, 0.8, lowC, DECK);
+  // A tower on each side of each half: a deck with stairs down toward your end, a waist-high
+  // wall along its inner edge, and a knee-high block beside it to jump up from.
+  for (const sx of [1, -1]) {
+    pair(sx * 11.25, 4, 3.5, 4, DECK, deckC);
+    pair(sx * 9.7, 3.4, 0.4, 2.8, 1.0, lowC, DECK);
+    pair(sx * 8.6, 3, 0.9, 0.9, 0.8, stepC);
+    const [sa, sb] = sx > 0 ? [11.5, 13] : [-13, -11.5];
+    stairs(sa, sb, 6, 1);
+  }
+  // Bunkers on the ground.
+  pair(-6, 3, 1.2, 1.2, 2.2, tallC);      // tall blocks
+  pair(-7, 0, 1, 1, 2.2, tallC);
+  pair(3, 9.5, 1, 2, 2.2, tallC);
+  pair(-6.6, 8, 0.8, 1.6, 2.2, tallC);
+  pair(4.5, 1.5, 1, 1, 2.2, tallC);
+  pair(6, 7, 3, 0.6, 1.0, lowC);          // low walls
+  pair(-2, 11, 2.4, 0.6, 1.0, lowC);
+  pair(-10, 9.5, 0.6, 3, 1.0, lowC);
+  pair(13.5, 0, 0.6, 2.4, 1.0, lowC);
+  pair(-1, 6.5, 3, 0.6, 1.0, lowC);
+  pair(-5, 8, 1.2, 1.2, 0.8, stepC);      // knee-high blocks (to stand on and shoot over the walls)
+  pair(0.9, 6.5, 0.8, 0.8, 0.8, stepC);
+  pair(8.5, 11, 1.2, 1.2, 1.2, tallC);
+  pair(6.6, 7.8, 0.9, 0.9, 0.8, stepC);
+  return Object.assign(solids, { size: A });
 }
 
 // Card Stealer's map: a castle on three levels. Tunnels run through the earth (their floor is 0),
@@ -979,38 +1046,6 @@ function csRay(o, dir, solids, targets = []) {
   return best;
 }
 
-// The side of box b that the point `pt` (on its surface) is on, as a unit normal.
-function csBoxNormal(b, pt) {
-  const sides = [[pt[0] - b.x0, [-1, 0, 0]], [b.x1 - pt[0], [1, 0, 0]], [pt[1] - b.y0, [0, -1, 0]], [b.y1 - pt[1], [0, 1, 0]], [pt[2] - b.z0, [0, 0, -1]], [b.z1 - pt[2], [0, 0, 1]]];
-  return sides.reduce((a, c) => Math.abs(c[0]) < Math.abs(a[0]) ? c : a)[1];
-}
-// Rebound's path: a card from `o` along `dir` that bounces off walls, crates and the floor up to
-// `bounces` times. { pts (the corners, o first), what (as csRay's, where it ends), dir (its last
-// heading), o (where that last stretch began) }.
-function csBounce(o, dir, solids, targets, bounces, range = 90) {
-  const pts = [o];
-  let left = range;
-  for (let k = 0; ; k++) {
-    let best = { t: left, what: null, n: null };
-    if (dir[1] < 0) { const t = -o[1] / dir[1]; if (t < best.t) best = { t, what: 'floor', n: [0, 1, 0] }; }
-    for (const b of solids) {
-      if (b.ghost) continue;
-      const t = csRayBox(o, dir, b);
-      if (t < best.t) best = { t, what: 'solid', box: b };
-    }
-    for (const target of targets) for (const b of target.boxes) {
-      const t = csRayBox(o, dir, b);
-      if (t < best.t) best = { t, what: target.id };
-    }
-    const at = CS_VEC.add(o, dir, best.t);
-    pts.push(at);
-    left -= best.t;
-    if (k >= bounces || left <= 0.5 || (best.what !== 'floor' && best.what !== 'solid')) return { pts, what: best.what, dir, o };
-    const n = best.n || csBoxNormal(best.box, at), dot = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2];
-    dir = CS_VEC.norm(CS_VEC.add(dir, n, -2 * dot));
-    o = CS_VEC.add(at, n, 0.02);
-  }
-}
 // Does a cloud of Smoke Shuffle ({ x, y (its ground), z, r }) stand between points a and b?
 function csSmokeBlocks(a, b, clouds) {
   if (!clouds || !clouds.length) return false;
@@ -1337,13 +1372,26 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.combat && sees && e.seen >= K.react + 0.4 && e.cbCool <= 0 && Math.abs(toPlayer) < 0.35) {
     const suits = {
       spread: dist < 12, burst: dist > 5 && dist < 26, hurricane: dist > 5 && dist < 26, smoke: e.hp < e.max * 0.7,
-      wall: dist > 7, glare: dist > 4 && dist < 22, sticky: dist < 24, rebound: true,
+      wall: dist > 7, glare: dist > 4 && dist < 22, sticky: dist < 24, radar: false, heal: false, // (Card Radar and Healing Whirl: see below)
     }[e.combat];
     if (suits) {
       e.cbUse = { id: e.combat, eye, chest, feet: [p.x, p.y, p.z], vel: [p.vx || 0, 0, p.vz || 0], from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
       e.cbCool = csCombat(e.combat).cooldown + Math.random() * 4;
       e.cbT = 0.5;
     }
+  }
+
+  // Healing Whirl: at its own feet when it's hurt (seeing you or not).
+  if (e.combat === 'heal' && e.hp < e.max * 0.6 && e.cbCool <= 0 && e.clock > 2) {
+    e.cbUse = { id: 'heal', eye, chest, feet: [e.x, e.y, e.z], vel: [0, 0, 0], from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw) };
+    e.cbCool = csCombat('heal').cooldown + Math.random() * 4;
+    e.cbT = 0.5;
+  }
+  // Card Radar: used the other way round, when it has lost track of you for a while (to find you).
+  if (e.combat === 'radar' && !sees && !(brain && brain.ignore) && e.cbCool <= 0 && e.clock - (e.lastSeen ?? -99) > 4 && e.clock > 3) {
+    e.cbUse = { id: 'radar', eye, chest, feet: [p.x, p.y, p.z], vel: [0, 0, 0], from: eye };
+    e.cbCool = csCombat('radar').cooldown + Math.random() * 4;
+    e.cbT = 0.5;
   }
 
   // Throw: once it has seen you for a moment and is facing you.
@@ -1402,7 +1450,7 @@ void main() {
     gl_FragColor = vec4(mix(c, vec3(1.0), 0.35 * grid + 0.3 * foot), 0.22 + 0.4 * grid + 0.35 * foot);
     return;
   }
-  if (vKind > 9.5) {
+  if (vKind > 9.5 && vKind < 11.5) {
     // Smoke Shuffle's card dust (10) and the ground under a Card Hurricane (11): see-through, in
     // the thrower's color (uCard).
     float edge = max(line(vUv.x, 0.06), line(vUv.y, 0.06));
@@ -1450,6 +1498,12 @@ void main() {
   } else if (vKind > 6.5 && vKind < 7.5) {
     // Grass, in patches of slightly different shades.
     c *= 0.9 + 0.07 * hash(floor(vPos.xz * 0.5)) + 0.07 * hash(floor(vPos.xz * 1.7));
+  } else if (vKind > 11.5 && vKind < 12.5) {
+    // Duel's blocks: gray, with a grid every half meter, like the floor's.
+    vec3 n = abs(vNrm);
+    vec2 q = n.y > 0.5 ? vPos.xz : n.x > 0.5 ? vPos.zy : vPos.xy;
+    float grid = max(line(q.x * 2.0, 0.04), line(q.y * 2.0, 0.04));
+    c = mix(c, c * 0.74, grid);
   } else if (vKind > 7.5 && vKind < 8.5) {
     // Wood: planks.
     c *= 0.9 + 0.14 * hash(vec2(floor(vUv.x * 2.0), 3.0));
@@ -1671,8 +1725,6 @@ const CS_DEFAULTS = {
   sens: 1,          // look sensitivity (times the normal speed)
   scopedSens: 1,    // extra factor while zoomed in
   invert: false,    // up/down reversed
-  radar: true,      // the card radar (top left): on or off
-  radarRange: 35,   // how far it shows, in meters
   ch: { style: 'cross', color: '#FFFAFA', size: 10, thick: 2, gap: 3, dot: false, outline: true, opacity: 1, dynamic: true },
   // Card Stealer, used when a game starts: cards to answer per stack, how you answer
   // ('choice' = pick from 4, 'flip' = flip and say if you got it), and whether enemies can
@@ -1805,13 +1857,20 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
       return {
         rules: { allies: m, enemies: n, wins: Math.max(1, Math.round(rules.wins) || 1) }, enemies, enemy: enemies[0],
         allies: [...Array(m)].map((_, i) => ({ ...csNewEnemy(csDuelSpot('player', i + 1)), team: 'player' })),
-        score: { player: 0, enemy: 0 }, round: 1, roundGap: 0, roundCards: null, kills: 0, knockouts: 0, downT: 0,
+        score: { player: 0, enemy: 0 }, round: 1, roundGap: 0, roundCards: null, pickT: 0, kills: 0, knockouts: 0, downT: 0,
       };
     })() : {}),
   };
 }
 
+// The game running in each round's data, so a redrawn screen (the app redraws the whole page
+// after a sync, say) gets the same game back instead of a new one: see the end of csRender.
+const CS_LIVE = new WeakMap();
+
 function csRender(box, api) {
+  // Already running (the screen was only redrawn): move it into the new screen, as it was.
+  const live = CS_LIVE.get(api.data);
+  if (live && live.take(box)) return;
   const cls = mainClass(api.cards);
   const accentHex = (api.cards.find(c => c.class === cls && c.class_color) || {}).class_color || '#8a7f86';
   const accent = CS_HEX(accentHex);
@@ -1904,9 +1963,6 @@ function csRender(box, api) {
     h('span', { className: 'cs-tag-text' }), h('div', { className: 'cs-tag-bar' }, h('div', {})))) : [];
   const duelHud = fight && d.rules && (d.rules.allies || d.rules.enemies > 1 || d.rules.wins > 1); // (a plain one on one shows none)
   const stealHud = h('div', { className: 'cs-steal-hud', hidden: !castle && !duelHud });
-  // The card radar, top left: a card-shaped map around you, turned so ahead is up (see drawRadar).
-  const radarCanvas = h('canvas', {});
-  const radar = h('div', { className: 'cs-radar', hidden: true, 'aria-hidden': 'true' }, radarCanvas);
   const prompt = h('div', { className: 'cs-prompt', hidden: true });
   // In your spawn room (the safe area, where you come back): a reminder you can change your
   // loadout there ("[M] Loadout"; on phones, a button that opens it).
@@ -1920,7 +1976,7 @@ function csRender(box, api) {
   const wrap = h('div', { className: 'cs-wrap' },
     canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
-    stealHud, radar, prompt, loadoutHint, banner, downBox, quizBox,
+    stealHud, prompt, loadoutHint, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
   box.append(wrap);
@@ -2264,9 +2320,15 @@ function csRender(box, api) {
       );
       menu.querySelector('button').focus({ preventScroll: true });
     } else if (which === 'class') {
-      menu.replaceChildren(
-        h('h3', {}, 'Choose your class'),
-        h('p', { className: 'cs-class-hint' }, 'Pick a class, a movement ability, a combat boost and a power, then Fight.'),
+      const between = fight && d.pickT > 0; // (Duel: the few seconds before the next round)
+      const info = h('p', { className: 'cs-loadout-info', 'aria-live': 'polite' }, klass().note); // (what the one pointed at does)
+      const fightBtn = h('button', { type: 'button', className: 'primary cs-fight', onclick: () => fightNow() }, between ? 'Start now' : 'Fight');
+      const box = h('div', { className: 'cs-loadout' }, ...[
+        h('div', { className: 'cs-lo-head' },
+          between ? h('div', { className: 'cs-round-timer', role: 'timer' }, `Round ${d.round} starts in `, h('b', {}, String(Math.ceil(d.pickT))), ' s') : h('span'),
+          h('h3', {}, between ? 'Change your loadout' : 'Choose your loadout'),
+          h('div', { className: 'cs-menu-actions' }, fightBtn)),
+        h('p', { className: 'cs-class-hint' }, between ? 'The round starts when the time runs out, or now with Start now.' : 'A class, a movement ability, a combat boost and a power (always on). Point at one to see what it does.'),
         h('div', { className: 'cs-classes' }, CS_CLASSES.map(c => h('button', {
           type: 'button',
           className: 'cs-class' + (c.id === d.klass ? ' chosen' : ''),
@@ -2278,6 +2340,8 @@ function csRender(box, api) {
         h('span', { className: 'cs-stat' }, h('span', {}, 'Damage'), h('strong', {}, String(c.damage))),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Headshot'), h('strong', {}, String(c.head))),
         h('span', { className: 'cs-class-note' }, c.note)))),
+        h('div', { className: 'cs-lo-row' },
+        h('section', { className: 'cs-lo-col' },
         h('h4', { className: 'cs-ability-title' }, 'Movement ability'),
         h('div', { className: 'cs-abilities', role: 'group', 'aria-label': 'Movement ability' }, CS_ABILITIES.map(a => h('button', {
           type: 'button',
@@ -2287,8 +2351,9 @@ function csRender(box, api) {
           onclick: () => pickAbility(a.id),
         },
         h('span', { className: 'cs-ability-opt-name' }, a.name),
-        h('span', { className: 'cs-ability-opt-key' }, abilityKeys(a) + (a.cooldown ? ` · ${a.cooldown} s cooldown` : ' · no cooldown')),
-        h('span', { className: 'cs-class-note' }, a.note)))),
+        h('span', { className: 'cs-ability-opt-key' }, h('span', { className: 'cs-lo-key' }, `${abilityKeys(a)} · `), a.cooldown ? `${a.cooldown} s cooldown` : 'no cooldown'),
+        h('span', { className: 'cs-class-note' }, a.note))))),
+        h('section', { className: 'cs-lo-col cs-lo-wide' },
         h('h4', { className: 'cs-ability-title' }, 'Combat boost'),
         h('div', { className: 'cs-abilities cs-combats', role: 'group', 'aria-label': 'Combat boost' }, CS_COMBAT.map(a => h('button', {
           type: 'button',
@@ -2298,10 +2363,10 @@ function csRender(box, api) {
           onclick: () => pickCombat(a.id),
         },
         h('span', { className: 'cs-ability-opt-name' }, a.name),
-        h('span', { className: 'cs-ability-opt-key' }, `${keyName('combat')} · ${a.cooldown} s cooldown`),
-        h('span', { className: 'cs-class-note' }, a.note)))),
+        h('span', { className: 'cs-ability-opt-key' }, h('span', { className: 'cs-lo-key' }, `${keyName('combat')} · `), `${a.cooldown} s cooldown`),
+        h('span', { className: 'cs-class-note' }, a.note))))),
+        h('section', { className: 'cs-lo-col' },
         h('h4', { className: 'cs-ability-title' }, 'Power'),
-        h('p', { className: 'cs-class-hint' }, 'Always on. You can have one at a time.'),
         h('div', { className: 'cs-abilities cs-powers', role: 'group', 'aria-label': 'Power' }, CS_POWERS.map(a => h('button', {
           type: 'button',
           className: 'cs-ability-opt cs-power-opt',
@@ -2311,10 +2376,14 @@ function csRender(box, api) {
         },
         h('span', { className: 'cs-ability-opt-name' }, a.name),
         h('span', { className: 'cs-ability-opt-key' }, a.kind),
-        h('span', { className: 'cs-class-note' }, a.note)))),
-        h('div', { className: 'cs-menu-actions' },
-          h('button', { type: 'button', className: 'primary cs-fight', onclick: () => fightNow() }, 'Fight')),
-      );
+        h('span', { className: 'cs-class-note' }, a.note)))))),
+        info,
+      ].filter(Boolean));
+      // Pointing at (or tabbing to) a choice shows what it does underneath; leaving shows the class's.
+      const tell = e => { const b = e.target.closest && e.target.closest('.cs-class, .cs-ability-opt'); const n = b && b.querySelector('.cs-class-note'); info.textContent = n ? n.textContent : klass().note; };
+      box.addEventListener('pointerover', tell); box.addEventListener('focusin', tell);
+      box.addEventListener('pointerleave', () => { info.textContent = klass().note; });
+      menu.replaceChildren(box);
       const chosen = menu.querySelector('.cs-class.chosen');
       if (chosen) chosen.focus({ preventScroll: true });
     } else if (which === 'settings') {
@@ -2375,7 +2444,7 @@ function csRender(box, api) {
   };
   // Cards you have to do (right or wrong) before a round starts, and before coming back after
   // a knockout. (Test is practice, so it has none.)
-  const CS_WARMUP_CARDS = 10, CS_RESPAWN_CARDS = 3, CS_ROUND_CARDS = 3; // (cards to answer: before a game, to come back, between Duel rounds)
+  const CS_WARMUP_CARDS = 10, CS_RESPAWN_CARDS = 3, CS_ROUND_CARDS = 3, CS_PICK_S = 5; // (cards to answer: before a game, to come back, between Duel rounds)
   const fightNow = () => {
     if (!d.started && d.mode !== 'test' && api.cards.length) {
       // The round waits behind the cards: the menu goes, but the game stays paused.
@@ -2500,11 +2569,6 @@ function csRender(box, api) {
           slider('Sensitivity', () => st.sens, v => { st.sens = v; }, 0.1, 3, 0.05, times),
           slider('Zoomed sensitivity', () => st.scopedSens, v => { st.scopedSens = v; }, 0.1, 2, 0.05, times),
           toggle('Invert up and down', () => st.invert, v => { st.invert = v; }),
-        ),
-        h('section', {},
-          h('h4', {}, 'Card radar'),
-          toggle('Show the card radar', () => st.radar, v => { st.radar = v; }),
-          slider('Range', () => st.radarRange, v => { st.radarRange = v; }, 20, 60, 5, v => `${v} m`),
         ),
         h('section', {},
           h('h4', {}, 'Crosshair'),
@@ -2663,7 +2727,6 @@ function csRender(box, api) {
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
     const mine = e.team === 'player'; // (a teammate's card, Team Deathmatch)
     if (tdm || fight) underFire(shot.eye, shot.dir, e.team, hit.t);
-    if (!mine) seenAt.set(e, now); // (throwing shows an enemy on your radar)
     addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), mine ? accent : enemyColor, shot.look);
     cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage, sharp: shot.sharp, team: e.team, by: e };
   };
@@ -2789,18 +2852,28 @@ function csRender(box, api) {
     noise({ x: at[0], y: at[1], z: at[2] }, 30, 4);
   };
   // Glare: everyone on the other side who can see the flash is blinded for a moment (you: a
-  // white flash, brightest when you're looking at it).
+  // white flash, brightest when you're looking at it). The thrower's own side is too, but only
+  // those looking its way: your own Glare blinds you if you look at it (the bot that threw one
+  // knows to look away).
   const glareAt = (at, team, by) => {
     const G = CS_CB.glare;
-    for (const t of targetsOf(team)) {
+    const blind = (t, ours) => {
       const eyeAt = t.kind === 'me' ? [p.x, p.y + (p.eyeH || CS_EYE), p.z] : [t.ref.x, t.ref.y + 1.7, t.ref.z];
-      if (t.kind === 'dummy' || Math.hypot(...CS_VEC.add(eyeAt, at, -1)) > G.radius || !clearTo(eyeAt, at) || csSmokeBlocks(eyeAt, at, clouds)) continue;
-      if (t.kind === 'foe') { t.ref.dazzle = G.time; t.ref.alert = 0; continue; }
-      const { f } = view(), to = CS_VEC.norm(CS_VEC.add(at, eyeAt, -1));
+      if (t.kind === 'dummy' || Math.hypot(...CS_VEC.add(eyeAt, at, -1)) > G.radius || !clearTo(eyeAt, at) || csSmokeBlocks(eyeAt, at, clouds)) return;
+      const to = CS_VEC.norm(CS_VEC.add(at, eyeAt, -1));
+      if (t.kind === 'foe') {
+        if (ours && (t.ref === by || Math.sin(t.ref.yaw) * to[0] - Math.cos(t.ref.yaw) * to[2] < 0.5)) return; // (its own side: only facing it)
+        t.ref.dazzle = G.time; if (!ours) t.ref.alert = 0;
+        return;
+      }
+      const { f } = view();
       const looking = f[0] * to[0] + f[1] * to[1] + f[2] * to[2];
+      if (ours && looking < 0.3) return; // (yours, or a teammate's: only if you look at it)
       glareEl.style.setProperty('--glare', looking > 0.3 ? 0.95 : 0.5);
       glareEl.classList.remove('on'); void glareEl.offsetWidth; glareEl.classList.add('on');
-    }
+    };
+    for (const t of targetsOf(team)) blind(t, false);
+    for (const t of targetsOf(team === 'player' ? 'enemy' : 'player')) blind(t, true);
     burstFx(at, [1, 1, 0.92], 'glare', 1.2);
   };
   // Card Wall: a giant card standing on the ground where it landed, square to the way it was
@@ -2826,11 +2899,11 @@ function csRender(box, api) {
     if (o.id === 'burst') blast(at, o.team, o.by);
     else if (o.id === 'glare') glareAt(at, o.team, o.by);
     else if (o.id === 'wall') raiseWall(at, o.face, o.team, o.by);
-    else if (o.id === 'smoke' || o.id === 'hurricane') {
+    else if (o.id === 'smoke' || o.id === 'hurricane' || o.id === 'heal') {
       const g = groundBelow(at), spot = { x: at[0], y: g, z: at[2] };
       if (o.id === 'smoke') clouds.push({ ...spot, r: CS_CB.smoke.radius, left: CS_CB.smoke.time, bits: [0, 1, 2, 3, 4].map(i => ({ a: i * 1.26 + Math.random(), d: i ? 0.35 + Math.random() * 0.35 : 0, s: 0.75 + Math.random() * 0.3 })) });
-      else storms.push({ ...spot, left: CS_CB.hurricane.time, tick: 0, spin: 0, team: o.team, by: o.by, color: colorOf(o.by) });
-      burstFx([at[0], g + 0.5, at[2]], o.id === 'smoke' ? [0.85, 0.83, 0.84] : colorOf(o.by), 'dust', 1.6);
+      else storms.push({ ...spot, left: CS_CB[o.id].time, tick: 0, spin: 0, team: o.team, by: o.by, color: o.id === 'heal' ? CS_HEAL_GREEN : colorOf(o.by), heal: o.id === 'heal' });
+      burstFx([at[0], g + 0.5, at[2]], o.id === 'smoke' ? [0.85, 0.83, 0.84] : o.id === 'heal' ? CS_HEAL_GREEN : colorOf(o.by), 'dust', 1.6);
     } else if (o.id === 'sticky') {
       const S = CS_CB.sticky;
       for (const t of targetsOf(o.team)) { // (on someone: all of it; else less the further off, 50 to 20)
@@ -2906,39 +2979,42 @@ function csRender(box, api) {
     noise(p, 24, 4);
     flick();
   };
-  // Rebound (yours): a card that bounces up to 3 times on its way, hitting whoever it reaches.
-  const reboundMine = () => {
-    const R = CS_CB.rebound, { eye, f, right, up } = view();
-    const path = csBounce(eye, f, solids, throwTargets(), R.bounces);
-    underFire(eye, f, 'player', Math.hypot(...CS_VEC.add(path.pts[1] || eye, eye, -1)));
-    const at = path.pts[path.pts.length - 1];
-    const foe = typeof path.what === 'number' ? foes[path.what] : null;
-    if (path.what === 'dummy' || foe) { const head = isHead(foe, path.o, path.dir); myHit(foe, head ? R.head : R.damage, path.dir, at, head); }
-    // The card you see follows the bounces.
-    const pts = [CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45), ...path.pts.slice(1)];
-    const lens = pts.slice(1).map((q, i) => Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1], q[2] - pts[i][2])), total = lens.reduce((a, b) => a + b, 0) || 1;
-    addCard(pts[0], at, path.dir, foe ? 'enemy' : path.what, CS_CARD_SPEED * 0.8, d.yaw, [1, 0.78, 0.25], 'brick');
-    const c = cards[cards.length - 1];
-    c.dur = Math.max(0.05, total / (CS_CARD_SPEED * 0.8));
-    c.path = t => {
-      let s = t * total;
-      for (let i = 0; i < lens.length; i++) { if (s <= lens[i] || i === lens.length - 1) return CS_VEC.add(pts[i], CS_VEC.add(pts[i + 1], pts[i], -1), Math.min(1, s / (lens[i] || 1))); s -= lens[i]; }
-      return at;
-    };
-    noise(p, 24, 4);
-    flick();
-  };
   // You use your combat boost.
+  // Card Radar: a pulse from `who` (you, or a bot) on side `team`. Yours or a teammate's: every
+  // enemy within range has its health bar shown through walls (outlined in red) for
+  // CS_CB.radar.time s. An enemy's: its whole side learns where you and your teammates in range
+  // are (and goes after you), and you're told you've been spotted.
+  const revealed = new Map(); // enemy -> until when your side's Card Radar shows it
+  const isRevealed = e => (revealed.get(e) ?? -1) > now;
+  const radarPulse = (who, team) => {
+    const R = CS_CB.radar, near = t => Math.hypot(t.x - who.x, t.z - who.z) <= R.range;
+    burstFx([who.x, who.y + 1.2, who.z], team === 'player' ? accent : enemyColor, 'glare', 1.4);
+    if (team === 'player') {
+      let n = 0;
+      for (const e of foes) if (e.state === 'up' && near(e)) { revealed.set(e, now + R.time); n++; }
+      if (who === p) news(n ? `Card Radar: ${n} ${n === 1 ? 'enemy' : 'enemies'} found` : 'Card Radar: no enemies near', n ? 'good' : '');
+      return;
+    }
+    const found = (d.downT > 0 ? [] : [p]).concat(allies.filter(a => a.state === 'up')).filter(near);
+    if (!found.length) return;
+    for (const m of foes) {
+      if (m.state !== 'up') continue;
+      const t = found.reduce((b, x) => !b || Math.hypot(x.x - m.x, x.z - m.z) < Math.hypot(b.x - m.x, b.z - m.z) ? x : b, null);
+      Object.assign(m, { alert: 4, lastX: t.x, lastY: t.y, lastZ: t.z, lastSeen: m.clock, lastVX: t.vx || t.mvx || 0, lastVZ: t.vz || t.mvz || 0 });
+    }
+    if (found.includes(p)) news('Spotted by an enemy Card Radar!', 'bad');
+  };
   const useMine = id => {
+    if (id === 'radar') { radarPulse(p, 'player'); return; }
     if (id === 'spread') { spreadMine(); return; }
-    if (id === 'rebound') { reboundMine(); return; }
     const { eye, f, right, up } = view();
     const from = CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
     if (CS_CB_LOBBED.has(id)) launch(id, 'player', 'me', from, CS_VEC.add(CS_VEC.scale(f, CS_CB.lob), [0, CS_CB.lobUp, 0]), 3);
     else { // straight at what the crosshair is on
       const hit = csRay(eye, f, solids, throwTargets());
       const to = CS_VEC.add(eye, f, Math.min(hit.t, 60));
-      launch(id, 'player', 'me', from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(to, from, -1)), CS_CB.fly), id === 'wall' ? CS_CB.wall.range / CS_CB.fly : 1.2);
+      const G = CS_CB.glare, speed = id === 'glare' ? G.speed : CS_CB.fly; // (Glare: slower, so you see it go, and time to look away)
+      launch(id, 'player', 'me', from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(to, from, -1)), speed), id === 'wall' ? CS_CB.wall.range / CS_CB.fly : id === 'glare' ? G.fuse : 1.2);
     }
     flick();
   };
@@ -2947,22 +3023,26 @@ function csRender(box, api) {
     const u = e.cbUse, K = CS_ENEMY_CLASSES[e.klass] || CS_ENEMY;
     e.cbUse = null;
     if (!u || e.state !== 'up') return;
-    boostAt.set(e, now); if (e.team !== 'player') seenAt.set(e, now); // (a boost rings it in gold on your radar; an enemy shows there too)
     const team = e.team === 'player' ? 'player' : 'enemy';
+    if (u.id === 'radar') { radarPulse(e, team); return; }
     const aim = CS_VEC.add(u.chest, u.vel, Math.hypot(...CS_VEC.add(u.chest, u.eye, -1)) / CS_CB.fly * 0.5);
     const f = CS_VEC.norm(CS_VEC.add(aim, u.eye, -1));
-    if (u.id === 'spread' || u.id === 'rebound') {
+    if (u.id === 'spread') {
       const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
-      const n = u.id === 'spread' ? CS_CB.spread.cards : 1;
+      const n = CS_CB.spread.cards;
       for (let i = 0; i < n; i++) {
-        const a = i / n * Math.PI * 2 + Math.random() * 0.6, r = u.id === 'spread' && i ? CS_CB.spread.cone * (0.45 + 0.55 * Math.random()) : 0.004;
+        const a = i / n * Math.PI * 2 + Math.random() * 0.6, r = i ? CS_CB.spread.cone * (0.45 + 0.55 * Math.random()) : 0.004;
         const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-        enemyThrow({ eye: u.eye, dir, damage: u.id === 'spread' ? CS_CB.spread.damage : CS_CB.rebound.damage, sharp: e.power === 'sharp', look: u.id === 'spread' ? 'single' : 'brick', speed: K.speed || 70, from: u.from }, e);
+        enemyThrow({ eye: u.eye, dir, damage: CS_CB.spread.damage, sharp: e.power === 'sharp', look: 'single', speed: K.speed || 70, from: u.from }, e);
       }
     } else if (u.id === 'sticky') launch('sticky', team, e, u.from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(aim, u.from, -1)), CS_CB.fly), 1.2);
-    else {
+    else if (u.id === 'glare') { // shot out at you, going off as it gets to you
+      const G = CS_CB.glare, dist = Math.hypot(...CS_VEC.add(u.chest, u.from, -1));
+      launch('glare', team, e, u.from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(u.chest, u.from, -1)), G.speed), Math.max(0.25, Math.min(1.2, (dist - 1.5) / G.speed)));
+    } else {
       const toYou = CS_VEC.norm([u.feet[0] - e.x, 0, u.feet[2] - e.z]), dist = Math.hypot(u.feet[0] - e.x, u.feet[2] - e.z);
-      const to = u.id === 'smoke' ? [e.x + toYou[0] * dist * 0.35, e.y, e.z + toYou[2] * dist * 0.35] // (between, nearer itself)
+      const to = u.id === 'heal' ? [e.x + toYou[0] * 1.5, e.y + 0.1, e.z + toYou[2] * 1.5] // (just in front of itself)
+        : u.id === 'smoke' ? [e.x + toYou[0] * dist * 0.35, e.y, e.z + toYou[2] * dist * 0.35] // (between, nearer itself)
         : u.id === 'wall' ? [e.x + toYou[0] * 3.5, e.y + 0.2, e.z + toYou[2] * 3.5] // (cover in front of it)
           : [u.feet[0], u.feet[1] + 0.1, u.feet[2]];
       launch(u.id, team, e, u.from, lobTo(u.from, to), 3);
@@ -2983,13 +3063,23 @@ function csRender(box, api) {
       burstFx([(w.x0 + w.x1) / 2, w.y0 + 1, (w.z0 + w.z1) / 2], w.cardColor, '', 1.4);
     }
     for (let i = clouds.length - 1; i >= 0; i--) if ((clouds[i].left -= dt) <= 0) clouds.splice(i, 1);
-    const H = CS_CB.hurricane;
     for (let i = storms.length - 1; i >= 0; i--) {
-      const st = storms[i];
+      const st = storms[i], H = st.heal ? CS_CB.heal : CS_CB.hurricane;
       st.spin += dt * 5;
       if ((st.left -= dt) <= 0) { storms.splice(i, 1); continue; }
       if ((st.tick -= dt) > 0) continue;
       st.tick += H.every;
+      if (st.heal) { // Healing Whirl: its own side inside heals
+        for (const t of targetsOf(st.team === 'player' ? 'enemy' : 'player')) {
+          if (t.kind === 'dummy' || Math.hypot(t.center[0] - st.x, t.center[2] - st.z) > H.radius || Math.abs(t.center[1] - 1 - st.y) >= 3) continue;
+          if (t.kind === 'me') {
+            if (d.downT > 0 || d.myHp >= maxHp()) continue;
+            d.myHp = Math.min(maxHp(), d.myHp + H.amount);
+            healFlash.classList.remove('on'); void healFlash.offsetWidth; healFlash.classList.add('on');
+          } else t.ref.hp = Math.min(t.ref.max, t.ref.hp + H.amount);
+        }
+        continue;
+      }
       for (const t of targetsOf(st.team)) {
         const off = [t.center[0] - st.x, 0, t.center[2] - st.z];
         if (Math.hypot(off[0], off[2]) <= H.radius && Math.abs(t.center[1] - 1 - st.y) < 3) hitBody(t, H.damage, CS_VEC.norm([-off[2], 0, off[0]]), st.by);
@@ -3012,7 +3102,7 @@ function csRender(box, api) {
       }
     }
     for (const st of storms) {
-      const r = CS_CB.hurricane.radius;
+      const r = (st.heal ? CS_CB.heal : CS_CB.hurricane).radius;
       items.push(['disc', CS_MAT.chain(CS_MAT.translate(st.x, st.y + 0.02, st.z), CS_MAT.rotate(0, 1, 0, st.spin * 0.3), CS_MAT.scale(r * 2, 0.04, r * 2)), st.color]);
       for (let i = 0; i < 20; i++) {
         const a = st.spin * (1 + (i % 3) * 0.25) + i * 2.4, rr = r * (0.3 + 0.7 * ((i * 7) % 20) / 20), y = st.y + 0.2 + (i % 6) * 0.45 + Math.sin(st.spin + i) * 0.15;
@@ -3196,10 +3286,10 @@ function csRender(box, api) {
   stealBtn.addEventListener('click', e => { e.preventDefault(); if (!d.menu) toggleQuiz(); });
   // How enemies find their way around the castle (see csNavBuild), and the spots they wander
   // to: anywhere they can get to but the spawn rooms, and, for each stack, the spots near it.
-  const nav = castle ? csNavBuild(solids, 'enemy') : null;
+  const nav = castle || fight ? csNavBuild(solids, 'enemy') : null; // (Duel's too: its blocks and decks need finding a way around and up)
   const allyNav = tdm ? csNavBuild(solids, 'player') : null; // (your teammates go through your base's barrier, not theirs)
   const inRoom = n => CS_STEALER.rooms.some(([x0, z0, x1, z1]) => n.x > x0 && n.x < x1 && n.z > z0 && n.z < z1 && n.y >= CS_STEALER.ground);
-  const roam = nav ? csNavReach(nav, CS_STEALER.enemies[0], inRoom) : [];
+  const roam = castle ? csNavReach(nav, CS_STEALER.enemies[0], inRoom) : [];
   const guardSpots = castle ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) < 10)) : [];
   const nextTo = castle ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) > 2.2 && flatDist(n, st) < CS_STEALER.reach - 0.4)) : [];
   const anyOf = list => list[Math.floor(Math.random() * list.length)];
@@ -3574,6 +3664,7 @@ function csRender(box, api) {
     wrap.classList.toggle('locked', locked);
     help.hidden = locked || !!d.menu || !!quiz;
     if (!locked) { keys.clear(); firing = false; scoped = false; }
+    if (locked && quiz) { freeMouse(); return; } // (a flash card is up: its answers need the mouse)
     if (locked) { freeing = false; return; }
     if (freeing || quiz) { freeing = false; return; } // the game let go of the mouse on purpose
     // While playing, the browser takes the first Esc to free the mouse (the page never sees
@@ -3687,108 +3778,8 @@ function csRender(box, api) {
 
   // ---- the loop ----
   let last = null;
-  // ---- the card radar ----
-  // A map around you, turned so where you face is up: walls at your height, your teammates
-  // (always), enemies only while you can see them or for a few seconds after they throw or use
-  // a combat boost (fading), the stacks or flags (held at the edge when out of range), health
-  // packs, smoke and hurricanes. Card Walls are solids, so they show as walls.
-  const seenAt = new Map(); // enemy -> when you last saw (or heard) it
-  const RADAR_PING = 3;     // seconds an enemy stays on the radar after it's seen
-  const boostAt = new Map(); // enemy or teammate -> when it last used a combat boost
-  const RADAR_BOOST = 5;    // seconds an enemy stays on the radar after a boost (with a gold ring)
-  const drawRadar = () => {
-    radar.hidden = !settings.radar || !d.mode;
-    if (radar.hidden) return;
-    const w = radar.clientWidth, hgt = radar.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
-    if (!w || !hgt) return;
-    if (radarCanvas.width !== Math.round(w * dpr) || radarCanvas.height !== Math.round(hgt * dpr)) {
-      radarCanvas.width = Math.round(w * dpr); radarCanvas.height = Math.round(hgt * dpr);
-    }
-    const g = radarCanvas.getContext('2d');
-    const range = settings.radarRange || 35, cx = w / 2, cy = hgt / 2, sc = (hgt / 2) / range;
-    const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
-    // world (x, z) -> radar: right = dx*cos + dz*sin, ahead = dx*sin - dz*cos (up the card)
-    const at = (x, z) => { const dx = x - p.x, dz = z - p.z; return [cx + (dx * cos + dz * sin) * sc, cy - (dx * sin - dz * cos) * sc]; };
-    const inside = ([x, y], pad = 0) => x >= pad && x <= w - pad && y >= pad && y <= hgt - pad;
-    const toEdge = ([x, y], pad) => { // pulled in along the line from you to the card's edge
-      const dx = x - cx, dy = y - cy, k = Math.min(1, (cx - pad) / Math.abs(dx || 1e-6), (cy - pad) / Math.abs(dy || 1e-6));
-      return [cx + dx * k, cy + dy * k];
-    };
-    const rgb = (c, a = 1) => `rgba(${c.map(v => Math.round(v * 255)).join(',')},${a})`;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, w, hgt);
-    // Walls at your height (the floor, and what's well above or below you, left out).
-    { // (a transform from the world straight to the card, so a box is one rectangle)
-      const m = new DOMMatrix([sc * cos, -sc * sin, sc * sin, sc * cos, 0, 0]), o = m.transformPoint({ x: p.x, y: p.z });
-      g.setTransform(dpr * sc * cos, -dpr * sc * sin, dpr * sc * sin, dpr * sc * cos, dpr * (cx - o.x), dpr * (cy - o.y));
-    }
-    g.fillStyle = 'rgba(255,250,250,0.2)';
-    const reach = range * 1.5;
-    for (const b of solids) {
-      if (b.y1 < p.y + 0.4 || b.y0 > p.y + 2.2) continue;
-      if (b.x1 < p.x - reach || b.x0 > p.x + reach || b.z1 < p.z - reach || b.z0 > p.z + reach) continue;
-      g.fillRect(b.x0, b.z0, b.x1 - b.x0, b.z1 - b.z0);
-    }
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Rings at half and full range, and where you're looking.
-    g.strokeStyle = 'rgba(255,250,250,0.12)'; g.lineWidth = 1;
-    g.beginPath(); g.arc(cx, cy, hgt / 4, 0, Math.PI * 2); g.stroke();
-    g.fillStyle = 'rgba(255,250,250,0.08)';
-    g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, hgt, -Math.PI / 2 - 0.55, -Math.PI / 2 + 0.55); g.closePath(); g.fill();
-    // Smoke and hurricanes.
-    for (const c of clouds) { const q = at(c.x, c.z); g.fillStyle = 'rgba(170,162,166,0.45)'; g.beginPath(); g.arc(q[0], q[1], c.r * sc, 0, Math.PI * 2); g.fill(); }
-    for (const s of storms) { const q = at(s.x, s.z); g.strokeStyle = rgb(s.color, 0.8); g.lineWidth = 1.5; g.beginPath(); g.arc(q[0], q[1], CS_CB.hurricane.radius * sc, 0, Math.PI * 2); g.stroke(); }
-    // Health packs: small green crosses.
-    for (const pk of d.packs || []) {
-      const q = at(pk.x, pk.z); if (!inside(q, 3)) continue;
-      g.fillStyle = '#6fcf6a'; g.fillRect(q[0] - 3.5, q[1] - 1.2, 7, 2.4); g.fillRect(q[0] - 1.2, q[1] - 3.5, 2.4, 7);
-    }
-    // The stacks or flags: little cards in their holder's color, at the edge when far.
-    if (castle) for (const st of d.stacks) {
-      if (stealer && st.owner === 'player' && st.retake <= 0) continue; // (stolen: gone)
-      let q = at(st.x, st.z); const far = !inside(q, 6); if (far) q = toEdge(q, 6);
-      g.fillStyle = st.owner === 'player' ? '#6fcf6a' : st.owner === 'enemy' ? '#ef4444' : '#FFFAFA';
-      g.globalAlpha = far ? 0.6 : 1;
-      g.fillRect(q[0] - 3, q[1] - 4, 6, 8);
-      g.strokeStyle = 'rgba(30,27,29,0.9)'; g.lineWidth = 1; g.strokeRect(q[0] - 3, q[1] - 4, 6, 8);
-      g.globalAlpha = 1;
-    }
-    // A figure: an arrow pointing the way it faces.
-    const arrow = (x, y, yaw, color, size) => {
-      const a = csAngle(yaw - d.yaw); // (relative to you: 0 = the same way, so up)
-      g.save(); g.translate(x, y); g.rotate(a);
-      g.fillStyle = color; g.strokeStyle = 'rgba(30,27,29,0.9)'; g.lineWidth = 1;
-      g.beginPath(); g.moveTo(0, -size); g.lineTo(size * 0.75, size * 0.8); g.lineTo(0, size * 0.35); g.lineTo(-size * 0.75, size * 0.8); g.closePath();
-      g.fill(); g.stroke(); g.restore();
-    };
-    const dot = (q, color, r, alpha = 1) => {
-      g.globalAlpha = alpha; g.fillStyle = color; g.strokeStyle = 'rgba(30,27,29,0.9)'; g.lineWidth = 1;
-      g.beginPath(); g.arc(q[0], q[1], r, 0, Math.PI * 2); g.fill(); g.stroke(); g.globalAlpha = 1;
-    };
-    // A gold ring (pulsing at first, fading over RADAR_BOOST s) round someone who just used a boost.
-    const boostRing = (q, who) => {
-      const bAgo = now - (boostAt.get(who) ?? -99);
-      if (bAgo > RADAR_BOOST) return;
-      g.globalAlpha = bAgo < 0.25 ? 1 : 1 - (bAgo - 0.25) / RADAR_BOOST * 0.7; g.strokeStyle = '#ffd25e'; g.lineWidth = 2;
-      g.beginPath(); g.arc(q[0], q[1], 7 + (bAgo < 1 ? Math.sin(bAgo * 12) * 1.5 : 0), 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
-    };
-    for (const a of allies) if (a.state === 'up') { const q = at(a.x, a.z); if (inside(q, 2)) { boostRing(q, a); arrow(q[0], q[1], a.yaw, rgb(accent), 5); } }
-    if (!foes.length && d.dummy && d.dummy.state === 'up') { const q = at(CS_DUMMY_AT.x, CS_DUMMY_AT.z); if (inside(q, 3)) dot(q, '#FFFAFA', 3.5); }
-    for (const e of foes) {
-      if (e.state !== 'up') continue;
-      const ago = now - (seenAt.get(e) ?? -99), bAgo = now - (boostAt.get(e) ?? -99);
-      const fade = Math.max(ago > RADAR_PING ? 0 : ago < 0.25 ? 1 : 1 - (ago - 0.25) / RADAR_PING * 0.8,
-        bAgo > RADAR_BOOST ? 0 : bAgo < 0.25 ? 1 : 1 - (bAgo - 0.25) / RADAR_BOOST * 0.7);
-      if (fade <= 0) continue;
-      const q = at(e.x, e.z); if (!inside(q, 3)) continue;
-      boostRing(q, e); // (it used a boost)
-      dot(q, '#ef4444', 4, fade);
-    }
-    arrow(cx, cy, d.yaw, '#FFFAFA', 6); // you
-  };
-
   const frame = ts => {
-    if (retired || !canvas.isConnected) { stop(); gfx.dispose(); return; } // left the game screen (or it was rebuilt)
+    if (retired || !canvas.isConnected) { retired = true; stop(); gfx.dispose(); return; } // left the game screen (or a new round's was made)
     const dt = last === null ? 0 : Math.min(0.05, (ts - last) / 1000);
     last = ts;
     now += dt;
@@ -3910,7 +3901,11 @@ function csRender(box, api) {
         d.roundGap = Math.max(0, d.roundGap - dt);
         const g = d.roundCards;
         if (g && g.left > 0 && !quiz && d.roundGap < 1.6) openQuiz(null, g);
-        if (d.roundGap <= 0 && !(g && g.left > 0) && !(quiz && quiz.gate)) { d.roundCards = null; nextDuelRound(); }
+        if (d.roundGap <= 0 && !(g && g.left > 0) && !(quiz && quiz.gate)) {
+          // Everyone back at their end; then CS_PICK_S seconds in the loadout before it starts.
+          d.roundCards = null; nextDuelRound();
+          d.pickT = CS_PICK_S; openMenu('class');
+        }
       } else {
         const meUp = !(d.downT > 0);
         const upE = foes.filter(e => e.state === 'up'), upA = allies.filter(a => a.state === 'up');
@@ -3920,7 +3915,10 @@ function csRender(box, api) {
           if (!e.tgt) return;
           const blockers = solids.concat(meUp ? csPlayerBox(p, false) : [], ...upE.filter(o => o !== e).map(foeBoxes), ...upA.filter(o => o !== e).map(foeBoxes));
           const x0 = e.x, z0 = e.z;
-          const shot = csStepEnemy(e, bodyOf(e.tgt), solids, blockers, dt);
+          // (It always knows where its target is: when it can't see it, it goes there, around the
+          // blocks and up the stairs.)
+          const tb = bodyOf(e.tgt);
+          const shot = csStepEnemy(e, tb, solids, blockers, dt, { sight: Infinity, ignore: false, goal: () => ({ x: tb.x, y: tb.y, z: tb.z }), route: (o, to) => csNavSteer(nav, o, to) });
           if (dt > 0) { e.mvx = (e.x - x0) / dt; e.mvz = (e.z - z0) / dt; }
           if (shot) enemyThrow(shot, e);
           if (e.cbUse) useBy(e);
@@ -3943,6 +3941,16 @@ function csRender(box, api) {
           }
         }
       }
+    }
+    // Duel, between rounds: the loadout is up for a few seconds, then the round starts (Start now
+    // starts it sooner; leaving the loadout any other way starts it too).
+    if (fight && d.pickT > 0) {
+      if (d.menu === 'class') {
+        d.pickT = Math.max(0, d.pickT - dt);
+        const t = menu.querySelector('.cs-round-timer b');
+        if (t) t.textContent = String(Math.ceil(d.pickT));
+        if (d.pickT === 0) openMenu(null);
+      } else if (!d.menu) d.pickT = 0;
     }
     // Card Stealer and Capture the Card: the enemies roam; anyone knocked out comes back after a moment.
     if (castle && !d.menu && !d.over) {
@@ -4257,7 +4265,7 @@ function csRender(box, api) {
       let top = target.state === 'up' ? csProject(vp, head, cw, ch) : null;
       if (top && foes.length) {
         const far = Math.hypot(target.x - eye[0], target.y - eye[1], target.z - eye[2]) > 45;
-        if (far || ![0.5, 1.2, 1.75].some(hgt => canSee([target.x, target.y + hgt, target.z]))) top = null; // (legs, chest or head)
+        if (!isRevealed(target) && (far || ![0.5, 1.2, 1.75].some(hgt => canSee([target.x, target.y + hgt, target.z])))) top = null; // (legs, chest or head; a Card Radar shows it anyway)
       }
       const bar = bars[i];
       bar.hidden = !top;
@@ -4265,7 +4273,7 @@ function csRender(box, api) {
         bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
         bar.firstChild.style.width = `${target.hp / target.max * 100}%`;
         bar.classList.toggle('boost', target.cbT > 0); // (it just used its combat boost: a gold edge)
-        if (foes.length && top.x >= 0 && top.x <= cw && top.y >= -60 && top.y <= ch) seenAt.set(target, now); // (in sight, on the screen: on your radar)
+        bar.classList.toggle('revealed', foes.length > 0 && isRevealed(target)); // (found by your side's Card Radar: a red outline)
       }
     });
     allies.forEach((a, i) => { // your teammates' health, in your color
@@ -4280,7 +4288,6 @@ function csRender(box, api) {
         bar.firstChild.style.background = `rgb(${accent.map(v => Math.round(v * 255)).join(',')})`;
       }
     });
-    drawRadar();
     if (duelHud) { // Duel: the round, rounds won, and who's still up on each side
       const text = `${d.round}|${d.score.player}|${d.score.enemy}|${allies.map(a => a.state === 'up' ? 1 : 0).join('')}|${foes.map(e => e.state === 'up' ? 1 : 0).join('')}|${d.downT > 0}`;
       if (stealHud.dataset.v !== text) {
@@ -4403,6 +4410,17 @@ function csRender(box, api) {
 
     requestAnimationFrame(frame);
   };
+  // A redraw of the page while this runs (same round's data, still going): this same game moves
+  // into the new screen, so nothing starts over (the arena, ammo, cooldowns, boosts out...).
+  // Moving it frees the mouse; that's on purpose, so it doesn't open the menu: a click resumes.
+  CS_LIVE.set(d, {
+    take: into => {
+      if (retired) return false;
+      if (wrap.classList.contains('locked')) freeing = true;
+      into.append(wrap);
+      return true;
+    },
+  });
   dressHands(); refill();
   // The screen can be redrawn mid-round (after a sync, say): flash cards that were up come back.
   if (d.menu === 'warmup' && d.warmCards && d.warmCards.left > 0) {
