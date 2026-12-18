@@ -1133,38 +1133,48 @@ const csRandomEnemyPower = () => CS_ENEMY_POWERS[Math.floor(Math.random() * CS_E
 // A card (or a boost) hits an enemy or a teammate. Returns the damage dealt.
 const csHitFoe = (e, damage, dir) => csHitDummy(e, damage, dir);
 
-// A card soldier facing +z with its feet at the origin: a playing card for a body, a pale head
-// with two dark eyes, one arm out holding a deck. Legs are drawn apart so they can swing.
+// A card stick person facing +z with its feet at the origin, all made of cards (in its side's
+// color): a big card for a body, a small one for a head (with two dark eyes), a card for its right
+// arm reaching forward with a deck in hand. Its left arm and its legs are cards too, drawn apart
+// (CS_ARM_PARTS, CS_LEG_PARTS) so they can swing as it walks.
 const CS_ENEMY_PARTS = (() => {
-  const dark = [0.18, 0.16, 0.17], pale = [0.92, 0.86, 0.76];
+  const dark = [0.18, 0.16, 0.17], card = [1, 1, 1];
   return [
-    { x0: -0.3, y0: 0.85, z0: -0.1, x1: 0.3, y1: 1.55, z1: 0.1, color: [1, 1, 1], kind: 4 },
-    { x0: -0.05, y0: 1.55, z0: -0.05, x1: 0.05, y1: 1.59, z1: 0.05, color: dark, kind: 5 },
-    { x0: -0.16, y0: 1.59, z0: -0.15, x1: 0.16, y1: 1.91, z1: 0.15, color: pale, kind: 5 },
-    { x0: -0.1, y0: 1.73, z0: 0.15, x1: -0.04, y1: 1.79, z1: 0.165, color: dark, kind: 5 },
-    { x0: 0.04, y0: 1.73, z0: 0.15, x1: 0.1, y1: 1.79, z1: 0.165, color: dark, kind: 5 },
-    { x0: -0.42, y0: 0.95, z0: -0.06, x1: -0.3, y1: 1.5, z1: 0.06, color: dark, kind: 5 },
-    { x0: 0.3, y0: 1.3, z0: -0.06, x1: 0.42, y1: 1.42, z1: 0.5, color: dark, kind: 5 },
-    { x0: 0.29, y0: 1.42, z0: 0.34, x1: 0.45, y1: 1.47, z1: 0.56, color: [1, 1, 1], kind: 4 },
+    { x0: -0.28, y0: 0.83, z0: -0.025, x1: 0.28, y1: 1.55, z1: 0.025, color: card, kind: 4 },   // body
+    { x0: -0.13, y0: 1.58, z0: -0.02, x1: 0.13, y1: 1.92, z1: 0.02, color: card, kind: 4 },     // head
+    { x0: -0.08, y0: 1.75, z0: 0.02, x1: -0.03, y1: 1.8, z1: 0.032, color: dark, kind: 5 },     // eyes
+    { x0: 0.03, y0: 1.75, z0: 0.02, x1: 0.08, y1: 1.8, z1: 0.032, color: dark, kind: 5 },
+    { x0: 0.3, y0: 1.3, z0: -0.04, x1: 0.34, y1: 1.42, z1: 0.5, color: card, kind: 4 },         // right arm, reaching forward
+    { x0: 0.29, y0: 1.42, z0: 0.34, x1: 0.45, y1: 1.47, z1: 0.56, color: card, kind: 4 },       // the deck in its hand
   ];
 })();
-const CS_LEG_PARTS = [{ x0: -0.08, y0: -0.85, z0: -0.08, x1: 0.08, y1: 0, z1: 0.08, color: [0.18, 0.16, 0.17], kind: 5 }];
+// Hung from the shoulder (left arm) and the hip (legs), swinging about there.
+const CS_ARM_PARTS = [{ x0: -0.05, y0: -0.55, z0: -0.02, x1: 0.05, y1: 0, z1: 0.02, color: [1, 1, 1], kind: 4 }];
+const CS_LEG_PARTS = [{ x0: -0.065, y0: -0.83, z0: -0.02, x1: 0.065, y1: 0, z1: 0.02, color: [1, 1, 1], kind: 4 }];
+const CS_ARM_AT = [-0.35, 1.52], CS_HIP_X = 0.13; // (the left shoulder: x, y; the hips: ±x)
 const CS_ENEMY_HAND = [0.37, 1.44, 0.5]; // where its cards leave from (local)
-// What your cards hit on an enemy: its body box, and its arms and held deck turned the way it
-// faces (they reach past the box), so a card on any part you can see counts.
-const CS_ENEMY_LIMBS = CS_ENEMY_PARTS.slice(5);
+// What cards hit on an enemy (or a teammate): each card of it, turned the way it faces. The thin
+// cards count as a little thicker (0.1 m each way at least), so one seen edge on can still be hit;
+// the legs and the swinging arm count where they swing.
+const CS_ENEMY_HITS = [
+  { x0: -0.28, y0: 0.83, z0: -0.1, x1: 0.28, y1: 1.55, z1: 0.1 },   // body
+  { x0: -0.13, y0: 1.58, z0: -0.1, x1: 0.13, y1: 1.92, z1: 0.1 },   // head
+  { x0: 0.28, y0: 1.28, z0: -0.06, x1: 0.36, y1: 1.44, z1: 0.5 },   // right arm
+  { x0: 0.29, y0: 1.42, z0: 0.34, x1: 0.45, y1: 1.47, z1: 0.56 },   // deck
+  { x0: -0.42, y0: 0.95, z0: -0.25, x1: -0.28, y1: 1.52, z1: 0.25 }, // left arm, as far as it swings
+  { x0: -0.2, y0: 0, z0: -0.3, x1: 0.2, y1: 0.83, z1: 0.3 },        // legs, as far as they swing
+];
 function csFoeHitboxes(e) {
-  const out = csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z);
-  for (const b of CS_ENEMY_LIMBS) {
+  return CS_ENEMY_HITS.map(b => {
     const cs = [[b.x0, b.z0], [b.x1, b.z0], [b.x0, b.z1], [b.x1, b.z1]].map(([lx, lz]) => csLocalToWorld([lx, 0, lz], e.x, e.y, e.z, e.yaw));
     const xs = cs.map(c => c[0]), zs = cs.map(c => c[2]);
-    out.push({ x0: Math.min(...xs) - 0.02, x1: Math.max(...xs) + 0.02, y0: e.y + b.y0 - 0.02, y1: e.y + b.y1 + 0.02, z0: Math.min(...zs) - 0.02, z1: Math.max(...zs) + 0.02 });
-  }
-  return out;
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: e.y + b.y0, y1: e.y + b.y1, z0: Math.min(...zs), z1: Math.max(...zs) };
+  });
 }
+// Its body for bumping into (walking, and walls of cards standing up): a box round all of it.
 const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.92, z1: 0.34 }];
 // The heads (an enemy's, the dummy's), for headshots: a hit whose line also goes through one.
-const CS_ENEMY_HEAD = { x0: -0.18, y0: 1.57, z0: -0.18, x1: 0.18, y1: 1.93, z1: 0.18 };
+const CS_ENEMY_HEAD = { x0: -0.15, y0: 1.57, z0: -0.15, x1: 0.15, y1: 1.93, z1: 0.15 }; // (round its head card, whichever way it faces)
 const CS_DUMMY_HEAD = { x0: -0.19, y0: 1.62, z0: -0.18, x1: 0.19, y1: 1.99, z1: 0.18 };
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
@@ -1938,7 +1948,7 @@ function csRender(box, api) {
   // Fight: your health (bottom left) and a red flash when you're hit.
   const myHp = h('div', { className: 'cs-me', hidden: !fight && !castle },
     h('span', { className: 'cs-me-label' }, 'You'),
-    h('div', { className: 'cs-me-bar' }, h('div', { className: 'cs-me-fill' })),
+    h('div', { className: 'cs-me-cards' }), // (a row of cards: see showMyCards)
     h('span', { className: 'cs-me-num' }));
   const hurt = h('div', { className: 'cs-hurt', 'aria-hidden': 'true' });
   const healFlash = h('div', { className: 'cs-heal', 'aria-hidden': 'true' });
@@ -1995,6 +2005,7 @@ function csRender(box, api) {
       dummy: csMesh(CS_DUMMY_PARTS, { bottoms: true }),
       enemy: csMesh(CS_ENEMY_PARTS, { bottoms: true }),
       leg: csMesh(CS_LEG_PARTS, { bottoms: true }),
+      arm: csMesh(CS_ARM_PARTS, { bottoms: true }),
       card: csMesh(CS_CARD_PARTS, { bottoms: true }),
       card2: csMesh(CS_CARD2_PARTS, { bottoms: true }),
       brick: csMesh(CS_BRICK_PARTS, { bottoms: true }),
@@ -2019,6 +2030,25 @@ function csRender(box, api) {
   let combatPressed = false;  // F / the Boost button
   let combatCool = 0; // the combat boost's cooldown left
   const maxHp = () => CS_PLAYER_HP + (d.power === 'thick' ? 20 : 0);           // (Thick Deck)
+  // Your health as a row of cards, CS_HP_CARD health each (10 at 150): green while any of its
+  // share is left, gray once it's gone. A card that changes flips over, turning to its new color
+  // halfway, when it's edge on.
+  const CS_HP_CARD = 15;
+  let hpCards = [];
+  const showMyCards = () => {
+    const n = Math.ceil(maxHp() / CS_HP_CARD), on = i => d.myHp > i * CS_HP_CARD;
+    if (hpCards.length !== n) { // (first, or Thick Deck put on or taken off)
+      hpCards = [...Array(n)].map((_, i) => Object.assign(h('span', { className: 'cs-hp-card' + (on(i) ? ' on' : '') }), { on: on(i) }));
+      myHp.querySelector('.cs-me-cards').replaceChildren(...hpCards);
+    }
+    hpCards.forEach((c, i) => {
+      if (on(i) === c.on) return;
+      c.on = on(i);
+      c.classList.remove('flip'); void c.offsetWidth; c.classList.add('flip');
+      clearTimeout(c.swap);
+      c.swap = setTimeout(() => c.classList.toggle('on', c.on), 120);
+    });
+  };
   const reloadTime = () => klass().reload * (d.power === 'hands' ? 0.75 : 1); // (Fast Hands)
   let abilityCool = 0;        // seconds until Dash or Magic Jump can be used again
   const magics = [];          // Magic Jump cards in flight: { from, to, t, dur, boom }
@@ -4169,8 +4199,9 @@ function csRender(box, api) {
       const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw));
       const swing = Math.sin(e.stride) * 0.6 * e.legs;
       items.push(['enemy', base, enemyColor_]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor_]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(0.15, 0.85, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-CS_HIP_X, 0.83, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(CS_HIP_X, 0.83, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor_]);
+      items.push(['arm', CS_MAT.chain(base, CS_MAT.translate(CS_ARM_AT[0], CS_ARM_AT[1], 0), CS_MAT.rotate(1, 0, 0, -swing * 0.8)), enemyColor_]); // (against its legs)
     }
     if (castle) for (const pk of d.packs) {
       const age = d.fightTime - pk.born;
@@ -4192,8 +4223,8 @@ function csRender(box, api) {
         // An enemy's card on its way: does it pass through you this frame?
         const f = c.foe, s1 = Math.min(f.end, f.end * Math.min(1, (c.t + dt) / c.dur));
         // (Team Deathmatch: a teammate's card hits enemies; an enemy's hits you or a teammate. No one hits their own side.)
-        const marks = f.team === 'player' ? foes.filter(e => e.state === 'up').map(e => ({ id: e, boxes: foeBoxes(e) }))
-          : (d.downT > 0 ? [] : meBoxes).concat(allies.filter(a => a.state === 'up').map(a => ({ id: a, boxes: foeBoxes(a) })));
+        const marks = f.team === 'player' ? foes.filter(e => e.state === 'up').map(e => ({ id: e, boxes: csFoeHitboxes(e) }))
+          : (d.downT > 0 ? [] : meBoxes).concat(allies.filter(a => a.state === 'up').map(a => ({ id: a, boxes: csFoeHitboxes(a) })));
         if (!d.over && s1 > f.s && marks.length) {
           const hit = csRay(CS_VEC.add(f.eye, f.dir, f.s), f.dir, [], marks);
           if (hit.what !== null && hit.t <= s1 - f.s) {
@@ -4365,7 +4396,7 @@ function csRender(box, api) {
       if (!banner.hidden && now >= newsUntil) banner.hidden = true;
     }
     if (fight || castle) {
-      myHp.querySelector('.cs-me-fill').style.width = `${d.myHp / maxHp() * 100}%`;
+      showMyCards();
       myHp.querySelector('.cs-me-num').textContent = String(d.myHp);
       myHp.classList.toggle('low', d.myHp <= maxHp() * 0.3);
     }
