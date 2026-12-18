@@ -68,6 +68,11 @@ const CS_CLASSES = [
   },
 ];
 const CS_MOVE_SPREAD = 0.015, CS_AIR_SPREAD = 0.03; // extra spread while moving / in the air
+// The hurt window: just after a hit lands on someone (you, an enemy, a teammate), hits from
+// anyone else are ignored this long, so many cards at once don't all stack. Shorter than the
+// quickest throws (0.06 s), and one thrower's own cards always count (a stream, Spread Hand).
+const CS_HURT_GUARD = 0.05;
+const CS_STEADY_S = 0.3; // the first card after this long without throwing goes dead on the crosshair (no spread)
 const CS_CLASS_KEY = 'carduretor_shooter_class';
 const csClass = id => CS_CLASSES.find(c => c.id === id) || CS_CLASSES[0];
 
@@ -85,24 +90,24 @@ const CS_ABILITY_KEY = 'carduretor_shooter_ability';
 // Lobbed ones arc (and go off where they land); the rest fly straight. Their numbers: CS_CB.
 const CS_COMBAT = [
   { id: 'burst', name: 'Card Burst', cooldown: 12, note: 'Lob a bundle of cards that bursts just after it lands: up to 45 damage, less toward the edge, and it knocks enemies back.' },
-  { id: 'spread', name: 'Spread Hand', cooldown: 9, note: 'Fan out 7 cards at once in a wide cone, 12 damage each: deadly up close, most miss far away. Uses none of your deck.' },
+  { id: 'spread', name: 'Spread Hand', cooldown: 9, note: 'Fan out 7 cards at once in a wide cone, 14 damage each: deadly up close, most miss far away. Uses none of your deck.' },
   { id: 'wall', name: 'Card Wall', cooldown: 16, note: 'Throw a card that stands up where it lands as a wall for 5 s. Cards, people and eyes don’t get through.' },
   { id: 'glare', name: 'Glare', cooldown: 15, note: 'Throw a shiny card that flashes where it lands. Enemies that can see the flash lose track of you for 2.5 s.' },
-  { id: 'sticky', name: 'Sticky Ace', cooldown: 11, note: 'Throw an ace that sticks to a wall or an enemy and pops a second later: 50 damage to whoever it’s on, 20 to anyone close by.' },
+  { id: 'sticky', name: 'Sticky Ace', cooldown: 11, note: 'Throw an ace that sticks where it lands. On an enemy it pops right away; on a wall or the floor it waits like a mine and pops when an enemy comes near: 50 damage up close, 20 at the edge.' },
   { id: 'smoke', name: 'Smoke Shuffle', cooldown: 15, note: 'Lob a deck that bursts into a cloud of card dust for 6 s. No one can see through it.' },
   { id: 'rebound', name: 'Rebound', cooldown: 8, note: 'Throw a hard card that bounces off walls up to 3 times: 35 damage (50 to the head) to whoever it reaches. Uses none of your deck.' },
-  { id: 'hurricane', name: 'Card Hurricane', cooldown: 20, note: 'Lob a deck that spins up a whirl of cards 7 m across for 4 s: 7 damage every half second to each enemy inside.' },
+  { id: 'hurricane', name: 'Card Hurricane', cooldown: 20, note: 'Lob a deck that spins up a whirl of cards 8 m across for 4 s: 10 damage every half second to each enemy inside.' },
 ];
 const CS_CB = {
   lob: 17, lobUp: 4, gravity: 20, fly: 40, // m/s: lobbed throws (plus some upward) and straight ones
   burst: { radius: 4.5, max: 45, min: 15, fuse: 0.5, push: 10 },
-  spread: { cards: 7, cone: 0.13, damage: 12, head: 15 },
+  spread: { cards: 7, cone: 0.13, damage: 14, head: 18 },
   wall: { width: 2.8, height: 2.1, thick: 0.25, time: 5, range: 20 },
   glare: { radius: 22, time: 2.5 },
-  sticky: { fuse: 1, damage: 50, splash: 20, radius: 2.2 },
+  sticky: { fuse: 0.35, arm: 0.5, trigger: 2.5, life: 25, damage: 50, splash: 20, radius: 3 }, // (fuse: from tripping to popping; a mine waits up to `life` s; whoever trips it is in its reach)
   smoke: { radius: 3.5, time: 6 },
   rebound: { bounces: 3, damage: 35, head: 50 },
-  hurricane: { radius: 3.5, time: 4, every: 0.5, damage: 7 },
+  hurricane: { radius: 4, time: 4, every: 0.5, damage: 10 },
 };
 const CS_CB_LOBBED = new Set(['burst', 'smoke', 'hurricane']);
 const CS_COMBAT_KEY = 'carduretor_shooter_combat';
@@ -1110,6 +1115,18 @@ const CS_ENEMY_PARTS = (() => {
 })();
 const CS_LEG_PARTS = [{ x0: -0.08, y0: -0.85, z0: -0.08, x1: 0.08, y1: 0, z1: 0.08, color: [0.18, 0.16, 0.17], kind: 5 }];
 const CS_ENEMY_HAND = [0.37, 1.44, 0.5]; // where its cards leave from (local)
+// What your cards hit on an enemy: its body box, and its arms and held deck turned the way it
+// faces (they reach past the box), so a card on any part you can see counts.
+const CS_ENEMY_LIMBS = CS_ENEMY_PARTS.slice(5);
+function csFoeHitboxes(e) {
+  const out = csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z);
+  for (const b of CS_ENEMY_LIMBS) {
+    const cs = [[b.x0, b.z0], [b.x1, b.z0], [b.x0, b.z1], [b.x1, b.z1]].map(([lx, lz]) => csLocalToWorld([lx, 0, lz], e.x, e.y, e.z, e.yaw));
+    const xs = cs.map(c => c[0]), zs = cs.map(c => c[2]);
+    out.push({ x0: Math.min(...xs) - 0.02, x1: Math.max(...xs) + 0.02, y0: e.y + b.y0 - 0.02, y1: e.y + b.y1 + 0.02, z0: Math.min(...zs) - 0.02, z1: Math.max(...zs) + 0.02 });
+  }
+  return out;
+}
 const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.92, z1: 0.34 }];
 // The heads (an enemy's, the dummy's), for headshots: a hit whose line also goes through one.
 const CS_ENEMY_HEAD = { x0: -0.18, y0: 1.57, z0: -0.18, x1: 0.18, y1: 1.93, z1: 0.18 };
@@ -1122,7 +1139,7 @@ function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null, combat = 
     ...csNewDummy(CS_ENEMY_HP + (power === 'thick' ? 20 : 0)), stays: true, klass, // (Thick Deck: 170 health)
     // its combat boost (cbUse: one it's using this step, for the screen to carry out; cbT: a gold
     // flash after using one) and power; dazzle: seconds left blinded by a Glare
-    combat, power, cbT: 0, cbCool: 3 + Math.random() * 4, cbUse: null, dazzle: 0, // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
+    combat, power, cbT: 0, cbCool: 3 + Math.random() * 4, cbUse: null, dazzle: 0, underFire: 0, fireFrom: null, cover: null, coverIn: 0, // klass: one of CS_ENEMY_CLASSES (null = Fight's enemy, CS_ENEMY)
     ability, abCool: 2, dash: null, boost: null, usedDouble: false, climb: false, flinch: false, magicAt: null, // ability: a CS_ABILITIES id, or null
     x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, yaw: at.yaw ?? CS_FIGHT_ENEMY.yaw, team: 'enemy',
     cool: 1.2, ammo: null, seen: 0, stride: 0, legs: 0, clock: 0, dodgeIn: 4, dodgeSide: 1, dodgeT: 0, detour: 0, detourSide: 1, stuckT: 0,
@@ -1146,6 +1163,41 @@ function csLocalToWorld([lx, ly, lz], x, y, z, yaw) {
 // near (9 m), in front of it, or it's already after you (e.alert, set too when you hit it). Then
 // it fights as in Fight; when it can't see you it walks to goal(e) ({x, y, z, hold}: hold =
 // stay there), which knows where and when it last saw you (e.lastX/Y/Z, e.lastSeen).
+// Taking cover: when it's being shot at (e.underFire, set by the screen as cards fly past it),
+// a spot near it (on its way to `target` if it can, so it moves up from cover to cover) that
+// the shooter's eye (`from`) can't see its chest or head at: free to stand in, with footing, and
+// a straight walk away. Null when there's none.
+const CS_COVER = { reach: [2.5, 4, 6, 8.5], spots: 12, fire: 2.2, hold: [0.7, 1.6], again: [2.5, 4.5], chance: 0.8, near: 3 };
+function csFindCover(e, from, target, solids) {
+  const A = (solids.size || CS_ARENA) - 0.6;
+  const toT0 = Math.hypot(target.x - e.x, target.z - e.z);
+  const hidden = (x, y, z) => { // (chest and head, across the body's width)
+    const fx = x - from[0], fz = z - from[2], fl = Math.hypot(fx, fz) || 1, sx = -fz / fl * 0.45, sz = fx / fl * 0.45;
+    return [[0, 1.15], [0, 1.7], [1, 1.4], [-1, 1.4]].every(([w, hh]) => {
+      const v = [x + sx * w - from[0], y + hh - from[1], z + sz * w - from[2]], span = Math.hypot(...v);
+      return span > 1 && csRay(from, CS_VEC.scale(v, 1 / span), solids).t < span - 0.4;
+    });
+  };
+  const fits = (x, y, z) => !solids.some(b => !b.ghost && !(b.pass && b.pass === e.team)
+    && x + 0.35 > b.x0 && x - 0.35 < b.x1 && z + 0.35 > b.z0 && z - 0.35 < b.z1 && y + 1.8 > b.y0 && y + 0.15 < b.y1);
+  const footing = (x, y, z) => y < 0.3 || csRay([x, y + 0.5, z], [0, -1, 0], solids).t < 0.85;
+  let best = null, bestScore = Infinity;
+  const turn = Math.random() * Math.PI * 2;
+  for (const r of CS_COVER.reach) for (let k = 0; k < CS_COVER.spots; k++) {
+    const a = turn + k * Math.PI * 2 / CS_COVER.spots, dx = Math.cos(a), dz = Math.sin(a);
+    const x = e.x + dx * r, z = e.z + dz * r, y = e.y;
+    if (Math.abs(x) > A || Math.abs(z) > A) continue;
+    const toT = Math.hypot(target.x - x, target.z - z);
+    if (toT < CS_COVER.near) continue;
+    const score = r + (toT - toT0) * 1.2; // (nearer and further forward is better)
+    if (score >= bestScore) continue;
+    if (!fits(x, y, z) || !footing(x, y, z) || !hidden(x, y, z)) continue;
+    if (csRay([e.x, y + 0.6, e.z], [dx, 0, dz], solids).t < r - 0.3) continue; // (a wall in the way)
+    best = { x, y, z }; bestScore = score;
+  }
+  return best;
+}
+
 function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.state !== 'up') return null;
   e.clock += dt;
@@ -1168,6 +1220,20 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (!sees) goal = brain.goal(e); // (which searches where it last saw you: e.lastX/Y/Z, e.lastSeen)
   }
   e.seen = sees ? e.seen + dt : 0;
+  // Under fire: off to cover (see csFindCover), staying there a moment after the shots stop, then
+  // back to the fight (and, being nearer, on to the next cover when shot at again).
+  if (e.underFire) e.underFire = e.underFire > 0 ? Math.max(0, e.underFire - dt) : Math.min(0, e.underFire + dt); // (below 0: chose to stand and fight, for that long)
+  if (e.coverIn > 0) e.coverIn -= dt;
+  if (e.cover) {
+    const c = e.cover, there = Math.hypot(c.x - e.x, c.z - e.z) < 0.45;
+    c.t += dt; if (there) c.held += dt;
+    if ((e.underFire <= 0 && c.held >= c.stay) || c.t > 6) { e.cover = null; e.coverIn = CS_COVER.again[0] + Math.random() * (CS_COVER.again[1] - CS_COVER.again[0]); }
+  } else if (e.underFire > 0 && !(e.coverIn > 0) && e.fireFrom) {
+    const c = csFindCover(e, e.fireFrom, p, solids);
+    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: CS_COVER.hold[0] + Math.random() * (CS_COVER.hold[1] - CS_COVER.hold[0]) }; // (hold: stand still there)
+    else e.coverIn = 1; // (none near: fight on, and look again soon)
+  }
+  if (e.cover) goal = e.cover;
 
   // Where it heads: its goal when it isn't fighting; on a big map, you too when it sees you but
   // you're out of range or on another level. brain.route finds the way there (around walls, up
@@ -1188,7 +1254,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     e.detour -= dt;
     mx = -tz * e.detourSide + tx * 0.3; mz = tx * e.detourSide + tz * 0.3;
   } else if (goal) {
-    const there = Math.hypot(goal.x - e.x, goal.z - e.z) < (goal.hold ? 0.8 : 1.2) && Math.abs((goal.y ?? e.y) - e.y) < 1.2;
+    const there = Math.hypot(goal.x - e.x, goal.z - e.z) < (goal.cover ? 0.3 : goal.hold ? 0.8 : 1.2) && Math.abs((goal.y ?? e.y) - e.y) < 1.2;
     if (there) { mx = 0; mz = 0; } else { mx = tx; mz = tz; }
   } else if (!sees || chase || dist > K.far) { mx = tx; mz = tz; }
   else if (dist < K.near) { mx = -px * 0.7; mz = -pz * 0.7; }
@@ -1605,6 +1671,8 @@ const CS_DEFAULTS = {
   sens: 1,          // look sensitivity (times the normal speed)
   scopedSens: 1,    // extra factor while zoomed in
   invert: false,    // up/down reversed
+  radar: true,      // the card radar (top left): on or off
+  radarRange: 35,   // how far it shows, in meters
   ch: { style: 'cross', color: '#FFFAFA', size: 10, thick: 2, gap: 3, dot: false, outline: true, opacity: 1, dynamic: true },
   // Card Stealer, used when a game starts: cards to answer per stack, how you answer
   // ('choice' = pick from 4, 'flip' = flip and say if you got it), and whether enemies can
@@ -1612,6 +1680,7 @@ const CS_DEFAULTS = {
   stealer: { need: 5, answer: 'choice', retake: false, enemies: 5 },
   capture: { minutes: 3, need: 3, answer: 'choice', enemies: 5 },
   tdm: { lives: 20, allies: 4, enemies: 5 },
+  duel: { allies: 0, enemies: 1, wins: 1 }, // Duel: your teammates, the enemies, and rounds to win (first to)
   keys: null,       // keybinds: { action: [key, key] } (see CS_BINDS); null = the defaults
 };
 // Keybinds: each action has two keys (event.code; '' = none), changed in Settings. Esc, the
@@ -1657,7 +1726,7 @@ const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#e
 function csLoadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(CS_SETTINGS_KEY)) || {}; } catch {}
-  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) }, keys: saved.keys || null };
+  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) }, duel: { ...CS_DEFAULTS.duel, ...(saved.duel || {}) }, keys: saved.keys || null };
 }
 function csSaveSettings(st) {
   try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(st)); } catch {}
@@ -1696,8 +1765,15 @@ const CS_CARD_SPEED = 150; // m/s your thrown cards fly at (the sniper's twice t
 const CS_STUCK_S = 4;          // how long a card stays stuck where it landed
 const CS_DMG_MS = 1100;
 
+// Duel: where side `team` ('player' or 'enemy') stands at the start of a round: the i-th of its
+// fighters, in a row across its end of the arena (the middle first, then either side).
+function csDuelSpot(team, i) {
+  const base = team === 'enemy' ? CS_FIGHT_ENEMY : CS_FIGHT_PLAYER;
+  return { x: base.x + (i % 2 ? -1 : 1) * Math.ceil(i / 2) * 3.5, z: base.z, yaw: base.yaw };
+}
+
 // A fresh round of `mode` (null = nothing started yet, shown behind the main menu). `rules` are
-// Card Stealer's settings, kept for the whole game.
+// that game's settings (Card Stealer's, Duel's...), kept for the whole game.
 function csModeState(mode, rules = CS_DEFAULTS.stealer) {
   const stealer = mode === 'stealer' || mode === 'capture' || mode === 'tdm'; // (the castle modes)
   const at = mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: Math.atan2(-CS_STEALER.player[0].x, CS_STEALER.player[0].z) } : { ...CS_START, yaw: 0 };
@@ -1718,9 +1794,20 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
         allies: CS_TDM_ALLY_SPOTS.slice(0, Math.max(0, Math.min(9, Math.round(rules.allies ?? 4)))).map(a => ({ ...csNewEnemy({ ...a, yaw: Math.atan2(-a.x, a.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), team: 'player', role: 'hunt' })),
         lives: { player: rules.lives || 20, enemy: rules.lives || 20 }, kills: 0,
       } : { allies: [] }),
-      downT: 0, downCards: null, warmCards: null, quizAt: null, knockouts: 0, right: 0, wrong: 0,
+      downT: 0, downCards: null, warmCards: null, quizAt: null, quizCard: null, knockouts: 0, right: 0, wrong: 0,
       packs: [], // health packs on the ground: { x, y, z, born (game seconds) }
     } : {}),
+    // Duel: the enemies (d.enemy is the first) and your teammates, rounds won by each side
+    // (first to rules.wins), and the round's number. A knocked out fighter sits out the round.
+    ...(mode === 'fight' ? (() => {
+      const n = Math.max(1, Math.min(5, Math.round(rules.enemies) || 1)), m = Math.max(0, Math.min(4, Math.round(rules.allies) || 0));
+      const enemies = [...Array(n)].map((_, i) => csNewEnemy(csDuelSpot('enemy', i)));
+      return {
+        rules: { allies: m, enemies: n, wins: Math.max(1, Math.round(rules.wins) || 1) }, enemies, enemy: enemies[0],
+        allies: [...Array(m)].map((_, i) => ({ ...csNewEnemy(csDuelSpot('player', i + 1)), team: 'player' })),
+        score: { player: 0, enemy: 0 }, round: 1, roundGap: 0, roundCards: null, kills: 0, knockouts: 0, downT: 0,
+      };
+    })() : {}),
   };
 }
 
@@ -1747,8 +1834,8 @@ function csRender(box, api) {
   const tdm = d.mode === 'tdm';                  // Team Deathmatch
   const stealer = d.mode === 'stealer';           // Card Stealer
   const castle = stealer || capture || tdm;       // (all on the castle map)
-  const allies = tdm ? d.allies : [];             // your teammates (Team Deathmatch)
-  const foes = fight ? [d.enemy] : castle ? d.enemies : []; // the enemies in this round
+  const allies = tdm || fight ? d.allies || [] : []; // your teammates (Team Deathmatch, Duel)
+  const foes = fight ? d.enemies || [d.enemy] : castle ? d.enemies : []; // the enemies in this round
   const thing = capture ? 'flag' : 'stack';       // what you take with flash cards
   const playClass = mainClass(api.cards);        // whose Cardency buys cosmetics (and whose they are)
   const settings = csLoadSettings();
@@ -1815,8 +1902,17 @@ function csRender(box, api) {
   // news ("Stack stolen!"), and the knocked out screen.
   const tags = castle ? d.stacks.map(() => h('div', { className: 'cs-stack-tag', hidden: true },
     h('span', { className: 'cs-tag-text' }), h('div', { className: 'cs-tag-bar' }, h('div', {})))) : [];
-  const stealHud = h('div', { className: 'cs-steal-hud', hidden: !castle });
+  const duelHud = fight && d.rules && (d.rules.allies || d.rules.enemies > 1 || d.rules.wins > 1); // (a plain one on one shows none)
+  const stealHud = h('div', { className: 'cs-steal-hud', hidden: !castle && !duelHud });
+  // The card radar, top left: a card-shaped map around you, turned so ahead is up (see drawRadar).
+  const radarCanvas = h('canvas', {});
+  const radar = h('div', { className: 'cs-radar', hidden: true, 'aria-hidden': 'true' }, radarCanvas);
   const prompt = h('div', { className: 'cs-prompt', hidden: true });
+  // In your spawn room (the safe area, where you come back): a reminder you can change your
+  // loadout there ("[M] Loadout"; on phones, a button that opens it).
+  const loadoutHint = coarse
+    ? h('button', { type: 'button', className: 'cs-loadout-hint', hidden: true, onclick: () => { if (d.mode && !d.over && !d.menu) openMenu('class'); } }, 'Loadout')
+    : h('div', { className: 'cs-loadout-hint', hidden: true });
   const stealBtn = h('button', { type: 'button', className: 'cs-steal-btn cs-round', hidden: true }, capture ? 'Capture' : 'Steal');
   const quizBox = h('div', { className: 'cs-quiz', hidden: true, role: 'dialog', 'aria-label': 'Flash card' });
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
@@ -1824,7 +1920,7 @@ function csRender(box, api) {
   const wrap = h('div', { className: 'cs-wrap' },
     canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
-    stealHud, prompt, banner, downBox, quizBox,
+    stealHud, radar, prompt, loadoutHint, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
   box.append(wrap);
@@ -1892,6 +1988,8 @@ function csRender(box, api) {
 
   // How wide the aim is right now, in radians.
   const moving = () => Math.hypot((keys.has('r') ? 1 : 0) - (keys.has('l') ? 1 : 0) + stick.dx, (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0) - stick.dy) > 0.05;
+  let lastThrowAt = -99; // when you last threw a card (game seconds)
+  const steady = () => now - lastThrowAt >= CS_STEADY_S; // (the next card goes dead on the crosshair)
   const spreadNow = () => {
     const k = klass();
     let s = k.scope && zoom > 0.95 ? 0 : (k.spread + bloom) * (1 - CS_ADS_TIGHT * zoom); // (aiming down sights tightens it)
@@ -1907,9 +2005,25 @@ function csRender(box, api) {
   // Start Test or Fight: a fresh round in that arena, then pick a class.
   const startMode = mode => {
     retired = true; // this screen's loop stops now (the new one may take a moment to appear)
-    Object.assign(d, csModeState(mode, mode === 'capture' ? settings.capture : mode === 'tdm' ? settings.tdm : settings.stealer), { menu: 'class' });
+    Object.assign(d, csModeState(mode, mode === 'capture' ? settings.capture : mode === 'tdm' ? settings.tdm : mode === 'fight' ? settings.duel : settings.stealer), { menu: 'class' });
     refill();
     api.rerender(); // rebuilds the screen (the arena differs: Fight has no dummy)
+  };
+  // Duel: the next round. Everyone back at their end of the arena, at full health, with what
+  // was left lying about (boosts, walls, cards in the air) cleared away.
+  const nextDuelRound = () => {
+    d.round++; d.roundGap = 0; d.downT = 0;
+    const at = csDuelSpot('player', 0);
+    Object.assign(p, { x: at.x, y: 0, z: at.z, vx: 0, vz: 0, vy: 0, ground: true, slide: null, crouch: false, boost: null, dash: null });
+    d.yaw = at.yaw; d.pitch = 0; d.myHp = maxHp();
+    foes.forEach((e, i) => Object.assign(e, csNewEnemy(csDuelSpot('enemy', i), e.klass, e.ability, e.combat, e.power)));
+    allies.forEach((a, i) => Object.assign(a, csNewEnemy(csDuelSpot('player', i + 1), a.klass, a.ability, a.combat, a.power), { team: 'player' }));
+    thrown.length = 0; storms.length = 0; clouds.length = 0;
+    for (const w of walls) { const i = solids.indexOf(w); if (i >= 0) solids.splice(i, 1); }
+    walls.length = 0;
+    for (let i = cards.length - 1; i >= 0; i--) if (!cards[i].stuck) cards.splice(i, 1);
+    refill(); abilityCool = 0; combatCool = 0;
+    news(`Round ${d.round}: ${d.score.player} : ${d.score.enemy}`, '');
   };
   const openMenu = which => {
     stopRebind(); // (a key change waiting in Settings is dropped)
@@ -1947,7 +2061,7 @@ function csRender(box, api) {
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Play'),
         h('div', { className: 'cs-modes' },
-          item('Duel', 'Face one enemy from the other side of the arena.', () => startMode('fight'), { 'data-mode': 'fight' }),
+          item('Duel', 'Face the enemy (or enemies, with teammates of your own) from the other side of the arena, over one round or more.', () => openMenu('fight-setup'), { 'data-mode': 'fight' }),
           item('Card Stealer', 'Steal 3 card stacks from a castle (on the ground, in the tunnels and up on the walls) by answering your flash cards at them, past roaming enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' }),
           item('Capture the Card', 'Capture flags made of cards around the castle by answering your flash cards at them; enemies capture them too. A timed game: holding flags scores points, and the most points wins.', () => openMenu('capture-setup'), { 'data-mode': 'capture' }),
           item('Team Deathmatch', 'You and AI teammates against the enemies. Each team has the same number of lives and every knockout costs one: the last team with lives left wins.', () => openMenu('tdm-setup'), { 'data-mode': 'tdm' })),
@@ -2042,6 +2156,34 @@ function csRender(box, api) {
           h('button', { type: 'button', className: 'primary', onclick: () => openMenu('main') }, 'Back')),
       );
       menu.querySelector('button').focus({ preventScroll: true });
+    } else if (which === 'fight-setup') {
+      // Duel's rules (kept for next time): how many on each side, and rounds to win.
+      const sr = settings.duel;
+      const choice = (label, opts, get, set) => h('div', { className: 'cs-set-row' }, h('span', {}, label),
+        h('div', { className: 'cs-seg' }, opts.map(([v, text]) => h('button', {
+          type: 'button', className: 'cs-seg-btn', 'aria-pressed': String(get() === v),
+          onclick: e => { set(v); csSaveSettings(settings); e.currentTarget.parentElement.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(opts[i][0] === v))); },
+        }, text))));
+      const slider = (label, key, min, max, show = v => String(v)) => {
+        const out = h('output', {}, show(sr[key]));
+        const input = h('input', {
+          type: 'range', min, max, step: 1, value: sr[key], className: `cs-${key}-count`, 'aria-label': label,
+          oninput: () => { sr[key] = Number(input.value); out.textContent = show(sr[key]); csSaveSettings(settings); },
+        });
+        return h('label', { className: 'cs-set-row cs-count-row' }, h('span', {}, label), input, out);
+      };
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, 'Duel'),
+        h('p', { className: 'cs-end-note' }, 'Your team against the enemies, from opposite ends of the arena. A round ends when one side is all knocked out (if you’re knocked out, your teammates fight on); the first side to win the set number of rounds wins the duel.'),
+        h('div', { className: 'cs-stealer-set' },
+          slider('Your team', 'allies', 0, 4, v => v ? `You + ${v}` : 'Just you'),
+          slider('Enemies', 'enemies', 1, 5),
+          choice('First to', [[1, '1'], [2, '2'], [3, '3'], [5, '5']], () => sr.wins, v => { sr.wins = v; })),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('play') }, 'Back'),
+          h('button', { type: 'button', className: 'primary cs-continue', onclick: () => startMode('fight') }, 'Continue')),
+      );
+      menu.querySelector('.cs-continue').focus({ preventScroll: true });
     } else if (which === 'tdm-setup') {
       // Team Deathmatch's rules (kept for next time).
       const sr = settings.tdm;
@@ -2107,11 +2249,15 @@ function csRender(box, api) {
     } else if (which === 'end') {
       d.endShown = true;
       const won = d.over === 'win';
+      const R = d.rules || { allies: 0, enemies: 1, wins: 1 }, plain = !R.allies && R.enemies === 1 && R.wins === 1; // (a plain one on one, one round)
+      const sc = d.score || { player: 0, enemy: 0 };
       menu.replaceChildren(
-        h('h3', { className: 'cs-title' }, won ? 'You win!' : 'Knocked out'),
-        h('p', { className: 'cs-end-note' }, won
+        h('h3', { className: 'cs-title' }, plain ? (won ? 'You win!' : 'Knocked out') : won ? (R.allies ? 'Your team wins the duel!' : 'You win the duel!') : 'The enemies win the duel'),
+        plain ? null : h('p', { className: 'cs-end-note cs-final-score' }, `Rounds: ${R.allies ? 'your team' : 'you'} ${sc.player} · ${sc.enemy} ${R.enemies === 1 ? 'enemy' : 'enemies'}`),
+        h('p', { className: 'cs-end-note' }, plain ? (won
           ? `You beat the enemy in ${Math.round(d.fightTime)} seconds with ${d.myHp} health left.`
-          : `The enemy had ${d.enemy.hp} of ${d.enemy.max} health left.`),
+          : `The enemy had ${d.enemy.hp} of ${d.enemy.max} health left.`)
+          : `You knocked out ${d.kills === 1 ? '1 enemy' : `${d.kills || 0} enemies`} in ${Math.round(d.fightTime)} seconds, and were knocked out ${d.knockouts === 1 ? 'once' : !d.knockouts ? 'no times' : `${d.knockouts} times`}.`),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'primary', onclick: () => startMode('fight') }, 'Duel again'),
           h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
@@ -2194,10 +2340,12 @@ function csRender(box, api) {
     combatBtn.hidden = !coarse || !d.mode;
   };
   const pickPower = id => {
+    const before = maxHp();
     d.power = id;
     try { localStorage.setItem(CS_POWER_KEY, id); } catch {}
     menu.querySelectorAll('.cs-power-opt').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.power === id)));
-    if (d.myHp > maxHp()) d.myHp = maxHp();
+    // Your health moves with your most (Thick Deck on: 20 more now, not only after coming back).
+    if (d.myHp > 0) d.myHp = Math.max(1, Math.min(maxHp(), d.myHp + maxHp() - before));
   };
   const pickCombat = id => {
     d.combat = id;
@@ -2227,7 +2375,7 @@ function csRender(box, api) {
   };
   // Cards you have to do (right or wrong) before a round starts, and before coming back after
   // a knockout. (Test is practice, so it has none.)
-  const CS_WARMUP_CARDS = 10, CS_RESPAWN_CARDS = 3;
+  const CS_WARMUP_CARDS = 10, CS_RESPAWN_CARDS = 3, CS_ROUND_CARDS = 3; // (cards to answer: before a game, to come back, between Duel rounds)
   const fightNow = () => {
     if (!d.started && d.mode !== 'test' && api.cards.length) {
       // The round waits behind the cards: the menu goes, but the game stays paused.
@@ -2354,6 +2502,11 @@ function csRender(box, api) {
           toggle('Invert up and down', () => st.invert, v => { st.invert = v; }),
         ),
         h('section', {},
+          h('h4', {}, 'Card radar'),
+          toggle('Show the card radar', () => st.radar, v => { st.radar = v; }),
+          slider('Range', () => st.radarRange, v => { st.radarRange = v; }, 20, 60, 5, v => `${v} m`),
+        ),
+        h('section', {},
           h('h4', {}, 'Crosshair'),
           h('div', { className: 'cs-ch-preview' }, preview),
           h('div', { className: 'cs-set-row' }, h('span', {}, 'Style'), styles),
@@ -2431,11 +2584,14 @@ function csRender(box, api) {
     const left = k.look === 'twin' && leftNext; // (the SMG takes turns between its hands)
     leftNext = k.look === 'twin' && !leftNext;
     const { eye, f, right, up } = view();
-    // The card leaves somewhere inside the spread cone around the crosshair.
-    const spread = spreadNow(), a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+    // The card leaves somewhere inside the spread cone around the crosshair (dead on for the
+    // first card after a pause: see steady()).
+    const spread = steady() ? 0 : spreadNow(), a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+    lastThrowAt = now;
     const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
     const hit = csRay(eye, dir, solids, throwTargets());
     const at = CS_VEC.add(eye, dir, hit.t);
+    underFire(eye, dir, 'player', hit.t);
     const foe = typeof hit.what === 'number' ? foes[hit.what] : null;
     if (hit.what === 'dummy' || foe) {
       const headshot = isHead(foe, eye, dir);
@@ -2459,6 +2615,7 @@ function csRender(box, api) {
   // Something of yours (a card, a boost) hits `foe` (null: the dummy) for `dmg` at `at`: the
   // damage number and hit marker, Card Shark's healing, a kill. Returns the damage dealt.
   const myHit = (foe, dmg, dir, at, headshot = false) => {
+    if (foe && guarded(foe, 'me')) return 0; // (it was just hit by someone else)
     if (foe) {
       if (foe.dodgeIn > 0.4 && Math.random() < 0.35) foe.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
       foe.alert = 4; foe.lastX = p.x; foe.lastY = p.y; foe.lastZ = p.z; foe.lastSeen = foe.clock; // now it's after you
@@ -2487,18 +2644,44 @@ function csRender(box, api) {
   // An enemy throws. A hit costs you health and flashes the view red (an open flash card stays).
   // An enemy throws: its card flies (at shot.speed) toward where it aimed, and hurts you only if
   // it reaches you on the way (see the cards loop), so you can dodge it. It sticks where it lands.
+  // Shots flying past (or into) the other side's bots put them under fire: most go for cover
+  // (see csFindCover in csStepEnemy). `team` is the shooter's side; `len` how far the card goes.
+  const underFire = (eye, dir, team, len) => {
+    for (const b of team === 'player' ? foes : allies) {
+      if (!b || b.state !== 'up') continue;
+      const v = [b.x - eye[0], b.y + 1.2 - eye[1], b.z - eye[2]], t = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
+      if (t < 0 || t > len + 2.5 || t > 45) continue;
+      const off = Math.hypot(v[0] - dir[0] * t, v[1] - dir[1] * t, v[2] - dir[2] * t);
+      if (off > 2.5) continue;
+      if (!(b.underFire > 0) && Math.random() > CS_COVER.chance) { b.underFire = -0.6; continue; } // (this one stands and fights, for a moment)
+      if (b.underFire < 0) continue;
+      b.underFire = CS_COVER.fire; b.fireFrom = eye.slice();
+    }
+  };
   const enemyThrow = (shot, e) => {
     const hit = csRay(shot.eye, shot.dir, solids);
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
     const mine = e.team === 'player'; // (a teammate's card, Team Deathmatch)
+    if (tdm || fight) underFire(shot.eye, shot.dir, e.team, hit.t);
+    if (!mine) seenAt.set(e, now); // (throwing shows an enemy on your radar)
     addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), mine ? accent : enemyColor, shot.look);
     cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage, sharp: shot.sharp, team: e.team, by: e };
   };
-  const hurtMe = damage => {
+  // The hurt window (CS_HURT_GUARD): true when a hit on `who` from `by` is to be ignored.
+  const lastHurt = new Map(); // who -> { at, by } of the last hit that counted
+  const guarded = (who, by) => {
+    const g = lastHurt.get(who);
+    if (g && now - g.at < CS_HURT_GUARD && g.by !== by) return true;
+    lastHurt.set(who, { at: now, by });
+    return false;
+  };
+  const hurtMe = (damage, by = null) => {
+    if (guarded('me', by)) return false;
     d.myHp = Math.max(0, d.myHp - damage);
     hurt.classList.remove('on');
     void hurt.offsetWidth; // restart the flash
     hurt.classList.add('on');
+    return true;
   };
   // A press throws right away (so a quick tap counts); automatic classes keep throwing while held.
   const startFiring = () => {
@@ -2513,7 +2696,7 @@ function csRender(box, api) {
   const throwTargets = () => {
     const targets = [];
     if (!foes.length && d.dummy.state === 'up') targets.push({ id: 'dummy', boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
-    foes.forEach((e, i) => { if (e.state === 'up') targets.push({ id: i, boxes: csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z) }); });
+    foes.forEach((e, i) => { if (e.state === 'up') targets.push({ id: i, boxes: csFoeHitboxes(e) }); });
     return targets;
   };
   // Magic Jump: a gold card flies at the crosshair and bursts when it reaches something in range.
@@ -2566,7 +2749,7 @@ function csRender(box, api) {
   // Who a side's boosts can hurt: { ref, kind ('me', 'foe' or 'dummy'), center, boxes }.
   const targetsOf = team => {
     const out = [];
-    const body = (e, kind) => ({ ref: e, kind, center: [e.x, e.y + 1, e.z], boxes: csPlace(CS_ENEMY_HITBOX, e.x, e.y, e.z) });
+    const body = (e, kind) => ({ ref: e, kind, center: [e.x, e.y + 1, e.z], boxes: csFoeHitboxes(e) });
     if (team === 'player') {
       for (const e of foes) if (e.state === 'up') out.push(body(e, 'foe'));
       if (!foes.length && d.dummy.state === 'up') out.push({ ref: d.dummy, kind: 'dummy', center: [CS_DUMMY_AT.x, 1, CS_DUMMY_AT.z], boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
@@ -2579,16 +2762,17 @@ function csRender(box, api) {
   // A boost of `by`'s hits target t (from targetsOf) for dmg, pushed along dir.
   const hitBody = (t, dmg, dir, by, at = t.center) => {
     if (t.kind === 'me') {
-      if (by && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dmg * 0.15)));
-      hurtMe(dmg);
+      if (hurtMe(dmg, by) && by && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dmg * 0.15)));
       return;
     }
     if (by === 'me') { myHit(t.kind === 'dummy' ? null : t.ref, dmg, dir, at); return; }
+    if (guarded(t.ref, by)) return;
     const dealt = csHitFoe(t.ref, dmg, dir); // (a teammate's or an enemy's)
     if (dealt && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dealt * 0.15)));
     Object.assign(t.ref, { alert: 4, lastX: by.x, lastY: by.y, lastZ: by.z, lastSeen: t.ref.clock, flinch: true });
   };
-  const clearTo = (a, b) => csRay(a, CS_VEC.norm(CS_VEC.add(b, a, -1)), solids).t >= Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) - 0.4;
+  // Nothing solid between a and b (a body's middle): up to its edge, as the dummy stands in a solid post.
+  const clearTo = (a, b) => csRay(a, CS_VEC.norm(CS_VEC.add(b, a, -1)), solids).t >= Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) - 0.7;
   const groundBelow = at => at[1] + 0.1 - csRay([at[0], at[1] + 0.1, at[2]], [0, -1, 0], solids).t;
   // Card Burst: damage falling off from the middle (walls shelter), and a shove away from it.
   const blast = (at, team, by) => {
@@ -2649,9 +2833,10 @@ function csRender(box, api) {
       burstFx([at[0], g + 0.5, at[2]], o.id === 'smoke' ? [0.85, 0.83, 0.84] : colorOf(o.by), 'dust', 1.6);
     } else if (o.id === 'sticky') {
       const S = CS_CB.sticky;
-      for (const t of targetsOf(o.team)) {
+      for (const t of targetsOf(o.team)) { // (on someone: all of it; else less the further off, 50 to 20)
         if (o.on && t.ref === o.on) { hitBody(t, S.damage, o.dir, o.by, at); continue; }
-        if (Math.hypot(...CS_VEC.add(t.center, at, -1)) <= S.radius && clearTo(at, t.center)) hitBody(t, S.splash, o.dir, o.by);
+        const dist = Math.hypot(...CS_VEC.add(t.center, at, -1));
+        if (dist <= S.radius && clearTo(at, t.center)) hitBody(t, Math.round(S.damage - (S.damage - S.splash) * Math.max(0, Math.min(1, (dist - 1) / (S.radius - 1)))), CS_VEC.norm(CS_VEC.add(t.center, at, -1)), o.by);
       }
       burstFx(at, [0.9, 0.2, 0.2], '', 1);
       noise({ x: at[0], y: at[1], z: at[2] }, 24, 4);
@@ -2659,6 +2844,7 @@ function csRender(box, api) {
   };
   // Throw a boost: lobbed (from, with vel) or straight. face: the way it was thrown, flat.
   const launch = (id, team, by, from, vel, life) => {
+    if (id === 'sticky') for (const o of thrown) if (o.id === 'sticky' && o.by === by && o.stuck && !o.tripped) { o.done = true; burstFx(o.pos, o.color, '', 0.5); } // (one mine each: the old one goes)
     thrown.push({ id, team, by, pos: from, vel, grav: CS_CB_LOBBED.has(id), age: 0, life, spin: 0, color: id === 'glare' ? [1, 1, 0.9] : id === 'sticky' ? [0.85, 0.15, 0.15] : colorOf(by), face: CS_VEC.norm([vel[0], 0, vel[2]]), dir: CS_VEC.norm(vel) });
   };
   // A lob from `from` that comes down on `to` (for the enemies, who aim theirs).
@@ -2669,11 +2855,21 @@ function csRender(box, api) {
   // One step of a thrown boost: it flies (lobbed ones fall), and lands on what it reaches: the
   // ground, a wall, or someone on the other side (Sticky Ace sticks there, following them).
   const stepThrown = (o, dt) => {
-    o.age += dt; o.spin += dt * 22;
+    o.age += dt; if (!o.stuck) o.spin += dt * 22;
     if (o.stuck) {
       if (o.on && o.off) { // (on someone: it goes where they go; the dummy stays put)
         if (o.on.state === 'down' || (o.on === p && d.downT > 0)) o.on = null;
         else o.pos = CS_VEC.add([o.on.x, o.on.y, o.on.z], o.off, 1);
+      }
+      if (o.id === 'sticky' && !o.tripped) {
+        // Sticky Ace: on someone it trips at once; on a wall or the floor it's a mine, armed
+        // after a moment, tripped by anyone of the other side who comes near (in the open).
+        const S = CS_CB.sticky;
+        o.armT = (o.armT || 0) + dt;
+        const near = o.armT >= S.arm && targetsOf(o.team).some(t => Math.hypot(...CS_VEC.add(t.center, o.pos, -1)) <= S.trigger && clearTo(o.pos, t.center));
+        if (o.on || near) { o.tripped = true; o.wait = S.fuse; noise({ x: o.pos[0], y: o.pos[1], z: o.pos[2] }, 8, 1); }
+        else if (o.armT >= S.life) { o.done = true; burstFx(o.pos, o.color, '', 0.5); } // (no one came: it crumbles)
+        return;
       }
       if ((o.wait -= dt) <= 0) { o.done = true; goOff(o); }
       return;
@@ -2687,6 +2883,7 @@ function csRender(box, api) {
       o.on = typeof hit.what === 'object' ? hit.what : null;
       if (o.on && o.on.x !== undefined) o.off = CS_VEC.add(o.pos, [o.on.x, o.on.y, o.on.z], -1);
       o.stuck = true;
+      if (o.id === 'sticky') return; // (it waits: see above)
       o.wait = (CS_CB[o.id] && CS_CB[o.id].fuse) || 0;
       if (o.wait <= 0) { o.done = true; goOff(o); }
       return;
@@ -2701,6 +2898,7 @@ function csRender(box, api) {
       const a = i / S.cards * Math.PI * 2 + Math.random() * 0.6, r = i ? S.cone * (0.45 + 0.55 * Math.random()) : Math.random() * 0.02;
       const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
       const hit = csRay(eye, dir, solids, targets), at = CS_VEC.add(eye, dir, hit.t);
+      underFire(eye, dir, 'player', hit.t);
       const foe = typeof hit.what === 'number' ? foes[hit.what] : null;
       if (hit.what === 'dummy' || foe) { const head = isHead(foe, eye, dir); myHit(foe, head ? S.head : S.damage, dir, at, head); }
       addCard(CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45), at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED, d.yaw + (Math.random() - 0.5) * 0.6, null, 'single');
@@ -2712,6 +2910,7 @@ function csRender(box, api) {
   const reboundMine = () => {
     const R = CS_CB.rebound, { eye, f, right, up } = view();
     const path = csBounce(eye, f, solids, throwTargets(), R.bounces);
+    underFire(eye, f, 'player', Math.hypot(...CS_VEC.add(path.pts[1] || eye, eye, -1)));
     const at = path.pts[path.pts.length - 1];
     const foe = typeof path.what === 'number' ? foes[path.what] : null;
     if (path.what === 'dummy' || foe) { const head = isHead(foe, path.o, path.dir); myHit(foe, head ? R.head : R.damage, path.dir, at, head); }
@@ -2748,6 +2947,7 @@ function csRender(box, api) {
     const u = e.cbUse, K = CS_ENEMY_CLASSES[e.klass] || CS_ENEMY;
     e.cbUse = null;
     if (!u || e.state !== 'up') return;
+    boostAt.set(e, now); if (e.team !== 'player') seenAt.set(e, now); // (a boost rings it in gold on your radar; an enemy shows there too)
     const team = e.team === 'player' ? 'player' : 'enemy';
     const aim = CS_VEC.add(u.chest, u.vel, Math.hypot(...CS_VEC.add(u.chest, u.eye, -1)) / CS_CB.fly * 0.5);
     const f = CS_VEC.norm(CS_VEC.add(aim, u.eye, -1));
@@ -2798,7 +2998,8 @@ function csRender(box, api) {
   };
   // What the boosts look like: thrown ones, walls, dust clouds, hurricanes.
   const drawBoosts = items => {
-    for (const o of thrown) items.push([o.id === 'sticky' || o.id === 'glare' || o.id === 'wall' ? 'card' : 'card2', CS_MAT.chain(CS_MAT.translate(...o.pos), CS_MAT.rotate(0, 1, 0, o.spin), CS_MAT.rotate(1, 0, 0, 0.5)), o.color]);
+    for (const o of thrown) items.push([o.id === 'sticky' || o.id === 'glare' || o.id === 'wall' ? 'card' : 'card2', CS_MAT.chain(CS_MAT.translate(...o.pos), CS_MAT.rotate(0, 1, 0, o.spin), CS_MAT.rotate(1, 0, 0, 0.5)),
+      o.tripped && Math.floor(now * 16) % 2 ? [1, 1, 1] : o.color]); // (a tripped Sticky Ace blinks)
     for (const w of walls) {
       const rise = Math.min(1, (CS_CB.wall.time - w.left) / 0.15); // (springs up)
       items.push(['slab', CS_MAT.chain(CS_MAT.translate((w.x0 + w.x1) / 2, w.y0, (w.z0 + w.z1) / 2), CS_MAT.scale(w.x1 - w.x0, (w.y1 - w.y0) * rise, w.z1 - w.z0)), w.cardColor]);
@@ -2875,21 +3076,25 @@ function csRender(box, api) {
   let quiz = null;
   // Closing returns to the game and takes the mouse again (see lockMouse).
   const closeQuiz = () => {
-    quiz = null; quizBox.hidden = true; quizBox.replaceChildren(); d.quizAt = null;
+    quiz = null; quizBox.hidden = true; quizBox.replaceChildren(); d.quizAt = null; d.quizCard = null;
     lockMouse();
     help.hidden = document.pointerLockElement === canvas || !!d.menu || coarse;
     if (!d.menu) canvas.focus({ preventScroll: true });
   };
   // st is the stack, or null for required cards (gate: { need, left, label, then? }).
   const openQuiz = (st, gate = null) => {
-    const card = nextCard();
+    // A card still unanswered when the screen was redrawn (after a sync, say) comes back as it
+    // was (same card, same choices), not swapped for another mid-question.
+    const kept = d.quizCard && api.cards.find(c => c.id === d.quizCard.id);
+    const card = kept || nextCard();
     const backs = [...new Set(api.cards.map(c => plain(c.back)).filter(b => b && b !== plain(card.back)))];
     // Multiple choice needs other answers to choose from; with too few, the card is flipped instead.
     const style = (d.rules && d.rules.answer) || (settings.stealer && settings.stealer.answer) || 'choice'; // (Duel has no rules of its own)
-    const choices = style === 'choice' && backs.length >= 1
+    const choices = kept ? d.quizCard.choices : style === 'choice' && backs.length >= 1
       ? shuffle([plain(card.back), ...shuffle(backs).slice(0, 3)]) : null;
     const first = !quiz;
-    quiz = { stack: st, gate, card, choices, flipped: false, picked: null, result: null, until: 0 };
+    quiz = { stack: st, gate, card, choices, flipped: kept ? !!d.quizCard.flipped : false, picked: null, result: null, until: 0 };
+    d.quizCard = { id: card.id, choices, flipped: quiz.flipped };
     d.quizAt = st && d.stacks ? d.stacks.indexOf(st) : null; // (so a redrawn screen can bring them back)
     drawQuiz();
     // The card fills much of the screen and frees the mouse to click an answer (without
@@ -2902,6 +3107,7 @@ function csRender(box, api) {
     quiz.result = result;
     quiz.picked = picked;
     quiz.until = now + (result ? 0.55 : 1.5);
+    d.quizCard = null; // (answered: a redraw brings up the next card)
     api.mark(quiz.card.id, result);
     if (quiz.gate) quiz.gate.left = Math.max(0, quiz.gate.left - 1); // (any answer counts; the round's tally is only cards at stacks)
     else {
@@ -2911,7 +3117,7 @@ function csRender(box, api) {
     }
     drawQuiz();
   };
-  const flipQuiz = () => { if (quiz && !quiz.choices && quiz.result === null) { quiz.flipped = !quiz.flipped; drawQuiz(); } };
+  const flipQuiz = () => { if (quiz && !quiz.choices && quiz.result === null) { quiz.flipped = !quiz.flipped; if (d.quizCard) d.quizCard.flipped = quiz.flipped; drawQuiz(); } };
   const kbd = text => coarse ? null : h('kbd', {}, text);
   function drawQuiz() {
     if (!quiz) return;
@@ -2961,7 +3167,9 @@ function csRender(box, api) {
       if (g.then) g.then();
       return;
     }
-    if (quiz.stack.owner === 'player' || !atStack(p, quiz.stack, CS_STEALER.reach + 1)) { closeQuiz(); return; }
+    // (Left behind: closed. A card not yet answered allows more room, so a shove from a blast or a
+    // bump doesn't take it away mid-question.)
+    if (quiz.stack.owner === 'player' || !atStack(p, quiz.stack, CS_STEALER.reach + (quiz.result === null ? 4 : 1))) { closeQuiz(); return; }
     if (quiz.result === null || now < quiz.until) return;
     const st = quiz.stack;
     if (st.count >= d.rules.need && capture) {
@@ -2995,6 +3203,11 @@ function csRender(box, api) {
   const guardSpots = castle ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) < 10)) : [];
   const nextTo = castle ? d.stacks.map(st => roam.filter(n => Math.abs(n.y - st.y - CS_STEALER.dais) < 0.6 && flatDist(n, st) > 2.2 && flatDist(n, st) < CS_STEALER.reach - 0.4)) : [];
   const anyOf = list => list[Math.floor(Math.random() * list.length)];
+  // Your base (the fort in your corner, its tower included): the enemies keep out of it unless
+  // they're after you (chasing, or searching where they last saw you); their wandering and
+  // sweeping never take them in.
+  const inYourBase = n => n.x < -24.5 && n.z > 24.5;
+  const roamOut = roam.filter(n => !inYourBase(n));
   // Where an enemy walks when it can't see you:
   //   - after losing sight of you (or being hit from out of sight): to where it last saw you,
   //     then around that area, spot to spot, for CS_STEALER.search seconds;
@@ -3072,7 +3285,7 @@ function csRender(box, api) {
     const taken = new Set(mates.filter(o => o !== e && o.state === 'up' && o.role === 'hunt' && o.cell).map(o => o.cell));
     let best = null, bestScore = -Infinity;
     for (const c of cells.values()) {
-      if (c.nodes.length < 4 || taken.has(c)) continue;
+      if (c.nodes.length < 4 || taken.has(c) || (!ally && inYourBase(c))) continue;
       const age = Math.min(60, d.fightTime - (ally ? c.allyChecked : c.checked));
       const worth = 1 + (yours.some(st => flatDist(st, c) < 14) ? 1 : 0) + 0.6 * Math.max(0, 1 - flatDist(c, toward) / 90);
       const score = age * worth - 0.5 * flatDist(e, c) - 4 * Math.abs(levelOf(e.y) - levelOf(c.y)) + Math.random() * 6;
@@ -3080,7 +3293,7 @@ function csRender(box, api) {
     }
     if (!best) return null;
     e.cell = best;
-    const n = anyOf(best.nodes);
+    const n = anyOf(ally ? best.nodes : best.nodes.filter(n => !inYourBase(n))) || anyOf(best.nodes);
     return { x: n.x, y: n.y, z: n.z };
   };
   const goalFor = e => {
@@ -3155,7 +3368,7 @@ function csRender(box, api) {
       const st = anyOf(held), spot = anyOf(nextTo[d.stacks.indexOf(st)]);
       if (spot) { e.mode = 'retake'; e.goal = { x: spot.x, y: spot.y, z: spot.z, hold: true, stack: st }; return e.goal; }
     }
-    const spot = e.patrol && anyOf(guardSpots[d.stacks.indexOf(e.patrol)]) || anyOf(roam);
+    const spot = e.patrol && anyOf(guardSpots[d.stacks.indexOf(e.patrol)]) || anyOf(e.team === 'player' ? roam : roamOut);
     e.goal = spot ? { x: spot.x, y: spot.y, z: spot.z } : { x: e.x, y: e.y, z: e.z };
     e.goalT = 20; // give up on a spot it can't get to
     return e.goal;
@@ -3313,7 +3526,7 @@ function csRender(box, api) {
       if (d.menu === 'warmup') { e.preventDefault(); cancelWarmup(); return; }
       if (quiz && !d.menu) { e.preventDefault(); if (quiz.gate) { openMenu('main'); escMenuAt = performance.now(); } else closeQuiz(); return; }
       if (performance.now() - escMenuAt < 400) return; // the same Esc already opened the menu
-      if (d.menu === 'stealer-setup' || d.menu === 'capture-setup' || d.menu === 'tdm-setup') { e.preventDefault(); openMenu('play'); return; }
+      if (d.menu === 'stealer-setup' || d.menu === 'capture-setup' || d.menu === 'tdm-setup' || d.menu === 'fight-setup') { e.preventDefault(); openMenu('play'); return; }
       if (d.menu === 'moves' || d.menu === 'cosmetics' || d.menu === 'play' || (d.menu === 'settings' && !d.mode) || (d.menu === 'class' && !d.started)) { e.preventDefault(); openMenu('main'); return; }
       if (d.menu) { e.preventDefault(); openMenu(null); return; }
       // (Esc with the mouse free opens the menu.)
@@ -3474,6 +3687,106 @@ function csRender(box, api) {
 
   // ---- the loop ----
   let last = null;
+  // ---- the card radar ----
+  // A map around you, turned so where you face is up: walls at your height, your teammates
+  // (always), enemies only while you can see them or for a few seconds after they throw or use
+  // a combat boost (fading), the stacks or flags (held at the edge when out of range), health
+  // packs, smoke and hurricanes. Card Walls are solids, so they show as walls.
+  const seenAt = new Map(); // enemy -> when you last saw (or heard) it
+  const RADAR_PING = 3;     // seconds an enemy stays on the radar after it's seen
+  const boostAt = new Map(); // enemy or teammate -> when it last used a combat boost
+  const RADAR_BOOST = 5;    // seconds an enemy stays on the radar after a boost (with a gold ring)
+  const drawRadar = () => {
+    radar.hidden = !settings.radar || !d.mode;
+    if (radar.hidden) return;
+    const w = radar.clientWidth, hgt = radar.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (!w || !hgt) return;
+    if (radarCanvas.width !== Math.round(w * dpr) || radarCanvas.height !== Math.round(hgt * dpr)) {
+      radarCanvas.width = Math.round(w * dpr); radarCanvas.height = Math.round(hgt * dpr);
+    }
+    const g = radarCanvas.getContext('2d');
+    const range = settings.radarRange || 35, cx = w / 2, cy = hgt / 2, sc = (hgt / 2) / range;
+    const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
+    // world (x, z) -> radar: right = dx*cos + dz*sin, ahead = dx*sin - dz*cos (up the card)
+    const at = (x, z) => { const dx = x - p.x, dz = z - p.z; return [cx + (dx * cos + dz * sin) * sc, cy - (dx * sin - dz * cos) * sc]; };
+    const inside = ([x, y], pad = 0) => x >= pad && x <= w - pad && y >= pad && y <= hgt - pad;
+    const toEdge = ([x, y], pad) => { // pulled in along the line from you to the card's edge
+      const dx = x - cx, dy = y - cy, k = Math.min(1, (cx - pad) / Math.abs(dx || 1e-6), (cy - pad) / Math.abs(dy || 1e-6));
+      return [cx + dx * k, cy + dy * k];
+    };
+    const rgb = (c, a = 1) => `rgba(${c.map(v => Math.round(v * 255)).join(',')},${a})`;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, hgt);
+    // Walls at your height (the floor, and what's well above or below you, left out).
+    { // (a transform from the world straight to the card, so a box is one rectangle)
+      const m = new DOMMatrix([sc * cos, -sc * sin, sc * sin, sc * cos, 0, 0]), o = m.transformPoint({ x: p.x, y: p.z });
+      g.setTransform(dpr * sc * cos, -dpr * sc * sin, dpr * sc * sin, dpr * sc * cos, dpr * (cx - o.x), dpr * (cy - o.y));
+    }
+    g.fillStyle = 'rgba(255,250,250,0.2)';
+    const reach = range * 1.5;
+    for (const b of solids) {
+      if (b.y1 < p.y + 0.4 || b.y0 > p.y + 2.2) continue;
+      if (b.x1 < p.x - reach || b.x0 > p.x + reach || b.z1 < p.z - reach || b.z0 > p.z + reach) continue;
+      g.fillRect(b.x0, b.z0, b.x1 - b.x0, b.z1 - b.z0);
+    }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Rings at half and full range, and where you're looking.
+    g.strokeStyle = 'rgba(255,250,250,0.12)'; g.lineWidth = 1;
+    g.beginPath(); g.arc(cx, cy, hgt / 4, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = 'rgba(255,250,250,0.08)';
+    g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, hgt, -Math.PI / 2 - 0.55, -Math.PI / 2 + 0.55); g.closePath(); g.fill();
+    // Smoke and hurricanes.
+    for (const c of clouds) { const q = at(c.x, c.z); g.fillStyle = 'rgba(170,162,166,0.45)'; g.beginPath(); g.arc(q[0], q[1], c.r * sc, 0, Math.PI * 2); g.fill(); }
+    for (const s of storms) { const q = at(s.x, s.z); g.strokeStyle = rgb(s.color, 0.8); g.lineWidth = 1.5; g.beginPath(); g.arc(q[0], q[1], CS_CB.hurricane.radius * sc, 0, Math.PI * 2); g.stroke(); }
+    // Health packs: small green crosses.
+    for (const pk of d.packs || []) {
+      const q = at(pk.x, pk.z); if (!inside(q, 3)) continue;
+      g.fillStyle = '#6fcf6a'; g.fillRect(q[0] - 3.5, q[1] - 1.2, 7, 2.4); g.fillRect(q[0] - 1.2, q[1] - 3.5, 2.4, 7);
+    }
+    // The stacks or flags: little cards in their holder's color, at the edge when far.
+    if (castle) for (const st of d.stacks) {
+      if (stealer && st.owner === 'player' && st.retake <= 0) continue; // (stolen: gone)
+      let q = at(st.x, st.z); const far = !inside(q, 6); if (far) q = toEdge(q, 6);
+      g.fillStyle = st.owner === 'player' ? '#6fcf6a' : st.owner === 'enemy' ? '#ef4444' : '#FFFAFA';
+      g.globalAlpha = far ? 0.6 : 1;
+      g.fillRect(q[0] - 3, q[1] - 4, 6, 8);
+      g.strokeStyle = 'rgba(30,27,29,0.9)'; g.lineWidth = 1; g.strokeRect(q[0] - 3, q[1] - 4, 6, 8);
+      g.globalAlpha = 1;
+    }
+    // A figure: an arrow pointing the way it faces.
+    const arrow = (x, y, yaw, color, size) => {
+      const a = csAngle(yaw - d.yaw); // (relative to you: 0 = the same way, so up)
+      g.save(); g.translate(x, y); g.rotate(a);
+      g.fillStyle = color; g.strokeStyle = 'rgba(30,27,29,0.9)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(0, -size); g.lineTo(size * 0.75, size * 0.8); g.lineTo(0, size * 0.35); g.lineTo(-size * 0.75, size * 0.8); g.closePath();
+      g.fill(); g.stroke(); g.restore();
+    };
+    const dot = (q, color, r, alpha = 1) => {
+      g.globalAlpha = alpha; g.fillStyle = color; g.strokeStyle = 'rgba(30,27,29,0.9)'; g.lineWidth = 1;
+      g.beginPath(); g.arc(q[0], q[1], r, 0, Math.PI * 2); g.fill(); g.stroke(); g.globalAlpha = 1;
+    };
+    // A gold ring (pulsing at first, fading over RADAR_BOOST s) round someone who just used a boost.
+    const boostRing = (q, who) => {
+      const bAgo = now - (boostAt.get(who) ?? -99);
+      if (bAgo > RADAR_BOOST) return;
+      g.globalAlpha = bAgo < 0.25 ? 1 : 1 - (bAgo - 0.25) / RADAR_BOOST * 0.7; g.strokeStyle = '#ffd25e'; g.lineWidth = 2;
+      g.beginPath(); g.arc(q[0], q[1], 7 + (bAgo < 1 ? Math.sin(bAgo * 12) * 1.5 : 0), 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+    };
+    for (const a of allies) if (a.state === 'up') { const q = at(a.x, a.z); if (inside(q, 2)) { boostRing(q, a); arrow(q[0], q[1], a.yaw, rgb(accent), 5); } }
+    if (!foes.length && d.dummy && d.dummy.state === 'up') { const q = at(CS_DUMMY_AT.x, CS_DUMMY_AT.z); if (inside(q, 3)) dot(q, '#FFFAFA', 3.5); }
+    for (const e of foes) {
+      if (e.state !== 'up') continue;
+      const ago = now - (seenAt.get(e) ?? -99), bAgo = now - (boostAt.get(e) ?? -99);
+      const fade = Math.max(ago > RADAR_PING ? 0 : ago < 0.25 ? 1 : 1 - (ago - 0.25) / RADAR_PING * 0.8,
+        bAgo > RADAR_BOOST ? 0 : bAgo < 0.25 ? 1 : 1 - (bAgo - 0.25) / RADAR_BOOST * 0.7);
+      if (fade <= 0) continue;
+      const q = at(e.x, e.z); if (!inside(q, 3)) continue;
+      boostRing(q, e); // (it used a boost)
+      dot(q, '#ef4444', 4, fade);
+    }
+    arrow(cx, cy, d.yaw, '#FFFAFA', 6); // you
+  };
+
   const frame = ts => {
     if (retired || !canvas.isConnected) { stop(); gfx.dispose(); return; } // left the game screen (or it was rebuilt)
     const dt = last === null ? 0 : Math.min(0.05, (ts - last) / 1000);
@@ -3587,15 +3900,49 @@ function csRender(box, api) {
     const eyeTo = p.crouch || p.slide ? CS_CROUCH_EYE : CS_EYE;
     p.eyeH = (p.eyeH || CS_EYE) + (eyeTo - (p.eyeH || CS_EYE)) * Math.min(1, dt * 14);
 
-    // Fight: the enemy acts; the round ends when one of you is down.
+    // Duel: the enemies (and your teammates) act, each going after the nearest of the other side
+    // it can see. A round ends when one side is all down; the first to rules.wins rounds wins.
     if (fight && !d.menu && !d.over) {
       d.fightTime += dt;
-      const blockers = solids.concat(csPlayerBox(p, false));
-      const shot = csStepEnemy(d.enemy, p, solids, blockers, dt);
-      if (shot) enemyThrow(shot, d.enemy);
-      if (d.enemy.cbUse) useBy(d.enemy);
-      if (d.enemy.state !== 'up') { d.over = 'win'; endAt = now + CS_FALL_S + 0.6; }
-      else if (d.myHp <= 0) { d.over = 'lose'; endAt = now + 0.9; firing = false; }
+      if (d.roundGap > 0 || d.roundCards) {
+        // Between rounds: a moment's pause, and CS_ROUND_CARDS flash cards to answer (right or
+        // wrong, each counts); the next round starts once both are done.
+        d.roundGap = Math.max(0, d.roundGap - dt);
+        const g = d.roundCards;
+        if (g && g.left > 0 && !quiz && d.roundGap < 1.6) openQuiz(null, g);
+        if (d.roundGap <= 0 && !(g && g.left > 0) && !(quiz && quiz.gate)) { d.roundCards = null; nextDuelRound(); }
+      } else {
+        const meUp = !(d.downT > 0);
+        const upE = foes.filter(e => e.state === 'up'), upA = allies.filter(a => a.state === 'up');
+        const theirs = (meUp ? [p] : []).concat(upA); // (whom the enemies go after)
+        const step = (e, list) => {
+          if ((e.pickIn = (e.pickIn || 0) - dt) <= 0 || !e.tgt || !list.includes(e.tgt)) { e.pickIn = 0.3; e.tgt = pickTarget(e, list) || nearestOf(e, list); }
+          if (!e.tgt) return;
+          const blockers = solids.concat(meUp ? csPlayerBox(p, false) : [], ...upE.filter(o => o !== e).map(foeBoxes), ...upA.filter(o => o !== e).map(foeBoxes));
+          const x0 = e.x, z0 = e.z;
+          const shot = csStepEnemy(e, bodyOf(e.tgt), solids, blockers, dt);
+          if (dt > 0) { e.mvx = (e.x - x0) / dt; e.mvz = (e.z - z0) / dt; }
+          if (shot) enemyThrow(shot, e);
+          if (e.cbUse) useBy(e);
+        };
+        upE.forEach(e => step(e, theirs));
+        upA.forEach(a => step(a, upE));
+        if (meUp && d.myHp <= 0) { // knocked out: out for the rest of the round (your teammates fight on)
+          d.downT = 1e9; d.knockouts = (d.knockouts || 0) + 1; firing = false;
+          if (allies.some(a => a.state === 'up')) news('Knocked out: your team fights on', 'bad');
+        }
+        const enemiesUp = foes.some(e => e.state === 'up'), oursUp = !(d.downT > 0) || allies.some(a => a.state === 'up');
+        if (!enemiesUp || !oursUp) {
+          const side = enemiesUp ? 'enemy' : 'player';
+          d.score[side]++;
+          if (d.score[side] >= d.rules.wins) { d.over = side === 'player' ? 'win' : 'lose'; endAt = now + (side === 'player' ? CS_FALL_S + 0.6 : 0.9); firing = false; }
+          else {
+            d.roundGap = 2.5;
+            d.roundCards = api.cards.length ? { need: CS_ROUND_CARDS, left: CS_ROUND_CARDS, label: 'Before the next round' } : null;
+            news(`Round ${d.round} to ${side === 'player' ? (allies.length ? 'your team' : 'you') : 'the enemies'} · ${d.score.player} : ${d.score.enemy}`, side === 'player' ? 'good' : 'bad');
+          }
+        }
+      }
     }
     // Card Stealer and Capture the Card: the enemies roam; anyone knocked out comes back after a moment.
     if (castle && !d.menu && !d.over) {
@@ -3765,7 +4112,7 @@ function csRender(box, api) {
       }
       stepQuiz();
     }
-    if (quiz && d.menu === 'warmup') stepQuiz(); // (the cards before a round; the game waits)
+    if (quiz && (d.menu === 'warmup' || (fight && !d.menu))) stepQuiz(); // (the cards before a round, or between Duel rounds; the game waits)
     if (d.over && !d.endShown && now >= endAt) { if (quiz) closeQuiz(); openMenu('end'); }
 
     // Zooming (only the sniper has a scope).
@@ -3846,9 +4193,9 @@ function csRender(box, api) {
             const hy = f.eye[1] + f.dir[1] * (f.s + hit.t);
             const head = hit.what === 'player' ? hy > p.y + (p.crouch || p.slide ? CS_CROUCH_H : CS_STAND_H) - 0.35 : hy > hit.what.y + CS_ENEMY_HEAD.y0;
             const dmg = f.sharp && head ? Math.round(f.damage * 1.2) : f.damage;
-            if (f.by.power === 'shark' && f.by.state === 'up') f.by.hp = Math.min(f.by.max, f.by.hp + Math.max(1, Math.round(dmg * 0.15)));
-            if (hit.what === 'player') hurtMe(dmg);
-            else {
+            const landed = hit.what === 'player' ? hurtMe(dmg, f.by) : !guarded(hit.what, f.by); // (the hurt window)
+            if (landed && f.by.power === 'shark' && f.by.state === 'up') f.by.hp = Math.min(f.by.max, f.by.hp + Math.max(1, Math.round(dmg * 0.15)));
+            if (hit.what !== 'player' && landed) {
               const who = hit.what;
               csHitFoe(who, dmg, f.dir);
               who.alert = 4; who.lastX = f.by.x; who.lastY = f.by.y; who.lastZ = f.by.z; who.lastSeen = who.clock; // (now it's after whoever threw it)
@@ -3896,7 +4243,7 @@ function csRender(box, api) {
 
     // The crosshair widens with the spread (how far from the middle a card may land, in pixels).
     const cw = canvas.clientWidth, ch = canvas.clientHeight;
-    const spreadPx = Math.tan(spreadNow()) / Math.tan(fov() * Math.PI / 360) * ch / 2;
+    const spreadPx = steady() ? 0 : Math.tan(spreadNow()) / Math.tan(fov() * Math.PI / 360) * ch / 2; // (closed: the next card goes dead on)
     csStyleCrosshair(crosshair, settings.ch, Math.max(0, spreadPx - 1));
 
     // Overlays placed over the 3D view: health bars over the dummy or the enemies (only enemies
@@ -3918,6 +4265,7 @@ function csRender(box, api) {
         bar.style.transform = `translate(${top.x}px, ${top.y}px) translate(-50%, -100%)`;
         bar.firstChild.style.width = `${target.hp / target.max * 100}%`;
         bar.classList.toggle('boost', target.cbT > 0); // (it just used its combat boost: a gold edge)
+        if (foes.length && top.x >= 0 && top.x <= cw && top.y >= -60 && top.y <= ch) seenAt.set(target, now); // (in sight, on the screen: on your radar)
       }
     });
     allies.forEach((a, i) => { // your teammates' health, in your color
@@ -3932,6 +4280,19 @@ function csRender(box, api) {
         bar.firstChild.style.background = `rgb(${accent.map(v => Math.round(v * 255)).join(',')})`;
       }
     });
+    drawRadar();
+    if (duelHud) { // Duel: the round, rounds won, and who's still up on each side
+      const text = `${d.round}|${d.score.player}|${d.score.enemy}|${allies.map(a => a.state === 'up' ? 1 : 0).join('')}|${foes.map(e => e.state === 'up' ? 1 : 0).join('')}|${d.downT > 0}`;
+      if (stealHud.dataset.v !== text) {
+        stealHud.dataset.v = text;
+        stealHud.replaceChildren(h('span', {}, `Round ${d.round}`),
+          h('span', { className: 'cs-score' }, h('b', { className: 'mine' }, String(d.score.player)), ' : ', h('b', { className: 'theirs' }, String(d.score.enemy))),
+          h('span', { className: 'cs-clock' }, `First to ${d.rules.wins}`),
+          ...[!(d.downT > 0), ...allies.map(a => a.state === 'up')].map(up => h('span', { className: 'cs-pip' + (up ? ' player' : '') })),
+          h('span', {}, ' vs '),
+          ...foes.map(e => h('span', { className: 'cs-pip' + (e.state === 'up' ? ' enemy' : '') })));
+      }
+    }
     if (castle) {
       // Each stack's (or flag's) label (seen through walls, so you can find them): how far along you are.
       d.stacks.forEach((st, i) => {
@@ -3977,6 +4338,16 @@ function csRender(box, api) {
       prompt.hidden = !here || coarse;
       if (here) prompt.replaceChildren(h('kbd', {}, keyName('steal', ' / ')), capture ? ` Capture the flag: answer a card (${here.count}/${d.rules.need})` : ` Steal a card (${here.count}/${d.rules.need})`);
       stealBtn.hidden = !here || !coarse;
+      { // In your spawn room: "[M] Loadout"
+        const [x0, z0, x1, z1] = CS_STEALER.rooms[0];
+        const home = !quiz && !d.menu && !d.over && !out && p.x > x0 && p.x < x1 && p.z > z0 && p.z < z1;
+        loadoutHint.hidden = !home;
+        if (home && !coarse) {
+          const key = csKeyLabel(binds.loadout.find(Boolean));
+          const text = key ? `[${key}] Loadout` : 'Loadout (no key: set one in Settings)';
+          if (loadoutHint.textContent !== text) loadoutHint.textContent = text;
+        }
+      }
       quizBox.classList.toggle('behind', !!d.menu && d.menu !== 'warmup');
       downBox.hidden = !out;
       if (out) {

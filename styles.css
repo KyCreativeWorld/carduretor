@@ -4240,6 +4240,38 @@ button.td-close {
   z-index: 2;
 }
 .cs-steal-hud[hidden] { display: none; }
+
+/* The card radar, top left under the menu buttons: a playing card with a map on its face
+   (ahead is up), its corners marked like a card's. */
+.cs-radar {
+  position: absolute;
+  top: calc(3.1rem + env(safe-area-inset-top));
+  left: calc(0.6rem + env(safe-area-inset-left));
+  width: 108px;
+  height: 148px;
+  border-radius: 9px;
+  border: 2px solid rgba(255, 250, 250, 0.55);
+  background: rgba(30, 27, 29, 0.66);
+  box-shadow: inset 0 0 0 3px rgba(30, 27, 29, 0.5), inset 0 0 0 4px rgba(255, 250, 250, 0.14), 0 2px 8px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+.cs-radar[hidden] { display: none; }
+.cs-radar canvas { display: block; width: 100%; height: 100%; }
+.cs-radar::before,
+.cs-radar::after {
+  content: '\2660';
+  position: absolute;
+  font-size: 0.6rem;
+  line-height: 1;
+  color: rgba(255, 250, 250, 0.45);
+}
+.cs-radar::before { top: 4px; left: 5px; }
+.cs-radar::after { bottom: 4px; right: 5px; transform: rotate(180deg); }
+@media (max-width: 600px), (max-height: 500px) {
+  .cs-radar { width: 78px; height: 106px; }
+}
 .cs-steal-hud .cs-pip {
   width: 0.7rem;
   height: 0.95rem;
@@ -4297,6 +4329,23 @@ button.td-close {
   pointer-events: none;
 }
 .cs-prompt[hidden] { display: none; }
+/* In your spawn room: "[M] Loadout", under the crosshair (a button on phones). */
+.cs-loadout-hint {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 4.6rem);
+  transform: translateX(-50%);
+  padding: 0.3rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(30, 27, 29, 0.75);
+  color: #FFFAFA;
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+.cs-loadout-hint[hidden] { display: none; }
+#app .game button.cs-loadout-hint { pointer-events: auto; border: 1px solid rgba(255, 250, 250, 0.4); }
 .cs-wrap kbd, .cs-quiz kbd {
   display: inline-block;
   min-width: 1.4em;
