@@ -225,8 +225,8 @@ const CS_CROUCH_EYE = 1.0, CS_CROUCH_SPEED = 4;
 const CS_SLIDE_SPEED = 14, CS_SLIDE_END = 9, CS_SLIDE_S = 0.8; // m/s at the start and end (faster than walking, 8); seconds
 const CS_STAND_H = 1.8, CS_CROUCH_H = 1.2; // how tall you are to cards
 const CS_START = { x: 0, z: 4 };                     // Test: the player starts here, facing the dummy
-const CS_FIGHT_PLAYER = { x: 0, z: 13.5, yaw: 0 };   // Duel: the two ends of its arena (see csDuelWorld)
-const CS_FIGHT_ENEMY = { x: 0, z: -13.5, yaw: Math.PI };
+const CS_FIGHT_PLAYER = { x: 0, z: 29, yaw: 0 };       // Duel: the two ends of its arena (see csDuelWorld)
+const CS_FIGHT_ENEMY = { x: 0, z: -29, yaw: Math.PI };
 const CS_DUMMY_AT = { x: 0, z: -4 };
 const CS_DUMMY_HP = 150;
 
@@ -282,7 +282,8 @@ const csFlagTop = f => (f.y < 1 ? 2.1 : 2.9);
 
 // Box kinds, for the shader: 0 floor (grid lines), 1 crate (framed), 2 plain (bands every
 // meter), 3 target (rings), 4 card (class color back with a white border), 5 plain, no bands,
-// 6 castle stone (bricks), 7 earth (grass on top, dark stone at the sides), 8 wood (planks).
+// 6 castle stone (bricks), 7 earth (grass on top, dark stone at the sides), 8 wood (planks),
+// 12 Duel's gray blocks (a grid), 13 cloth in the wearer's side's color (the enemies' coats).
 // A box with `ghost` is solid to walk into but not drawn and not hit by cards.
 function csWorld(accent, { dummy = true, mode = null } = {}) {
   if (mode === 'stealer' || mode === 'capture' || mode === 'tdm') return csStealerWorld(accent, mode);
@@ -340,66 +341,125 @@ function csWorld(accent, { dummy = true, mode = null } = {}) {
   return solids;
 }
 
-// Duel's arena: small and packed like a paintball field, all in gray blocks with a grid on them
-// (kind 12). Two levels to fight on: the ground, among bunkers (tall blocks to hide behind, low
-// walls to crouch behind or shoot over, and knee-high blocks to hop onto), and the decks up top
-// (DECK high: the middle one and a tower on each side of each half), reached by stairs, or by
-// jumping from a knee-high block next to them. Each half is the other turned half way round, so
-// both sides get the same field. The ends (where everyone starts) are kept clear.
+// Duel's arena: a 64 x 64 m field of tall gray grid cover (kind 12) on two levels. On the ground,
+// blocks, walls, pillars and roofs on pillars (to walk under) make winding lanes you can't see far
+// down, with a slit here and there in a wall to catch a glimpse through. Their tops, T high (about
+// a castle wall, out of reach of a double jump from the ground), are a second dueling ground:
+// platforms, wall tops as bridges, roofs, and taller pillars and waist-high walls up there for
+// cover. Up top, short jumps cross most gaps. To get up: step blocks (STEP high: a double jump
+// from one reaches the top), a few rare stepped ramps (the only way up for bots), or a Dash or
+// Magic Jump. Both halves are the same, turned half way round; each end keeps a clear strip to
+// spawn in (see csDuelSpot).
 function csDuelWorld(accent) {
-  const A = 16, DECK = 1.6, WALL_H = 4;
+  const A = 32, T = 4, STEP = 2, WALL_H = 8;
   const solids = [];
   const box = (x0, y0, z0, x1, y1, z1, color) => solids.push({ x0, y0, z0, x1, y1, z1, color, kind: 12 });
-  const wallC = [0.36, 0.34, 0.35], deckC = [0.42, 0.40, 0.41], tallC = [0.50, 0.48, 0.49], lowC = [0.56, 0.54, 0.55], stepC = [0.47, 0.45, 0.46];
-  // The outer walls.
+  const wallC = [0.36, 0.34, 0.35], topC = [0.46, 0.44, 0.45], tallC = [0.52, 0.50, 0.51], lowC = [0.58, 0.56, 0.57], stepC = [0.42, 0.40, 0.41], roofC = [0.40, 0.38, 0.39];
+  // The outer walls (too high to get over).
   box(-A - 1, 0, -A - 1, A + 1, WALL_H, -A, wallC);
   box(-A - 1, 0, A, A + 1, WALL_H, A + 1, wallC);
   box(-A - 1, 0, -A, -A, WALL_H, A, wallC);
   box(A, 0, -A, A + 1, WALL_H, A, wallC);
-  // A block given by its middle and size, on the ground (or on y0), in the player's half; and
-  // the same turned round into the enemies' half.
-  const pair = (x, z, w, d, h, color, y0 = 0) => {
+  // A block given by its middle and size, from y0 up h, in the player's half; and the same turned
+  // round into the enemies' half (or not, with once: for things in the middle, which are their
+  // own twin).
+  const pair = (x, z, w, d, h, color, y0 = 0, once = false) => {
     box(x - w / 2, y0, z - d / 2, x + w / 2, y0 + h, z + d / 2, color);
-    box(-x - w / 2, y0, -z - d / 2, -x + w / 2, y0 + h, -z + d / 2, color);
+    if (!once) box(-x - w / 2, y0, -z - d / 2, -x + w / 2, y0 + h, -z + d / 2, color);
   };
-  // Stairs up to a deck: four steps (0.32 m each, low enough to walk up) from x0 to x1 wide,
-  // starting at the deck's edge z = from and going away along dir (+1 or -1).
-  const stairs = (x0, x1, from, dir) => {
-    for (let k = 0; k < 4; k++) {
-      const za = from + dir * 0.7 * k, zb = from + dir * 0.7 * (k + 1);
-      pair((x0 + x1) / 2, (za + zb) / 2, x1 - x0, 0.7, Math.round((DECK - 0.32 * (k + 1)) * 100) / 100, stepC);
+  const block = (x, z, w, d, once) => pair(x, z, w, d, T, topC, 0, once);       // a platform, T high
+  const pillar = (x, z, h = T) => pair(x, z, 1, 1, h, tallC);                // (taller ones are cover up top too)
+  const step = (x, z) => pair(x, z, 1.4, 1.4, STEP, stepC);                   // to double jump up from
+  const low = (x, z, w, d, y0 = 0) => pair(x, z, w, d, 1, lowC, y0);          // waist-high cover
+  const stub = (x, z) => pair(x, z, 1, 1, 1.8, tallC, T);                    // chest-high cover up top
+  // A wall 1.2 m thick (wide enough to walk along on top), `len` long along x (or z), T high;
+  // with a slit, a 0.5 m gap in the middle to see (and throw) through.
+  const wall = (x, z, len, alongX, slit) => {
+    const [w, d] = alongX ? [len, 1.2] : [1.2, len];
+    if (!slit) { pair(x, z, w, d, T, tallC); return; }
+    const half = (len - 0.5) / 2, off = (len + 0.5) / 4;
+    if (alongX) { pair(x - off, z, half, 1.2, T, tallC); pair(x + off, z, half, 1.2, T, tallC); }
+    else { pair(x, z - off, 1.2, half, T, tallC); pair(x, z + off, 1.2, half, T, tallC); }
+  };
+  // A square roof s across, its top at T, on four pillars: walk under it or stand on it.
+  const roof = (x, z, s, once) => {
+    pair(x, z, s, s, 0.4, roofC, T - 0.4, once);
+    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) pair(x + a * (s / 2 - 0.4), z + b * (s / 2 - 0.4), 0.8, 0.8, T - 0.4, tallC, 0, once);
+  };
+  // A ramp: 16 steps 0.25 m high and 0.4 m deep (6.4 m long, gentle enough for anyone to walk
+  // up), from x0 to x1 wide, starting at a platform's edge z = from and going down along dir.
+  const ramp = (x0, x1, from, dir) => {
+    for (let k = 0; k < 16; k++) {
+      const za = from + dir * 0.4 * k, zb = from + dir * 0.4 * (k + 1);
+      pair((x0 + x1) / 2, (za + zb) / 2, x1 - x0, 0.4, Math.round((T - 0.25 * k) * 100) / 100, stepC);
     }
   };
 
-  // The middle deck (one block, shared by both halves), with stairs up from each side and a
-  // knee-high block to hide behind on top at each end.
-  box(-2.5, 0, -2, 2.5, DECK, 2, deckC);
-  stairs(-2.5, -0.7, 2, 1);
-  pair(1.4, 0.9, 0.9, 0.9, 0.8, lowC, DECK);
-  // A tower on each side of each half: a deck with stairs down toward your end, a waist-high
-  // wall along its inner edge, and a knee-high block beside it to jump up from.
-  for (const sx of [1, -1]) {
-    pair(sx * 11.25, 4, 3.5, 4, DECK, deckC);
-    pair(sx * 9.7, 3.4, 0.4, 2.8, 1.0, lowC, DECK);
-    pair(sx * 8.6, 3, 0.9, 0.9, 0.8, stepC);
-    const [sa, sb] = sx > 0 ? [11.5, 13] : [-13, -11.5];
-    stairs(sa, sb, 6, 1);
-  }
-  // Bunkers on the ground.
-  pair(-6, 3, 1.2, 1.2, 2.2, tallC);      // tall blocks
-  pair(-7, 0, 1, 1, 2.2, tallC);
-  pair(3, 9.5, 1, 2, 2.2, tallC);
-  pair(-6.6, 8, 0.8, 1.6, 2.2, tallC);
-  pair(4.5, 1.5, 1, 1, 2.2, tallC);
-  pair(6, 7, 3, 0.6, 1.0, lowC);          // low walls
-  pair(-2, 11, 2.4, 0.6, 1.0, lowC);
-  pair(-10, 9.5, 0.6, 3, 1.0, lowC);
-  pair(13.5, 0, 0.6, 2.4, 1.0, lowC);
-  pair(-1, 6.5, 3, 0.6, 1.0, lowC);
-  pair(-5, 8, 1.2, 1.2, 0.8, stepC);      // knee-high blocks (to stand on and shoot over the walls)
-  pair(0.9, 6.5, 0.8, 0.8, 0.8, stepC);
-  pair(8.5, 11, 1.2, 1.2, 1.2, tallC);
-  pair(6.6, 7.8, 0.9, 0.9, 0.8, stepC);
+  // The middle: a big roof, shared by both halves, with a step block on each side of it.
+  roof(0, 0, 8, true);
+  step(5, 0);
+  wall(14, 1, 6, true);
+  block(-22, 0, 4, 4);
+  pillar(7.5, -2.5, 5.5);
+  low(-10.5, 2.5, 2.4, 0.6);
+
+  // The back: two big platforms, each with a ramp up from the back, a waist-high wall on top
+  // along its front, and a wall out toward the middle whose top is a bridge (ending a short jump
+  // from the roof in the middle of this half).
+  block(-20, 19, 8, 6);
+  ramp(-22, -20.5, 22, 1);
+  low(-20, 16.6, 3, 0.6, T);
+  step(-17.5, 23);
+  wall(-11, 20.5, 10, true, true);     // (from x -16 to -6, against the platform)
+  block(19, 17, 6, 9);
+  low(19, 13.1, 4, 0.6, T);
+  stub(20.5, 20);
+  step(15.2, 19);
+  wall(11, 14, 10, true);              // (from x 6 to 16, against the platform)
+  // The roof in the middle of this half, with the other ramp, up from the back.
+  roof(0, 16, 7);
+  ramp(-1, 1, 19.5, 1);
+  // The middle of the half.
+  block(-7, 8, 5, 5);
+  step(-3.6, 9);
+  block(11, 6, 4, 6);
+  step(8.2, 4.4);
+  low(11, 3.6, 3, 0.6, T);
+  wall(-17, 8, 8, false, true);
+  wall(24, 6, 6, false);
+  roof(-26, 9, 6);
+  step(-23, 12.8);
+  block(28, 14, 4, 4);
+  step(25.3, 14);
+  pillar(-14, 9);
+  pillar(4, 9, 5.5);
+  pillar(-2, 4.5);
+  block(18.5, 7, 3, 3);
+  block(29.5, 8, 3, 4);
+  block(-9, 15, 3, 3);
+  block(-11, 26, 4, 3);
+  wall(9, 24, 8, true, true);
+  wall(29, 19.25, 6.5, false);     // (against the back of the block at x 28)
+  wall(-29, 18, 5, false);
+  // Cover up top: waist-high walls and chest-high stubs on the platforms and roofs.
+  stub(-22.5, 20.5);
+  stub(0, 16);
+  stub(-22, 0);
+  stub(18.5, 7);
+  stub(-5.3, 9.7);
+  low(-7, 6.1, 2.4, 0.6, T);
+  low(2, -1.5, 0.6, 2.4, T);         // (on the middle roof, and its twin across)
+  low(28, 12.6, 2.4, 0.6, T);
+  low(-9, 14, 2.4, 0.6, T);
+  low(-27.5, 9, 0.6, 2.4, T);
+  // Waist-high cover on the ground.
+  low(-13.5, 15, 2.4, 0.6);
+  low(5, 23, 3, 0.6);
+  low(14.5, 10, 0.6, 2.4);
+  low(-27, 22, 2.4, 0.6);
+  low(27, 24, 0.6, 2.4);
+  low(-4, 24, 2.4, 0.6);
+  low(-13.5, 3.5, 0.6, 2.4);
   return Object.assign(solids, { size: A });
 }
 
@@ -1133,36 +1193,63 @@ const csRandomEnemyPower = () => CS_ENEMY_POWERS[Math.floor(Math.random() * CS_E
 // A card (or a boost) hits an enemy or a teammate. Returns the damage dealt.
 const csHitFoe = (e, damage, dir) => csHitDummy(e, damage, dir);
 
-// A card stick person facing +z with its feet at the origin, all made of cards (in its side's
-// color): a big card for a body, a small one for a head (with two dark eyes), a card for its right
-// arm reaching forward with a deck in hand. Its left arm and its legs are cards too, drawn apart
-// (CS_ARM_PARTS, CS_LEG_PARTS) so they can swing as it walks.
+// A blocky magician facing +z with its feet at the origin, about as tall as a person (2 m with its
+// top hat): a tailcoat in its side's color (kind 13) over a white shirt front and a bow tie, a
+// cream head with card-suit (spade) eyes, a black top hat with a band in its color, and its right
+// arm reaching forward, white-gloved, with a deck in hand. Its left arm (with a wand) and its legs
+// are drawn apart (CS_ARM_PARTS, CS_LEG_PARTS) so they can swing as it walks.
+const CS_MAGE = { dark: [0.13, 0.12, 0.13], coat: [1, 1, 1], white: [0.96, 0.95, 0.93], skin: [0.94, 0.88, 0.8], pants: [0.22, 0.21, 0.24] };
 const CS_ENEMY_PARTS = (() => {
-  const dark = [0.18, 0.16, 0.17], card = [1, 1, 1];
+  const { dark, coat, white, skin } = CS_MAGE;
+  const part = (x0, y0, z0, x1, y1, z1, color, kind = 5) => ({ x0, y0, z0, x1, y1, z1, color, kind });
+  // A spade, in pixels, centered at (x, y) on the front of the head.
+  const spade = (x, y) => [
+    part(x - 0.007, y + 0.02, 0.13, x + 0.007, y + 0.032, 0.138, dark),   // (the point,
+    part(x - 0.017, y + 0.006, 0.13, x + 0.017, y + 0.02, 0.138, dark),   //   widening
+    part(x - 0.027, y - 0.012, 0.13, x + 0.027, y + 0.006, 0.138, dark),  //   to the lobes,
+    part(x - 0.006, y - 0.03, 0.13, x + 0.006, y - 0.012, 0.138, dark),   //   and the stem)
+  ];
   return [
-    { x0: -0.28, y0: 0.83, z0: -0.025, x1: 0.28, y1: 1.55, z1: 0.025, color: card, kind: 4 },   // body
-    { x0: -0.13, y0: 1.58, z0: -0.02, x1: 0.13, y1: 1.92, z1: 0.02, color: card, kind: 4 },     // head
-    { x0: -0.08, y0: 1.75, z0: 0.02, x1: -0.03, y1: 1.8, z1: 0.032, color: dark, kind: 5 },     // eyes
-    { x0: 0.03, y0: 1.75, z0: 0.02, x1: 0.08, y1: 1.8, z1: 0.032, color: dark, kind: 5 },
-    { x0: 0.3, y0: 1.3, z0: -0.04, x1: 0.34, y1: 1.42, z1: 0.5, color: card, kind: 4 },         // right arm, reaching forward
-    { x0: 0.29, y0: 1.42, z0: 0.34, x1: 0.45, y1: 1.47, z1: 0.56, color: card, kind: 4 },       // the deck in its hand
+    part(-0.22, 0.8, -0.12, 0.22, 1.42, 0.12, coat, 13),            // the coat
+    part(-0.18, 0.55, -0.13, 0.18, 0.8, -0.08, coat, 13),           // its tails
+    part(-0.07, 1.02, 0.12, 0.07, 1.42, 0.13, white),               // shirt front
+    part(-0.07, 1.33, 0.13, 0.07, 1.39, 0.145, dark),               // bow tie
+    part(-0.02, 1.15, 0.13, 0.02, 1.18, 0.14, dark),                // a button
+    part(-0.13, 1.44, -0.13, 0.13, 1.72, 0.13, skin),               // head
+    ...spade(-0.06, 1.6), ...spade(0.06, 1.6),                      // eyes
+    part(-0.035, 1.5, 0.13, 0.035, 1.515, 0.136, dark),             // mouth
+    part(-0.18, 1.72, -0.18, 0.18, 1.75, 0.18, dark),               // hat: brim,
+    part(-0.122, 1.75, -0.122, 0.122, 1.8, 0.122, coat, 13),        //   band,
+    part(-0.12, 1.8, -0.12, 0.12, 1.98, 0.12, dark),                //   crown
+    part(0.22, 1.24, -0.06, 0.34, 1.36, 0.4, coat, 13),             // right arm, reaching forward
+    part(0.215, 1.235, 0.4, 0.345, 1.365, 0.5, white),              // its glove
+    part(0.2, 1.365, 0.36, 0.36, 1.41, 0.58, [1, 1, 1], 4),         // the deck in its hand
   ];
 })();
-// Hung from the shoulder (left arm) and the hip (legs), swinging about there.
-const CS_ARM_PARTS = [{ x0: -0.05, y0: -0.55, z0: -0.02, x1: 0.05, y1: 0, z1: 0.02, color: [1, 1, 1], kind: 4 }];
-const CS_LEG_PARTS = [{ x0: -0.065, y0: -0.83, z0: -0.02, x1: 0.065, y1: 0, z1: 0.02, color: [1, 1, 1], kind: 4 }];
-const CS_ARM_AT = [-0.35, 1.52], CS_HIP_X = 0.13; // (the left shoulder: x, y; the hips: ±x)
-const CS_ENEMY_HAND = [0.37, 1.44, 0.5]; // where its cards leave from (local)
-// What cards hit on an enemy (or a teammate): each card of it, turned the way it faces. The thin
-// cards count as a little thicker (0.1 m each way at least), so one seen edge on can still be hit;
-// the legs and the swinging arm count where they swing.
+// Hung from the shoulder (left arm, with a glove and a wand held forward) and the hips (legs, with
+// shoes), swinging about there.
+const CS_ARM_PARTS = [
+  { x0: -0.06, y0: -0.5, z0: -0.06, x1: 0.06, y1: 0, z1: 0.06, color: CS_MAGE.coat, kind: 13 },
+  { x0: -0.065, y0: -0.6, z0: -0.065, x1: 0.065, y1: -0.5, z1: 0.065, color: CS_MAGE.white, kind: 5 },
+  { x0: -0.014, y0: -0.57, z0: 0.065, x1: 0.014, y1: -0.542, z1: 0.3, color: CS_MAGE.dark, kind: 5 },
+  { x0: -0.016, y0: -0.572, z0: 0.3, x1: 0.016, y1: -0.54, z1: 0.36, color: CS_MAGE.white, kind: 5 },
+];
+const CS_LEG_PARTS = [
+  { x0: -0.1, y0: -0.72, z0: -0.11, x1: 0.1, y1: 0, z1: 0.11, color: CS_MAGE.pants, kind: 5 },
+  { x0: -0.105, y0: -0.8, z0: -0.12, x1: 0.105, y1: -0.72, z1: 0.17, color: CS_MAGE.dark, kind: 5 },
+];
+const CS_ARM_AT = [-0.28, 1.4], CS_HIP_X = 0.11, CS_HIP_Y = 0.8; // (the left shoulder: x, y; the hips: ±x, y)
+const CS_ENEMY_HAND = [0.28, 1.39, 0.55]; // where its cards leave from (local)
+// What cards hit on an enemy (or a teammate): each part of it, turned the way it faces; the legs
+// and the swinging arm count where they swing.
 const CS_ENEMY_HITS = [
-  { x0: -0.28, y0: 0.83, z0: -0.1, x1: 0.28, y1: 1.55, z1: 0.1 },   // body
-  { x0: -0.13, y0: 1.58, z0: -0.1, x1: 0.13, y1: 1.92, z1: 0.1 },   // head
-  { x0: 0.28, y0: 1.28, z0: -0.06, x1: 0.36, y1: 1.44, z1: 0.5 },   // right arm
-  { x0: 0.29, y0: 1.42, z0: 0.34, x1: 0.45, y1: 1.47, z1: 0.56 },   // deck
-  { x0: -0.42, y0: 0.95, z0: -0.25, x1: -0.28, y1: 1.52, z1: 0.25 }, // left arm, as far as it swings
-  { x0: -0.2, y0: 0, z0: -0.3, x1: 0.2, y1: 0.83, z1: 0.3 },        // legs, as far as they swing
+  { x0: -0.22, y0: 0.8, z0: -0.13, x1: 0.22, y1: 1.42, z1: 0.14 },   // body (with its tails and bow tie)
+  { x0: -0.18, y0: 0.55, z0: -0.14, x1: 0.18, y1: 0.8, z1: -0.08 },  // tails
+  { x0: -0.13, y0: 1.44, z0: -0.13, x1: 0.13, y1: 1.72, z1: 0.14 },  // head
+  { x0: -0.18, y0: 1.72, z0: -0.18, x1: 0.18, y1: 1.98, z1: 0.18 },  // hat
+  { x0: 0.2, y0: 1.23, z0: -0.06, x1: 0.36, y1: 1.41, z1: 0.58 },    // right arm and deck
+  { x0: -0.35, y0: 0.8, z0: -0.3, x1: -0.21, y1: 1.4, z1: 0.3 },     // left arm, as far as it swings
+  { x0: -0.22, y0: 0, z0: -0.32, x1: 0.22, y1: 0.8, z1: 0.32 },      // legs, as far as they swing
 ];
 function csFoeHitboxes(e) {
   return CS_ENEMY_HITS.map(b => {
@@ -1172,9 +1259,9 @@ function csFoeHitboxes(e) {
   });
 }
 // Its body for bumping into (walking, and walls of cards standing up): a box round all of it.
-const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.92, z1: 0.34 }];
+const CS_ENEMY_HITBOX = [{ x0: -0.34, y0: 0, z0: -0.34, x1: 0.34, y1: 1.98, z1: 0.34 }];
 // The heads (an enemy's, the dummy's), for headshots: a hit whose line also goes through one.
-const CS_ENEMY_HEAD = { x0: -0.15, y0: 1.57, z0: -0.15, x1: 0.15, y1: 1.93, z1: 0.15 }; // (round its head card, whichever way it faces)
+const CS_ENEMY_HEAD = { x0: -0.17, y0: 1.44, z0: -0.17, x1: 0.17, y1: 1.98, z1: 0.17 }; // (round its head and hat, whichever way it faces)
 const CS_DUMMY_HEAD = { x0: -0.19, y0: 1.62, z0: -0.18, x1: 0.19, y1: 1.99, z1: 0.18 };
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
@@ -1514,6 +1601,9 @@ void main() {
     vec2 q = n.y > 0.5 ? vPos.xz : n.x > 0.5 ? vPos.zy : vPos.xy;
     float grid = max(line(q.x * 2.0, 0.04), line(q.y * 2.0, 0.04));
     c = mix(c, c * 0.74, grid);
+  } else if (vKind > 12.5 && vKind < 13.5) {
+    // Cloth in the wearer's side's color (uCard), shaded by the vertex color.
+    c = uCard * c;
   } else if (vKind > 7.5 && vKind < 8.5) {
     // Wood: planks.
     c *= 0.9 + 0.14 * hash(vec2(floor(vUv.x * 2.0), 3.0));
@@ -2030,7 +2120,7 @@ function csRender(box, api) {
   let combatPressed = false;  // F / the Boost button
   let combatCool = 0; // the combat boost's cooldown left
   const maxHp = () => CS_PLAYER_HP + (d.power === 'thick' ? 20 : 0);           // (Thick Deck)
-  // Your health as a row of cards, CS_HP_CARD health each (10 at 150): green while any of its
+  // Your health as a ribbon spread of cards, CS_HP_CARD health each (10 at 150): green while any of its
   // share is left, gray once it's gone. A card that changes flips over, turning to its new color
   // halfway, when it's edge on.
   const CS_HP_CARD = 15;
@@ -4199,8 +4289,8 @@ function csRender(box, api) {
       const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw));
       const swing = Math.sin(e.stride) * 0.6 * e.legs;
       items.push(['enemy', base, enemyColor_]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-CS_HIP_X, 0.83, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor_]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(CS_HIP_X, 0.83, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-CS_HIP_X, CS_HIP_Y, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(CS_HIP_X, CS_HIP_Y, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor_]);
       items.push(['arm', CS_MAT.chain(base, CS_MAT.translate(CS_ARM_AT[0], CS_ARM_AT[1], 0), CS_MAT.rotate(1, 0, 0, -swing * 0.8)), enemyColor_]); // (against its legs)
     }
     if (castle) for (const pk of d.packs) {
