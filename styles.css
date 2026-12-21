@@ -3369,7 +3369,7 @@ button.td-close {
 
 .cs-wrap {
   --hand-w: min(26%, 170px);
-  --held-w: min(calc(var(--hand-w) * 2.05), 30%); /* the hands' width: cards 3 times the old size (kept out of the middle) */
+  --held-w: min(calc(var(--hand-w) * 1.74), 25.5%); /* the hands' width: big cards, kept out of the middle */
   position: relative;
   width: 100%;
   height: min(70vh, 640px);
@@ -3664,7 +3664,7 @@ button.td-close {
 .cs-glove {
   position: relative;
   aspect-ratio: var(--deck-ratio);
-  margin-bottom: -73%; /* (held low: the arm runs on below the edge) */
+  margin-bottom: -60%; /* (held low: the arm runs on below the edge) */
   transform: rotate(5deg); /* (leaning out, away from the crosshair) */
   transform-origin: bottom right;
 }
@@ -3678,6 +3678,9 @@ button.td-close {
 }
 .cs-glove canvas:nth-child(2), .cs-glove canvas:nth-child(3) { filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.22)); }
 .cs-glove .cs-anchor { position: absolute; }
+/* A fan (the shotgun's and burst rifle's): each card placed and turned by script, about its bottom middle. */
+.cs-glove .cs-fan { position: absolute; inset: 0; filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.22)); }
+.cs-glove .cs-fan canvas { inset: auto; transform-origin: 50% 100%; }
 /* Cards flying from a deck into a hand (moved by script). */
 .cs-fly-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .cs-fly {
@@ -3903,15 +3906,15 @@ button.td-close {
 
 .cs-classes {
   display: grid;
-  grid-template-columns: repeat(2, 1fr); /* five classes: two a row, three with more room, all five on a wide screen */
+  grid-template-columns: repeat(2, 1fr); /* seven classes: two a row, four with more room, all seven on a wide screen */
   gap: 0.7rem;
   width: min(100%, 680px);
 }
 @media (min-width: 900px) {
-  .cs-classes { grid-template-columns: repeat(3, 1fr); width: min(100%, 860px); }
+  .cs-classes { grid-template-columns: repeat(4, 1fr); width: min(100%, 860px); }
 }
 @media (min-width: 1150px) {
-  .cs-classes { grid-template-columns: repeat(5, 1fr); width: min(100%, 1080px); }
+  .cs-classes { grid-template-columns: repeat(7, 1fr); width: min(100%, 1240px); }
 }
 
 #app .game button.cs-class {
@@ -4727,11 +4730,12 @@ button.td-close {
 .cs-lo-head .cs-round-timer { position: static; }
 .cs-loadout .cs-class-hint { margin: -0.3rem 0 0; }
 .cs-loadout .cs-class-note { display: none; }
-.cs-loadout .cs-classes { grid-template-columns: repeat(5, 1fr); width: 100%; gap: 0.5rem; }
-#app .game .cs-loadout button.cs-class { gap: 0.15rem; padding: 0.5rem 0.65rem; border-radius: 10px; }
-.cs-loadout .cs-class-name { font-size: 0.92rem; display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; }
+.cs-loadout .cs-classes { grid-template-columns: repeat(7, minmax(0, 1fr)); width: 100%; gap: 0.4rem; } /* (all seven in a row: narrow enough to fit) */
+#app .game .cs-loadout button.cs-class { gap: 0.15rem; padding: 0.45rem 0.5rem; border-radius: 10px; min-width: 0; }
+.cs-loadout .cs-class-name { font-size: 0.86rem; display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; }
 .cs-loadout .cs-kind { margin-left: 0; }
-.cs-loadout .cs-stat { font-size: 0.8rem; }
+.cs-loadout .cs-stat { font-size: 0.72rem; gap: 0.3rem; }
+.cs-loadout .cs-stat > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cs-lo-row { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 0.8rem; align-items: start; }
 .cs-lo-col { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
 .cs-loadout .cs-ability-title { margin: 0; font-size: 0.9rem; opacity: 0.85; }
@@ -4748,7 +4752,7 @@ button.td-close {
 @media (max-width: 760px) {
   .cs-loadout { gap: 0.45rem; }
   .cs-loadout .cs-class-hint, .cs-loadout .cs-lo-key { display: none; }
-  .cs-loadout .cs-classes { grid-template-columns: repeat(3, 1fr); gap: 0.35rem; }
+  .cs-loadout .cs-classes { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.35rem; }
   #app .game .cs-loadout button.cs-class { padding: 0.35rem 0.45rem; }
   .cs-loadout .cs-class-name { font-size: 0.8rem; }
   .cs-loadout .cs-stat { font-size: 0.7rem; gap: 0.2rem; }
@@ -4772,6 +4776,9 @@ button.td-close {
   .cs-loadout .cs-stat:nth-of-type(2) > span::before { content: 'Rate'; }
   .cs-loadout .cs-stat:nth-of-type(3) > span::before { content: 'Dmg'; }
   .cs-loadout .cs-stat:nth-of-type(4) > span::before { content: 'Head'; }
+  /* The classes: one row to swipe through sideways, three and a bit in view (all seven won't fit across). */
+  .cs-loadout .cs-classes { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+  #app .game .cs-loadout button.cs-class { flex: 0 0 calc((100% - 0.7rem) / 3.25); scroll-snap-align: start; } /* (the next one peeks in: there's more) */
   .cs-loadout .cs-stat strong { font-size: 0.72rem; }
   .cs-loadout .cs-powers .cs-ability-opt-key { display: none; } /* (the info underneath says what it does) */
   .cs-loadout { gap: 0.3rem; }

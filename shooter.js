@@ -63,8 +63,22 @@ const CS_CLASSES = [
   {
     id: 'counter', name: 'Card Counter', kind: 'Semi-auto', damage: 35, head: 50,
     interval: 0.3, auto: false, spread: 0.001, bloom: 0.004, maxSpread: 0.012, ads: 1.8,
-    ammo: 6, reload: 1.5, look: 'double',
-    note: 'A semi-auto rifle: one hard-hitting throw per click, precise, with a sniper\'s six cards before a reload.',
+    ammo: 12, reload: 1.5, look: 'double',
+    note: 'A semi-auto rifle: one hard-hitting throw per click, precise, with twelve throws before a reload.',
+  },
+  {
+    // (a shotgun: `pellets` cards at once, inside a cone `cone` radians wide around the aim)
+    id: 'pickup', name: 'Fifty-Two Pickup', kind: 'Shotgun', damage: 11, head: 14, pellets: 8, cone: 0.075,
+    interval: 0.85, auto: false, spread: 0, bloom: 0, maxSpread: 0, ads: 1.3,
+    ammo: 6, reload: 2.1, look: 'fan',
+    note: 'A shotgun: 8 cards fan out in your hand and all fly at once, 11 damage each. Deadly up close; far away, most miss. Six throws before a reload.',
+  },
+  {
+    // (a burst rifle: each click throws `burst` cards, `gap` s apart; `interval` is the wait after)
+    id: 'quads', name: 'Four of a Kind', kind: 'Burst', damage: 18, head: 25, burst: 4, gap: 0.07,
+    interval: 0.42, auto: false, spread: 0.002, bloom: 0.003, maxSpread: 0.012, ads: 1.6,
+    ammo: 24, reload: 1.6, look: 'fan',
+    note: 'A burst rifle: each click, a fan of 4 cards flies out one after another, 18 damage each, precise. Six bursts before a reload.',
   },
 ];
 const CS_MOVE_SPREAD = 0.015, CS_AIR_SPREAD = 0.03; // extra spread while moving / in the air
@@ -215,8 +229,8 @@ const CS_EYE = 1.6;       // eye height above the feet
 const CS_RADIUS = 0.35;   // how wide the player is
 const CS_STEP = 0.4;      // ledges this low are stepped up onto
 // Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
-// snappy (a jump is about 1 m high and lasts about 0.6 s).
-const CS_WALK = 8, CS_JUMP = 7.9, CS_GRAVITY = 26; // (a jump, or a double jump's second, rises about 1.2 m)
+// snappy (a jump lasts about 0.65 s).
+const CS_WALK = 8, CS_JUMP = 8.6, CS_GRAVITY = 26; // (a jump, or a double jump's second, rises about 1.4 m: one block, CS_BLOCK, is an easy jump up)
 const CS_STRAFE = 0.85; // moving sideways is a bit slower than forward and back
 // Crouching (C while standing still) and sliding (C while moving). A slide shoots you along the
 // way you were moving, fast at first and slowing down; you can't steer it. It ends by itself,
@@ -238,10 +252,10 @@ const CS_STEALER = {
   size: 48,        // the map runs from -48 to 48
   ground: 4,       // the three levels: the tunnels' floor is at 0, the ground at this height (the
   roof: 3.4,       //   tunnels' roofs are this high, under it), and the castle walls, towers and
-  wall: 9,         //   sky bridges are walked on at this height
+  wall: 10,        //   sky bridges are walked on at this height (6 m, four blocks, over the ground)
   // The stacks, toward the middle: in the big fort's yard, in the chamber under its north west
   // corner, and on top of its south east tower.
-  stacks: [{ x: 0, y: 4, z: 0, where: 'Ground' }, { x: -12, y: 0, z: -12, where: 'Tunnel' }, { x: 13, y: 9, z: 13, where: 'Wall' }],
+  stacks: [{ x: 0, y: 4, z: 0, where: 'Ground' }, { x: -12, y: 0, z: -12, where: 'Tunnel' }, { x: 13, y: 10, z: 13, where: 'Wall' }],
   // Where you and the enemies (re)appear: the spawn rooms of the two bases, in opposite corners.
   player: [{ x: -44.5, y: 4, z: 44.5 }, { x: -46.5, y: 4, z: 42 }, { x: -42, y: 4, z: 46.5 }, { x: -46.5, y: 4, z: 46.5 }, { x: -42, y: 4, z: 42 }],
   enemies: [{ x: 44.5, y: 4, z: -44.5 }, { x: 46.5, y: 4, z: -42 }, { x: 42, y: 4, z: -46.5 }, { x: 46.5, y: 4, z: -46.5 }, { x: 42, y: 4, z: -42 },
@@ -265,9 +279,9 @@ const CS_STEALER = {
 // side with more points when the time (3 or 5 minutes) runs out wins.
 const CS_CAPTURE = {
   flags: [
-    { x: 0, y: 4, z: 0, where: 'Yard' }, { x: -12, y: 0, z: -12, where: 'Tunnel' }, { x: 13, y: 9, z: 13, where: 'Tower' },
+    { x: 0, y: 4, z: 0, where: 'Yard' }, { x: -12, y: 0, z: -12, where: 'Tunnel' }, { x: 13, y: 10, z: 13, where: 'Tower' },
     { x: -24, y: 4, z: 20, where: 'West field' }, { x: 24, y: 4, z: -20, where: 'East field' },
-    { x: -38, y: 9, z: 4, where: 'West tower' }, { x: 38, y: 9, z: -4, where: 'East tower' },
+    { x: -38, y: 10, z: 4, where: 'West tower' }, { x: 38, y: 10, z: -4, where: 'East tower' },
   ],
   take: 6,
   rate: 1,
@@ -285,6 +299,24 @@ const csFlagTop = f => (f.y < 1 ? 2.1 : 2.9);
 // 6 castle stone (bricks), 7 earth (grass on top, dark stone at the sides), 8 wood (planks),
 // 12 Duel's gray blocks (a grid), 13 cloth in the wearer's side's color (the enemies' coats).
 // A box with `ghost` is solid to walk into but not drawn and not hit by cards.
+// Crate cover, from standard blocks (CS_BLOCK, each its own crate): mostly a stack three high,
+// sometimes a wall of them two wide, now and then a single low one (sometimes with a small crate
+// on top). `high` is the most blocks it can be (less under a low roof).
+const csCrateShape = (rnd, high = 3) => {
+  const k = rnd();
+  if (k < 0.55) return { w: 1, d: 1, h: high };
+  if (k < 0.8) { const alongX = rnd() < 0.5; return { w: alongX ? 2 : 1, d: alongX ? 1 : 2, h: high }; }
+  return { w: 1, d: 1, h: 1, small: rnd() < 0.4 };
+};
+// Builds shape `sh` with its middle at (x, z), standing on y; color() gives each crate's color.
+function csCrates(box, color, x, y, z, sh) {
+  const B = CS_BLOCK, x0 = x - sh.w * B / 2, z0 = z - sh.d * B / 2;
+  for (let i = 0; i < sh.w; i++) for (let j = 0; j < sh.d; j++) for (let k = 0; k < sh.h; k++) {
+    box(x0 + i * B, y + k * B, z0 + j * B, x0 + (i + 1) * B, y + (k + 1) * B, z0 + (j + 1) * B, color(), 1);
+  }
+  if (sh.small) box(x - 0.45, y + B, z - 0.45, x + 0.45, y + B + 0.9, z + 0.45, color(), 1);
+}
+
 function csWorld(accent, { dummy = true, mode = null } = {}) {
   if (mode === 'stealer' || mode === 'capture' || mode === 'tdm') return csStealerWorld(accent, mode);
   if (mode === 'fight') return csDuelWorld(accent);
@@ -310,7 +342,7 @@ function csWorld(accent, { dummy = true, mode = null } = {}) {
   for (let i = 0; i < 8; i++) {
     const a = i / 8 * Math.PI * 2 + Math.PI / 8, r = 15;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    box(x - 0.5, 0, z - 0.5, x + 0.5, 5, z + 0.5, pillar, 2);
+    box(x - 0.75, 0, z - 0.75, x + 0.75, 3 * CS_BLOCK, z + 0.75, pillar, 2); // (a block wide, three high)
   }
 
   // A low stage in the middle of each side to climb onto.
@@ -321,145 +353,98 @@ function csWorld(accent, { dummy = true, mode = null } = {}) {
     box(x - hw * 0.5, 0.35, z - hd * 0.5, x + hw * 0.5, 0.7, z + hd * 0.5, [0.48, 0.45, 0.47], 2);
   }
 
-  // Crates, singly and in stacks, kept away from where the player starts and the line to the dummy.
+  // Crate cover (standard blocks, see csCrates), kept away from where the player starts and the line to the dummy.
   const crate = () => { const t = 0.85 + rnd() * 0.2; return [0.66 * t, 0.50 * t, 0.32 * t]; };
-  const clear = (x, z, s) => solids.every(b => x + s < b.x0 - 0.8 || x - s > b.x1 + 0.8 || z + s < b.z0 - 0.8 || z - s > b.z1 + 0.8);
+  const clear = (x, z, hx, hz) => solids.every(b => x + hx < b.x0 - 0.8 || x - hx > b.x1 + 0.8 || z + hz < b.z0 - 0.8 || z - hz > b.z1 + 0.8);
   let placed = 0;
   for (let tries = 0; placed < 26 && tries < 600; tries++) {
     const x = (rnd() * 2 - 1) * (A - 3), z = (rnd() * 2 - 1) * (A - 3);
-    const s = 0.5 + Math.floor(rnd() * 3) * 0.25; // half size 0.5, 0.75 or 1
-    if (Math.hypot(x, z) < 5 || (Math.abs(x) < 2.5 && z < 6 && z > -7) || !clear(x, z, s)) continue;
-    if (Math.hypot(x, z - 22) < 3.5 || Math.hypot(x, z + 22) < 3.5) continue; // (the old Fight spots: kept, so Test's arena stays the same)
-    box(x - s, 0, z - s, x + s, s * 2, z + s, crate(), 1);
-    if (rnd() < 0.35) { // a smaller crate on top
-      const t = s * 0.6, ox = (rnd() - 0.5) * (s - t), oz = (rnd() - 0.5) * (s - t);
-      box(x + ox - t, s * 2, z + oz - t, x + ox + t, s * 2 + t * 2, z + oz + t, crate(), 1);
-    }
+    const sh = csCrateShape(rnd), hx = sh.w * CS_BLOCK / 2, hz = sh.d * CS_BLOCK / 2, s = Math.max(hx, hz);
+    if (Math.hypot(x, z) < 5 || (Math.abs(x) < 2.5 + s && z < 6 && z > -7) || !clear(x, z, hx, hz)) continue;
+    if (Math.hypot(x, z - 22) < 3.5 || Math.hypot(x, z + 22) < 3.5) continue; // (the old Fight spots: kept clear)
+    csCrates(box, crate, x, 0, z, sh);
     placed++;
   }
   solids.size = A;
   return solids;
 }
 
-// Duel's arena: a 64 x 64 m field of tall gray grid cover (kind 12) on two levels. On the ground,
-// blocks, walls, pillars and roofs on pillars (to walk under) make winding lanes you can't see far
-// down, with a slit here and there in a wall to catch a glimpse through. Their tops, T high (about
-// a castle wall, out of reach of a double jump from the ground), are a second dueling ground:
-// platforms, wall tops as bridges, roofs, and taller pillars and waist-high walls up there for
-// cover. Up top, short jumps cross most gaps. To get up: step blocks (STEP high: a double jump
-// from one reaches the top), a few rare stepped ramps (the only way up for bots), or a Dash or
-// Magic Jump. Both halves are the same, turned half way round; each end keeps a clear strip to
-// spawn in (see csDuelSpot).
+// Duel's arena: a 63 x 63 m field built from standard blocks (CS_BLOCK: 1.5 m, the medium crate;
+// one is an easy jump up). Cover is shapes of blocks three high (T, 4.5 m): O's (with an arched
+// door), L's, H's, T's, U's, pluses, Z's, tables (a top on four legs, to walk under or stand on),
+// walls with windows to catch a glimpse through, and tall pillars; with single low blocks here and
+// there. Their tops are a second dueling ground, with blocks on top here and there for cover up
+// there (a jump of two blocks or less crosses most gaps). To get up: step blocks (one block high:
+// a double jump from one reaches the top), two rare stepped ramps (the only way up for bots), or a
+// Dash or Magic Jump. Both halves are the same, turned half way round; each end keeps a clear strip
+// to spawn in (see csDuelSpot). Everything sits on the block grid, so the shader's seams (every
+// 1.5 m) fall where blocks meet.
+const CS_BLOCK = 1.5;
+// The player's half, a block a character, from the back (row 20, where you start) to the middle
+// (row 0); columns run from x = -31.5 (left) to 31.5. The enemies' half is this turned round.
+//   # cover, 3 blocks high      @ a platform, 3 high      ^ cover with a block on top (4 high)
+//   P a tall pillar, 4 high     n a table top or arch (just the top block, to walk under)
+//   w a window (the middle block left out)   o low cover, 1 block   s a step block, 1 block
+//   R a ramp (built on its own)  . open
+const CS_DUEL_ROWS = [
+    '..........................................', // 20
+    '..o.#....RR...............................', // 19
+    '....###..RR.....................#.....o...', // 18
+    '.........RR...................###.........', // 17
+    '.#nn#....RR.....oo.........o.....s^###....', // 16
+    '.nnnn....@@@......................#..#....', // 15
+    '.nnnn....@@@......................#..#....', // 14
+    '.#nn#.....................#..o....#..#....', // 13
+    '............###^s...oo....#...R...........', // 12
+    '............#.............#...R..#......P.', // 11
+    '..##.o......#...##.....s##^##.R..#........', // 10
+    '..##.o......#.................R.....P.....', // 9
+    '..................##w#w##.....#.#.........', // 8
+    '...P..........................#.#..s#.....', // 7
+    '......####.......#...........s#^#...#.....', // 6
+    '.....s#..n...o.s###...........#.#...w.....', // 5
+    '......#..#.......#.....P......#.#...#.....', // 4
+    '......^###.............................##.', // 3
+    '.P............##.#...............o.....#..', // 2
+    '...........P.......#nn#....P..........##..', // 1
+    '..................snnnn...................', // 0
+].reverse();
 function csDuelWorld(accent) {
-  const A = 32, T = 4, STEP = 2, WALL_H = 8;
+  const B = CS_BLOCK, A = 21 * B, T = 3 * B, WALL_H = 8;
   const solids = [];
   const box = (x0, y0, z0, x1, y1, z1, color) => solids.push({ x0, y0, z0, x1, y1, z1, color, kind: 12 });
-  const wallC = [0.36, 0.34, 0.35], topC = [0.46, 0.44, 0.45], tallC = [0.52, 0.50, 0.51], lowC = [0.58, 0.56, 0.57], stepC = [0.42, 0.40, 0.41], roofC = [0.40, 0.38, 0.39];
+  // A box in the player's half and its twin turned round into the enemies' half.
+  const pair = (x0, y0, z0, x1, y1, z1, color) => { box(x0, y0, z0, x1, y1, z1, color); box(-x1, y0, -z1, -x0, y1, -z0, color); };
+  const wallC = [0.36, 0.34, 0.35], topC = [0.46, 0.44, 0.45], tallC = [0.52, 0.50, 0.51], lowC = [0.58, 0.56, 0.57], stepC = [0.42, 0.40, 0.41], roofC = [0.40, 0.38, 0.39], pillarC = [0.48, 0.46, 0.47];
   // The outer walls (too high to get over).
   box(-A - 1, 0, -A - 1, A + 1, WALL_H, -A, wallC);
   box(-A - 1, 0, A, A + 1, WALL_H, A + 1, wallC);
   box(-A - 1, 0, -A, -A, WALL_H, A, wallC);
   box(A, 0, -A, A + 1, WALL_H, A, wallC);
-  // A block given by its middle and size, from y0 up h, in the player's half; and the same turned
-  // round into the enemies' half (or not, with once: for things in the middle, which are their
-  // own twin).
-  const pair = (x, z, w, d, h, color, y0 = 0, once = false) => {
-    box(x - w / 2, y0, z - d / 2, x + w / 2, y0 + h, z + d / 2, color);
-    if (!once) box(-x - w / 2, y0, -z - d / 2, -x + w / 2, y0 + h, -z + d / 2, color);
+  // What each character stands for: its boxes, [from, to] in blocks and a color.
+  const parts = {
+    '#': [[0, 3, tallC]], '@': [[0, 3, topC]], '^': [[0, 3, tallC], [3, 4, lowC]], P: [[0, 4, pillarC]],
+    n: [[2, 3, roofC]], w: [[0, 1, tallC], [2, 3, tallC]], o: [[0, 1, lowC]], s: [[0, 1, stepC]],
   };
-  const block = (x, z, w, d, once) => pair(x, z, w, d, T, topC, 0, once);       // a platform, T high
-  const pillar = (x, z, h = T) => pair(x, z, 1, 1, h, tallC);                // (taller ones are cover up top too)
-  const step = (x, z) => pair(x, z, 1.4, 1.4, STEP, stepC);                   // to double jump up from
-  const low = (x, z, w, d, y0 = 0) => pair(x, z, w, d, 1, lowC, y0);          // waist-high cover
-  const stub = (x, z) => pair(x, z, 1, 1, 1.8, tallC, T);                    // chest-high cover up top
-  // A wall 1.2 m thick (wide enough to walk along on top), `len` long along x (or z), T high;
-  // with a slit, a 0.5 m gap in the middle to see (and throw) through.
-  const wall = (x, z, len, alongX, slit) => {
-    const [w, d] = alongX ? [len, 1.2] : [1.2, len];
-    if (!slit) { pair(x, z, w, d, T, tallC); return; }
-    const half = (len - 0.5) / 2, off = (len + 0.5) / 4;
-    if (alongX) { pair(x - off, z, half, 1.2, T, tallC); pair(x + off, z, half, 1.2, T, tallC); }
-    else { pair(x, z - off, 1.2, half, T, tallC); pair(x, z + off, 1.2, half, T, tallC); }
-  };
-  // A square roof s across, its top at T, on four pillars: walk under it or stand on it.
-  const roof = (x, z, s, once) => {
-    pair(x, z, s, s, 0.4, roofC, T - 0.4, once);
-    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) pair(x + a * (s / 2 - 0.4), z + b * (s / 2 - 0.4), 0.8, 0.8, T - 0.4, tallC, 0, once);
-  };
-  // A ramp: 16 steps 0.25 m high and 0.4 m deep (6.4 m long, gentle enough for anyone to walk
-  // up), from x0 to x1 wide, starting at a platform's edge z = from and going down along dir.
+  // Each row's runs of the same character, as one box each.
+  CS_DUEL_ROWS.forEach((row, r) => {
+    for (let c = 0; c < row.length;) {
+      let e = c;
+      while (e + 1 < row.length && row[e + 1] === row[c]) e++;
+      for (const [y0, y1, color] of parts[row[c]] || []) pair((c - 21) * B, y0 * B, r * B, (e - 20) * B, y1 * B, (r + 1) * B, color);
+      c = e + 1;
+    }
+  });
+  // A ramp: 12 steps 0.375 m high and 0.5 m deep (6 m, four blocks long: gentle enough for anyone to
+  // walk up), from x0 to x1 wide, starting at a platform's edge z = from and going down along dir.
   const ramp = (x0, x1, from, dir) => {
-    for (let k = 0; k < 16; k++) {
-      const za = from + dir * 0.4 * k, zb = from + dir * 0.4 * (k + 1);
-      pair((x0 + x1) / 2, (za + zb) / 2, x1 - x0, 0.4, Math.round((T - 0.25 * k) * 100) / 100, stepC);
+    for (let k = 0; k < 12; k++) {
+      const za = from + dir * 0.5 * k, zb = from + dir * 0.5 * (k + 1);
+      pair(x0, 0, Math.min(za, zb), x1, T - 0.375 * k, Math.max(za, zb), stepC);
     }
   };
-
-  // The middle: a big roof, shared by both halves, with a step block on each side of it.
-  roof(0, 0, 8, true);
-  step(5, 0);
-  wall(14, 1, 6, true);
-  block(-22, 0, 4, 4);
-  pillar(7.5, -2.5, 5.5);
-  low(-10.5, 2.5, 2.4, 0.6);
-
-  // The back: two big platforms, each with a ramp up from the back, a waist-high wall on top
-  // along its front, and a wall out toward the middle whose top is a bridge (ending a short jump
-  // from the roof in the middle of this half).
-  block(-20, 19, 8, 6);
-  ramp(-22, -20.5, 22, 1);
-  low(-20, 16.6, 3, 0.6, T);
-  step(-17.5, 23);
-  wall(-11, 20.5, 10, true, true);     // (from x -16 to -6, against the platform)
-  block(19, 17, 6, 9);
-  low(19, 13.1, 4, 0.6, T);
-  stub(20.5, 20);
-  step(15.2, 19);
-  wall(11, 14, 10, true);              // (from x 6 to 16, against the platform)
-  // The roof in the middle of this half, with the other ramp, up from the back.
-  roof(0, 16, 7);
-  ramp(-1, 1, 19.5, 1);
-  // The middle of the half.
-  block(-7, 8, 5, 5);
-  step(-3.6, 9);
-  block(11, 6, 4, 6);
-  step(8.2, 4.4);
-  low(11, 3.6, 3, 0.6, T);
-  wall(-17, 8, 8, false, true);
-  wall(24, 6, 6, false);
-  roof(-26, 9, 6);
-  step(-23, 12.8);
-  block(28, 14, 4, 4);
-  step(25.3, 14);
-  pillar(-14, 9);
-  pillar(4, 9, 5.5);
-  pillar(-2, 4.5);
-  block(18.5, 7, 3, 3);
-  block(29.5, 8, 3, 4);
-  block(-9, 15, 3, 3);
-  block(-11, 26, 4, 3);
-  wall(9, 24, 8, true, true);
-  wall(29, 19.25, 6.5, false);     // (against the back of the block at x 28)
-  wall(-29, 18, 5, false);
-  // Cover up top: waist-high walls and chest-high stubs on the platforms and roofs.
-  stub(-22.5, 20.5);
-  stub(0, 16);
-  stub(-22, 0);
-  stub(18.5, 7);
-  stub(-5.3, 9.7);
-  low(-7, 6.1, 2.4, 0.6, T);
-  low(2, -1.5, 0.6, 2.4, T);         // (on the middle roof, and its twin across)
-  low(28, 12.6, 2.4, 0.6, T);
-  low(-9, 14, 2.4, 0.6, T);
-  low(-27.5, 9, 0.6, 2.4, T);
-  // Waist-high cover on the ground.
-  low(-13.5, 15, 2.4, 0.6);
-  low(5, 23, 3, 0.6);
-  low(14.5, 10, 0.6, 2.4);
-  low(-27, 22, 2.4, 0.6);
-  low(27, 24, 0.6, 2.4);
-  low(-4, 24, 2.4, 0.6);
-  low(-13.5, 3.5, 0.6, 2.4);
+  ramp(-18, -15, 24, 1);      // up to the platform at the back, from behind it
+  ramp(13.5, 15, 13.5, 1);    // up to the H, from behind it
   return Object.assign(solids, { size: A });
 }
 
@@ -688,25 +673,23 @@ function csStealerWorld(accent, mode = 'stealer') {
     box(x - 1.3, y + S.dais, z - 1.7, x + 1.3, y + S.dais + CS_STACK_H, z + 1.7, towerC, 6, { hidden: true, stack: i }); // (taken out once stolen)
   });
 
-  // Crates for cover: a few in the chamber, more on the ground, kept off stairwells, holes,
-  // gates and ladders.
+  // Crates for cover (standard blocks, see csCrates): a few in the chamber (two high, under its
+  // roof), more on the ground, kept off stairwells, holes, gates and ladders.
   let seed = 11;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const crateC = () => { const t = 0.85 + rnd() * 0.2; return [0.66 * t, 0.50 * t, 0.32 * t]; };
-  const crate = (x, y, z, s) => box(x - s, y, z - s, x + s, y + s * 2, z + s, crateC(), 1);
-  [[-16.5, -16.5], [-7.5, -13.5], [-13.5, -7.5]].forEach(([x, z]) => crate(x, 0, z, 0.5));
-  const free = (x, z, s) => {
+  [[-16.5, -16.5], [-7.5, -13.5], [-13.5, -7.5]].forEach(([x, z]) => csCrates(box, crateC, x, 0, z, { w: 1, d: 1, h: 2 }));
+  const free = (x, z, hx, hz) => {
     if (gates.some(([gx, gz]) => Math.hypot(gx - x, gz - z) < 5.5) || ladders.some(l => Math.hypot(l.fx - x, l.fz - z) < 2.5)) return false;
     if (S.player.concat(S.enemies).some(p => Math.hypot(p.x - x, p.z - z) < 6)) return false;
-    for (let gx = x - s - 1.5; gx <= x + s + 1.5; gx += 0.5) for (let gz = z - s - 1.5; gz <= z + s + 1.5; gz += 0.5) if (isOpen(gx, gz)) return false;
-    return solids.every(b => b.y1 <= G + 0.01 || b.y0 >= G + 3 || x + s < b.x0 - 1.2 || x - s > b.x1 + 1.2 || z + s < b.z0 - 1.2 || z - s > b.z1 + 1.2);
+    for (let gx = x - hx - 1.5; gx <= x + hx + 1.5; gx += 0.5) for (let gz = z - hz - 1.5; gz <= z + hz + 1.5; gz += 0.5) if (isOpen(gx, gz)) return false;
+    return solids.every(b => b.y1 <= G + 0.01 || b.y0 >= G + 3 * CS_BLOCK + 0.1 || x + hx < b.x0 - 1.2 || x - hx > b.x1 + 1.2 || z + hz < b.z0 - 1.2 || z - hz > b.z1 + 1.2);
   };
   for (let placed = 0, tries = 0; placed < 48 && tries < 3000; tries++) {
     const x = (rnd() * 2 - 1) * (A - 3), z = (rnd() * 2 - 1) * (A - 3);
-    const s = 0.5 + Math.floor(rnd() * 3) * 0.25;
-    if (!free(x, z, s)) continue;
-    crate(x, G, z, s);
-    if (rnd() < 0.3) { const t = s * 0.6; box(x - t, G + s * 2, z - t, x + t, G + s * 2 + t * 2, z + t, crateC(), 1); }
+    const sh = csCrateShape(rnd);
+    if (!free(x, z, sh.w * CS_BLOCK / 2, sh.d * CS_BLOCK / 2)) continue;
+    csCrates(box, crateC, x, G, z, sh);
     placed++;
   }
 
@@ -722,7 +705,7 @@ function csStealerWorld(accent, mode = 'stealer') {
 // room barriers let it through. Built once per round.
 const CS_NAV_R = 0.45; // a little wider than a body, so routes keep off walls
 function csNavBuild(solids, team) {
-  const A = solids.size, N = 2 * A - 1, R = CS_NAV_R, H = CS_EYE + 0.1;
+  const A = solids.size, Ai = Math.floor(A), N = 2 * Ai - 1, R = CS_NAV_R, H = CS_EYE + 0.1; // (spots on whole meters, even when the map's size isn't)
   const boxes = solids.filter(b => b.pass !== team);
   const C = 2, M = Math.ceil(2 * A / C), cells = Array.from({ length: M * M }, () => []);
   const ci = v => { const i = Math.floor((v + A) / C); return i < 0 ? 0 : i >= M ? M - 1 : i; };
@@ -751,7 +734,7 @@ function csNavBuild(solids, team) {
   const nodes = [], cols = [];
   for (let i = 0; i < N; i++) {
     for (let j = 0; j < N; j++) {
-      const x = i + 1 - A, z = j + 1 - A, here = [];
+      const x = i + 1 - Ai, z = j + 1 - Ai, here = [];
       const ys = new Set([0]);
       for (const b of near(x, z)) if (hits(b, x, z)) ys.add(b.y1);
       for (const y of ys) {
@@ -763,7 +746,7 @@ function csNavBuild(solids, team) {
     }
   }
   const col = (x, z) => {
-    const i = Math.round(x) - 1 + A, j = Math.round(z) - 1 + A;
+    const i = Math.round(x) - 1 + Ai, j = Math.round(z) - 1 + Ai;
     return i < 0 || j < 0 || i >= N || j >= N ? [] : cols[i * N + j];
   };
   for (const n of nodes) {
@@ -1627,8 +1610,8 @@ void main() {
     c = c * (1.0 - 0.12 * plank);
     c = mix(c, c * 0.6, max(frame, brace));
   } else if (vKind < 2.5) {
-    // Walls and pillars: faint bands every meter.
-    c = c * (1.0 - 0.08 * line(vPos.y, 0.02));
+    // Walls and pillars: faint bands every block (1.5 m).
+    c = c * (1.0 - 0.1 * line(vPos.y / 1.5, 0.014));
   } else if (vKind < 3.5) {
     // Target: red and cream rings.
     float r = distance(vUv, vec2(0.5)) * 2.0;
@@ -1653,11 +1636,14 @@ void main() {
     // Grass, in patches of slightly different shades.
     c *= 0.9 + 0.07 * hash(floor(vPos.xz * 0.5)) + 0.07 * hash(floor(vPos.xz * 1.7));
   } else if (vKind > 11.5 && vKind < 12.5) {
-    // Duel's blocks: gray, with a grid every half meter, like the floor's.
+    // Duel's blocks: gray, with a faint grid every half meter and a seam where blocks meet (every
+    // 1.5 m, CS_BLOCK: the map is built on that grid).
     vec3 n = abs(vNrm);
     vec2 q = n.y > 0.5 ? vPos.xz : n.x > 0.5 ? vPos.zy : vPos.xy;
     float grid = max(line(q.x * 2.0, 0.04), line(q.y * 2.0, 0.04));
-    c = mix(c, c * 0.74, grid);
+    float seam = max(line(q.x / 1.5, 0.018), line(q.y / 1.5, 0.018));
+    c = mix(c, c * 0.84, grid);
+    c = mix(c, c * 0.55, seam);
   } else if (vKind > 12.5 && vKind < 13.5) {
     // Cloth in the wearer's side's color (uCard), shaded by the vertex color.
     c = uCard * c;
@@ -1809,27 +1795,28 @@ function csPaintCardBack(ctx, x, y, accentHex) {
 // the end) coming up from the bottom of the screen, holding cards in front of them. The cards are
 // pixel art given depth by running each card's bottom edge pixels on down (shaded darker, a
 // little darker every other row, like the edges of stacked cards). A deck's depth is how many
-// cards are left (setDeck); `held` is the cards of the next throw (one, two fanned, or the
-// sniper's stack, run deep), shown or not (show, throwHeld). Both for the SMG's half decks.
+// cards are left (setDeck); `held` is the cards of the next throw (one, two fanned, or a stack
+// run that deep), shown or not (show, throwHeld). Both for the SMG's half decks.
 // Drawn small, in art pixels, and scaled up crisp. anchor('top') is the deck's top card, where
 // cards fly off; anchor('held') where they land.
 const CS_HAND_W = 30, CS_HAND_H = 72, CS_DECK_DEPTH = 10; // (art pixels; a full deck's depth)
-function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
+function csHandArt(accentHex, { deck = false, held = 0, fan = false } = {}) {
   const W = CS_HAND_W, H = CS_HAND_H, CW = CS_CARD_W, CH = CS_CARD_H;
   const canvas = (w = W, hgt = H) => { const c = document.createElement('canvas'); c.width = w; c.height = hgt; return c; };
-  // One card back, and the colors of its bottom row (what runs down for depth).
+  // One card back, and the colors of its bottom edge: the white border row (what runs down for
+  // depth) and the dark outline under it (which closes it off at the bottom).
   const face = canvas(CW, CH);
   csPaintCardBack(face.getContext('2d'), 0, 0, accentHex);
-  const edge = face.getContext('2d').getImageData(0, CH - 1, CW, 1).data;
+  const edge = face.getContext('2d').getImageData(0, CH - 2, CW, 1).data, rim = face.getContext('2d').getImageData(0, CH - 1, CW, 1).data;
   // A card at (x, y) with `depth` rows of its edge under it.
   const card = (ctx, x, y, depth) => {
     if (depth > 0) {
       const img = ctx.createImageData(CW, depth);
       for (let r = 0; r < depth; r++) {
-        const k = r === 0 ? 0.8 : r % 2 ? 0.7 : 0.64;
+        const last = r === depth - 1, src = last ? rim : edge, k = last ? 1 : r % 2 ? 0.66 : 0.8; // (card edges in two grays, the outline last)
         for (let i = 0; i < CW; i++) {
           const o = (r * CW + i) * 4;
-          img.data[o] = edge[i * 4] * k; img.data[o + 1] = edge[i * 4 + 1] * k; img.data[o + 2] = edge[i * 4 + 2] * k; img.data[o + 3] = edge[i * 4 + 3];
+          img.data[o] = src[i * 4] * k; img.data[o + 1] = src[i * 4 + 1] * k; img.data[o + 2] = src[i * 4 + 2] * k; img.data[o + 3] = src[i * 4 + 3];
         }
       }
       const tmp = canvas(CW, depth); tmp.getContext('2d').putImageData(img, 0, 0);
@@ -1847,7 +1834,18 @@ function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
   const [hx, hy] = deck ? [7, 3] : [4, 7];                    // the caught cards' (with a deck: up and right of it)
   const holdY = deck ? dy + CH - 6 : hy + CH - 6;             // where the hand reaches up to, behind the cards
   const armC = canvas(), deckC = canvas(), heldC = canvas();
-  if (held) pile(heldC.getContext('2d'), hx, hy, held);
+  if (held && !fan) pile(heldC.getContext('2d'), hx, hy, held);
+  // Fanned (the shotgun's and burst rifle's): each caught card its own, turned about the bottom
+  // middle, spread out from the middle (the front card is the last).
+  const spreadDeg = Math.min(64, 9 * (held - 1)), angle = i => (held > 1 ? -spreadDeg / 2 + i * spreadDeg / (held - 1) : 0);
+  const fanEl = document.createElement('div'), fanCards = [];
+  fanEl.className = 'cs-fan';
+  const fanCard = () => {
+    const c = canvas(CW, CH + 1); card(c.getContext('2d'), 0, 0, 1);
+    Object.assign(c.style, { left: `${hx / W * 100}%`, top: `${hy / H * 100}%`, width: `${CW / W * 100}%`, height: `${(CH + 1) / H * 100}%` });
+    return c;
+  };
+  if (fan) for (let i = 0; i < held; i++) { const c = fanCard(); c.style.transform = `rotate(${angle(i)}deg)`; fanCards.push(c); fanEl.append(c); }
   // The arm, behind the cards: a white glove block, then the sleeve (a lighter cuff row at its top),
   // each lit on the left and shaded on the right.
   {
@@ -1870,10 +1868,18 @@ function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
     return a;
   };
   // (the caught cards' anchor covers all of them: the same size as heldCopy)
-  const fan = held === 2 ? 3 : 0, heldW = CW + fan, heldH = CH + (held > 2 ? held : 1) + fan;
-  const topA = anchor(dx, dy, CW, CH), heldA = anchor(hx, hy - fan, heldW, heldH);
-  el.append(armC, deckC, heldC, topA, heldA);
-  let depth = null, shown = !!held;
+  const lift = held === 2 && !fan ? 3 : 0, heldW = CW + lift, heldH = CH + (held > 2 ? held : 1) + lift;
+  const topA = anchor(dx, dy, CW, CH), heldA = anchor(hx, hy - lift, heldW, heldH);
+  el.append(armC, deckC, heldC, fanEl, topA, heldA);
+  let depth = null, shown = !!held, vis = fan ? held : 0; // (vis: how many of a fan are still in hand)
+  const setFan = n => { vis = n; fanCards.forEach((c, i) => { c.getAnimations().forEach(a => a.cancel()); c.style.visibility = i < n ? '' : 'hidden'; }); };
+  // A copy of fanned card i flicking off up and away (the card itself is hidden at once).
+  const flickFan = i => {
+    if (still()) return;
+    const c = fanCard(); c.className = 'cs-fan-flick'; fanEl.append(c);
+    c.animate([{ transform: `rotate(${angle(i)}deg)`, opacity: 1 }, { transform: `translate(-30%, -90%) rotate(${angle(i) - 30}deg) scale(0.5)`, opacity: 0 }],
+      { duration: 160, easing: 'steps(4, end)' }).onfinish = () => c.remove();
+  };
   const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   return {
     el, held,
@@ -1889,10 +1895,34 @@ function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
     },
     anchor: which => (which === 'top' ? topA : heldA),
     // The caught cards: shown (they've landed) or not (thrown, the next still on its way).
-    show(on) { if (!held) return; shown = on; heldC.style.visibility = on ? '' : 'hidden'; },
+    show(on) { if (!held) return; shown = on; if (fan) setFan(on ? held : 0); else heldC.style.visibility = on ? '' : 'hidden'; },
+    // A fan coming into the hand: 'pop' (the cards pop up from below, fanning out from the middle
+    // outward: the shotgun's) or 'spread' (they came over as a stack, and spread into a fan: the
+    // burst rifle's).
+    fanIn(how) {
+      if (!fan) { this.show(true); return; }
+      shown = true; setFan(held);
+      if (still()) return;
+      fanCards.forEach((c, i) => {
+        const from = how === 'pop' ? 'translateY(85%) rotate(0deg) scale(0.9)' : 'rotate(0deg)';
+        const delay = how === 'pop' ? Math.abs(i - (held - 1) / 2) * 28 : 0;
+        c.animate([{ transform: from, opacity: how === 'pop' ? 0 : 1 }, { transform: `rotate(${angle(i)}deg)`, opacity: 1 }],
+          { duration: how === 'pop' ? 150 : 130, delay, easing: 'ease-out', fill: 'backwards' });
+      });
+    },
+    // One card off the front of a fan (a burst's next).
+    throwOne() {
+      if (!fan || vis <= 0) return;
+      const i = vis - 1;
+      fanCards[i].getAnimations().forEach(a => a.cancel());
+      fanCards[i].style.visibility = 'hidden'; vis = i;
+      if (!vis) shown = false;
+      flickFan(i);
+    },
     // Throwing them: they flick off up and away.
     throwHeld() {
       if (!held || !shown) return;
+      if (fan) { const n = vis; setFan(0); shown = false; for (let i = 0; i < n; i++) flickFan(i); return; }
       this.show(false);
       if (still()) return;
       const c = canvas(); c.getContext('2d').drawImage(heldC, 0, 0); c.className = 'cs-flick';
@@ -1901,7 +1931,7 @@ function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
         { duration: 180, easing: 'steps(4, end)' }).onfinish = () => c.remove();
     },
     // A copy of the caught cards, to fly in (the same size as anchor('held')).
-    heldCopy() { const c = canvas(heldW, heldH); pile(c.getContext('2d'), 0, fan, held || 1); return c; },
+    heldCopy() { const c = canvas(heldW, heldH); pile(c.getContext('2d'), 0, lift, held || 1); return c; },
   };
 }
 
@@ -1965,6 +1995,16 @@ const CS_SFX = (() => {
       hiss(t, 0.16, 'bandpass', 3400 * k, 650 * k, 1.3, voice(t, 0.012, 2.4 * level, 0.15, pan));       // whoosh
       hiss(t, 0.03, 'highpass', 2600, 2600, 0.7, voice(t, 0.001, 1.8 * level, 0.028, pan));              // snap
       tone(t, 0.11, 'sine', 160 * k / Math.sqrt(heavy), 52, voice(t, 0.004, 1.3 * level * heavy, 0.1, pan)); // thump
+      // The sniper's (heavy past 1.5): louder and heavier, with a long fade: a deep boom, a slower
+      // whoosh, a crack on top, and a low rumble trailing off.
+      const big = Math.min(1, Math.max(0, (heavy - 1.5) / 0.7));
+      if (big > 0) {
+        tone(t, 0.55, 'sine', 110 * k, 30, voice(t, 0.006, 2.6 * level * big, 0.6, pan));                 // boom
+        tone(t, 0.3, 'triangle', 70 * k, 38, voice(t, 0.01, 0.9 * level * big, 0.35, pan));               //   its body
+        hiss(t, 0.45, 'bandpass', 1800 * k, 260, 0.9, voice(t, 0.02, 1.8 * level * big, 0.45, pan));     // slower whoosh
+        hiss(t, 0.04, 'highpass', 1800, 1800, 0.8, voice(t, 0.001, 1.6 * level * big, 0.05, pan));        // crack
+        hiss(t + 0.05, 0.9, 'lowpass', 500, 90, 0.7, voice(t + 0.05, 0.08, 1.4 * level * big, 0.85, pan)); // rumble, trailing off
+      }
     },
     hit(head = false) {
       if (!ready()) return;
@@ -1987,6 +2027,40 @@ const CS_SFX = (() => {
       const t = ac.currentTime, k = vary();
       tone(t, 0.2, 'sine', 95 * k, 38, voice(t, 0.004, 1.8, 0.2));
       hiss(t, 0.18, 'lowpass', 420, 160, 0.9, voice(t, 0.004, 2.2, 0.16));
+    },
+    // A knockout you made: a rising arpeggio that grows with your streak (1 to 5). Each one is a
+    // step higher in key with one more note; the third adds a held chord, the fourth low brass,
+    // and the fifth a full fanfare: a brass chord swelling open, a timpani boom, a shimmer and a
+    // cymbal. It gets richer, not much louder. (Starts just after the hit's thud.)
+    kill(n = 1) {
+      if (!ready()) return;
+      n = Math.max(1, Math.min(5, Math.round(n)));
+      const t0 = ac.currentTime + 0.05, root = 523.25 * Math.pow(2, (n - 1) * 2 / 12);
+      const f = st => root * Math.pow(2, st / 12);
+      const steps = [0, 4, 7, 12, 16, 19].slice(0, n + 1), gap = 0.075 - 0.006 * n;
+      const tEnd = t0 + (steps.length - 1) * gap, hold = 0.25 + 0.12 * n;
+      steps.forEach((st, i) => {
+        const t = t0 + i * gap, last = i === steps.length - 1, dec = last ? hold : 0.16, lv = (last ? 0.55 : 0.42) * (1 - 0.07 * (n - 1)); // (later ones quieter: their layers fill them out)
+        tone(t, dec, 'triangle', f(st), f(st), voice(t, 0.005, lv, dec));
+        tone(t, dec, 'sine', f(st) * 2, f(st) * 2, voice(t, 0.005, lv * 0.3, dec * 0.8));
+      });
+      const brass = (t, st, peak, dec, f0, f1) => { // a sawtooth through a lowpass opening f0 to f1
+        const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 1.2;
+        lp.frequency.setValueAtTime(f0, t); lp.frequency.exponentialRampToValueAtTime(f1, t + Math.min(0.4, dec));
+        lp.connect(voice(t, 0.05, peak, dec));
+        tone(t, dec, 'sawtooth', f(st), f(st), lp);
+      };
+      if (n >= 3) [0, 4, 7].forEach(st => tone(tEnd, hold, 'sine', f(st), f(st), voice(tEnd, 0.02, 0.09, hold)));
+      if (n === 4) [-12, -5].forEach(st => brass(tEnd, st, 0.14, 0.6, 500, 1800));
+      if (n === 5) {
+        [-12, 0, 4, 7, 12].forEach(st => brass(tEnd + 0.03, st, 0.07, 1.3, 700, 3200));        // the fanfare chord
+        tone(tEnd, 0.5, 'sine', 120, 45, voice(tEnd, 0.004, 0.45, 0.5));                 // timpani boom
+        hiss(tEnd, 0.9, 'highpass', 6000, 7000, 0.7, voice(tEnd, 0.005, 0.15, 0.9));      // cymbal
+        for (let i = 0; i < 12; i++) {                                                    // shimmer
+          const t = tEnd + 0.06 + i * 0.05, st = i % 2 ? 28 : 24;
+          tone(t, 0.08, 'sine', f(st), f(st), voice(t, 0.004, 0.06 * (1 - i / 14), 0.08));
+        }
+      }
     },
   };
 })();
@@ -2231,6 +2305,7 @@ function csRender(box, api) {
   const dashLines = h('div', { className: 'cs-dash-lines', 'aria-hidden': 'true' }); // speed lines round the edges while you dash
   // The held deck(s): set by dressHands for the class (the SMG holds a half deck in each hand).
   let hand = null, handL = null;
+  let burstLeft = 0, burstT = 0; // a burst rifle's burst under way: the cards still to go, and the time to the next (see burstShot)
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
   const handBoxL = h('div', { className: 'cs-hand-box left' + (coarse ? ' phone' : '') });
   const flyLayer = h('div', { className: 'cs-fly-layer', 'aria-hidden': 'true' }); // (cards flying from a deck to a hand)
@@ -2642,7 +2717,7 @@ function csRender(box, api) {
         },
         h('span', { className: 'cs-class-name' }, c.name, h('span', { className: 'cs-kind' }, c.kind)),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Shot cooldown'), h('strong', {}, `${c.interval < 1 ? c.interval.toFixed(2) : c.interval.toFixed(1)} s`)),
-        h('span', { className: 'cs-stat' }, h('span', {}, 'Damage'), h('strong', {}, String(c.damage))),
+        h('span', { className: 'cs-stat' }, h('span', {}, 'Damage'), h('strong', {}, c.pellets || c.burst ? `${c.damage} × ${c.pellets || c.burst}` : String(c.damage))),
         h('span', { className: 'cs-stat' }, h('span', {}, 'Headshot'), h('strong', {}, String(c.head))),
         h('span', { className: 'cs-class-note' }, c.note)))),
         h('div', { className: 'cs-lo-row' },
@@ -2909,13 +2984,14 @@ function csRender(box, api) {
   }
 
   // ---- throwing ----
-  // The hands (see csHandArt): the deck in your left, the cards of your next throw in your right
-  // (two for the double-card classes, a thick stack for the sniper). Each throw, the next come
+  // The hands (see csHandArt): the deck in your left, as deep as the throws you have left, and the
+  // cards of your next throw in your right, a stack as deep as the damage it does (a card for each
+  // 5: 3 for Poker Face up to 15 for the sniper). Each throw, the next come
   // off the top of the deck and fly across into your right hand. The SMG has a half deck in each
   // hand, each feeding the other: crossing streams.
   function dressHands() {
-    const k = klass(), twin = k.look === 'twin';
-    hand = csHandArt(accentHex, { deck: twin, held: k.look === 'brick' ? 8 : k.look === 'double' ? 2 : 1 });
+    const k = klass(), twin = k.look === 'twin', fan = k.look === 'fan';
+    hand = csHandArt(accentHex, { deck: twin, held: twin ? 1 : fan ? k.pellets || k.burst : Math.max(3, Math.round(k.damage / 5)), fan }); // (the stack in your right hand: the deeper, the more a throw hits for; the shotgun's and burst rifle's fanned, a card each)
     handL = csHandArt(accentHex, { deck: true, held: twin ? 1 : 0 });
     handBox.replaceChildren(hand.el);
     handBoxL.replaceChildren(handL.el);
@@ -2925,7 +3001,7 @@ function csRender(box, api) {
   }
   // How full the deck(s) look: the throws left not already in a hand (with the new deck once the
   // hands are down, half way through a reload).
-  const inHands = () => (klass().look === 'twin' ? 2 : 1);
+  const inHands = () => { const k = klass(); return k.look === 'twin' ? 2 : k.burst ? (burstLeft > 0 ? burstLeft : Math.min(k.burst, ammo)) : 1; }; // (a burst rifle's: the cards of the burst)
   const showHands = () => {
     if (!hand) return;
     const k = klass(), full = reloadT > 0 && reloadT < reloadTotal / 2;
@@ -2936,7 +3012,7 @@ function csRender(box, api) {
   };
   // A full deck, right away (a new class, a new round, coming back after a knockout).
   function refill() {
-    ammo = klass().ammo; reloadT = 0; leftNext = false;
+    ammo = klass().ammo; reloadT = 0; leftNext = false; burstLeft = 0;
     handBox.classList.remove('reloading'); handBoxL.classList.remove('reloading');
     if (hand) { hand.show(true); handL.show(true); flyLayer.replaceChildren(); showHands(); }
   }
@@ -2953,12 +3029,22 @@ function csRender(box, api) {
   // A throw from a hand (your right; the SMG's left on its turn): the cards in it flick away, and
   // the next come off the top of the deck that feeds it (your left; the SMG's other hand) and fly
   // across into it, landing before the next throw. (A combat boost is thrown from your right too.)
-  const flick = (left = false) => {
+  // The shotgun's and burst rifle's fans are thrown only by their own throws (`own`), not a boost.
+  // The shotgun's next fan pops up from below in the hand; the burst rifle's next set flies over
+  // from the deck and spreads into a fan.
+  const flick = (left = false, own = false) => {
     const to = left ? handL : hand, from = left ? hand : handL;
     if (!to) return;
+    const fan = klass().look === 'fan';
+    if (fan && !own) return;
     to.throwHeld();
     showHands();
-    if (ammo < inHands()) return; // (no throw left for this hand: a reload's next)
+    if (klass().burst ? ammo <= 0 : ammo < inHands()) return; // (no throw left for this hand: a reload's next)
+    if (klass().pellets) {
+      if (wrap.classList.contains('zoomed') || matchMedia('(prefers-reduced-motion: reduce)').matches) { to.show(true); return; }
+      setTimeout(() => { if (reloadT === 0 && hand === to) to.fanIn('pop'); }, Math.min(220, klass().interval * 400));
+      return;
+    }
     const a = from.anchor('top'), b = to.anchor('held'), ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(), rw = wrap.getBoundingClientRect();
     if (wrap.classList.contains('zoomed') || !rb.width || matchMedia('(prefers-reduced-motion: reduce)').matches) { to.show(true); return; }
     const k = klass(), card = to.heldCopy(), w = b.offsetWidth, hgt = b.offsetHeight;
@@ -2968,12 +3054,12 @@ function csRender(box, api) {
     const x0 = ra.left + ra.width / 2 - rw.left - w / 2, y0 = ra.top + ra.height / 2 - rw.top - hgt / 2;
     const x1 = rb.left + rb.width / 2 - rw.left - w / 2, y1 = rb.top + rb.height / 2 - rw.top - hgt / 2;
     const lift = Math.min(70, Math.hypot(x1 - x0, y1 - y0) * 0.3), spin = (x1 > x0 ? 1 : -1) * 20;
-    const ms = Math.max(70, Math.min(260, k.interval * 1000 * (k.look === 'twin' ? 1.6 : 0.85))); // (in before the next throw from that hand)
+    const ms = Math.max(70, Math.min(k.burst ? 200 : 260, k.interval * 1000 * (k.look === 'twin' ? 1.6 : 0.85))); // (in before the next throw from that hand)
     card.animate([
       { transform: `translate(${x0}px, ${y0}px) rotate(${left ? -8 : 8}deg) scale(0.92)` },
       { transform: `translate(${(x0 + x1) / 2}px, ${(y0 + y1) / 2 - lift}px) rotate(${spin}deg) scale(1)`, offset: 0.5 },
       { transform: `translate(${x1}px, ${y1}px) rotate(${left ? 8 : -8}deg) scale(1)` },
-    ], { duration: ms, easing: 'ease-in-out' }).onfinish = () => { card.remove(); if (reloadT === 0) to.show(true); };
+    ], { duration: ms, easing: 'ease-in-out' }).onfinish = () => { card.remove(); if (reloadT === 0) { if (fan) to.fanIn('spread'); else to.show(true); } };
   };
   const view = () => {
     const pitch = d.pitch;
@@ -2982,20 +3068,9 @@ function csRender(box, api) {
     const up = CS_VEC.cross(right, f);
     return { eye: [p.x, p.y + (p.eyeH || CS_EYE), p.z], f, right, up };
   };
-  const throwCard = () => {
-    const k = klass();
-    if (reloadT > 0) return;
-    if (ammo <= 0) { startReload(); return; }
-    cooldown = k.interval;
-    ammo--;
-    const left = k.look === 'twin' && leftNext; // (the SMG takes turns between its hands)
-    leftNext = k.look === 'twin' && !leftNext;
-    const { eye, f, right, up } = view();
-    // The card leaves somewhere inside the spread cone around the crosshair (dead on for the
-    // first card after a pause: see steady()).
-    const spread = steady() ? 0 : spreadNow(), a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
-    lastThrowAt = now;
-    const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
+  // One card along `dir` (from the right hand, or the left on the SMG's turn): what it hits, and
+  // the card you see fly there.
+  const cast = (k, dir, left, { eye, f, right, up }) => {
     const hit = csRay(eye, dir, solids, throwTargets());
     const at = CS_VEC.add(eye, dir, hit.t);
     underFire(eye, dir, 'player', hit.t);
@@ -3004,15 +3079,65 @@ function csRender(box, api) {
       const headshot = isHead(foe, eye, dir);
       myHit(foe, headshot ? Math.round(k.head * (d.power === 'sharp' ? 1.2 : 1)) : k.damage, dir, at, headshot); // (Sharp Eye: headshots 20% more)
     }
-    bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
     // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
     const ads = !k.scope && zoom > 0.5; // (aiming down sights: the hands are in nearer the middle)
     const from = k.scope && zoom > 0.5 ? CS_VEC.add(CS_VEC.add(eye, up, -0.15), f, 0.4)
       : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, (left ? -1 : 1) * (ads ? 0.1 : 0.28)), up, ads ? -0.2 : -0.26), f, 0.45);
-    addCard(from, at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null, k.look);
-    noise(p, k.scope ? 32 : 24, 4); // enemies nearby hear the throw
-    flick(left);
-    CS_SFX.throw(1, left ? -0.25 : 0.25, k.look === 'brick' ? 1.7 : k.look === 'double' ? 1.2 : 0.8);
+    addCard(from, at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw + (k.pellets ? (Math.random() - 0.5) * 0.6 : 0), null, k.look);
+  };
+  // The way a card goes: somewhere inside the spread cone around the crosshair (dead on for the
+  // first card after a pause: see steady()).
+  const aimDir = (k, v) => {
+    const spread = steady() ? 0 : spreadNow(), a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+    return CS_VEC.norm(CS_VEC.add(CS_VEC.add(v.f, v.right, Math.tan(r * Math.cos(a))), v.up, Math.tan(r * Math.sin(a))));
+  };
+  // How loud and heavy a throw sounds: the sniper's loudest and heaviest, with a long fade; the
+  // shotgun's a big, heavy blast; the semi-auto's next, then the rifle's, each with some of the
+  // sniper's weight; a burst rifle's cards crisp; the SMG's light.
+  const throwSound = (k, left) => {
+    const [loud, heavy] = k.look === 'brick' ? [1.35, 2.2] : k.pellets ? [1.3, 1.85] : k.id === 'counter' ? [1.25, 1.95] : k.id === 'deliberate' ? [1.15, 1.75] : k.burst ? [1.05, 1.15] : k.look === 'double' ? [1, 1.2] : [1, 0.8];
+    CS_SFX.throw(loud, left ? -0.25 : 0.25, heavy);
+  };
+  const burstShot = () => {
+    const k = klass();
+    ammo--; burstLeft--; burstT = k.gap;
+    const v = view();
+    cast(k, aimDir(k, v), false, v);
+    lastThrowAt = now;
+    bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
+    noise(p, 24, 4);
+    hand.throwOne();
+    throwSound(k, false);
+    if (burstLeft <= 0) { burstLeft = 0; flick(false, true); if (ammo === 0) setTimeout(startReload, 250); }
+    else showHands();
+  };
+  const throwCard = () => {
+    const k = klass();
+    if (reloadT > 0 || burstLeft > 0) return;
+    if (ammo <= 0) { startReload(); return; }
+    if (k.burst) { // a burst: its cards one after another (see burstShot), then the wait
+      burstLeft = Math.min(k.burst, ammo);
+      cooldown = k.interval + k.gap * (burstLeft - 1);
+      burstShot();
+      return;
+    }
+    cooldown = k.interval;
+    ammo--;
+    const left = k.look === 'twin' && leftNext; // (the SMG takes turns between its hands)
+    leftNext = k.look === 'twin' && !leftNext;
+    const v = view(), dir = aimDir(k, v);
+    lastThrowAt = now;
+    if (k.pellets) { // the shotgun: its cards all at once, one down the middle and the rest fanned round it in the cone
+      const right = CS_VEC.norm(CS_VEC.cross(dir, [0, 1, 0])), up = CS_VEC.cross(right, dir);
+      for (let i = 0; i < k.pellets; i++) {
+        const a = i / (k.pellets - 1) * Math.PI * 2 + Math.random() * 0.5, r = i ? k.cone * (0.4 + 0.6 * Math.random()) : Math.random() * k.cone * 0.15;
+        cast(k, CS_VEC.norm(CS_VEC.add(CS_VEC.add(dir, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a)))), false, v);
+      }
+    } else cast(k, dir, left, v);
+    bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
+    noise(p, k.scope ? 32 : k.pellets ? 28 : 24, 4); // enemies nearby hear the throw
+    flick(left, true);
+    throwSound(k, left);
     if (ammo === 0) setTimeout(startReload, Math.min(250, k.interval * 1000)); // out: reload on its own
   };
   // Does a card along `dir` from `eye` go through the head of `foe` (null: the dummy)?
@@ -3033,7 +3158,7 @@ function csRender(box, api) {
     if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); CS_SFX.hit(headshot); }
     if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
     const target = foe || d.dummy;
-    if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) d.kills = (d.kills || 0) + 1; }
+    if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) { d.kills = (d.kills || 0) + 1; d.streak = (d.streak || 0) % 5 + 1; CS_SFX.kill(d.streak); } } // (the streak's sound builds to the fifth, then starts over)
     return dealt;
   };
   // A card you can see, flying from `from` to `at` (where the ray along `dir` hit `what`).
@@ -3071,7 +3196,7 @@ function csRender(box, api) {
       e.sfxAt = now;
       const dx = e.x - p.x, dz = e.z - p.z, far = Math.hypot(dx, dz, e.y - p.y);
       const level = Math.pow(Math.max(0, 1 - far / 50), 2) * 0.75;
-      if (level > 0.02) CS_SFX.throw(level, (dx * Math.cos(d.yaw) + dz * Math.sin(d.yaw)) / (Math.hypot(dx, dz) || 1), shot.look === 'brick' ? 1.6 : 1);
+      if (level > 0.02) CS_SFX.throw(level * (shot.look === 'brick' ? 1.3 : 1), (dx * Math.cos(d.yaw) + dz * Math.sin(d.yaw)) / (Math.hypot(dx, dz) || 1), shot.look === 'brick' ? 2.2 : 1);
     }
     const hit = csRay(shot.eye, shot.dir, solids);
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
@@ -4322,7 +4447,7 @@ function csRender(box, api) {
       p.vy = p.dash.y * CS_DASH_SPEED + CS_GRAVITY * dt;
       if (p.dash.t >= CS_DASH_S) {
         p.boost = { vx: vx * 0.45, vz: vz * 0.45, t: 0, dur: 0.3 };
-        p.vy = Math.max(0, p.dash.y) * CS_DASH_SPEED * 0.35;
+        p.vy = Math.max(0, p.dash.y) * CS_DASH_SPEED * 0.6; // (carrying on up: looking up, a dash clears a castle wall)
         p.dash = null;
       }
     }
@@ -4375,7 +4500,7 @@ function csRender(box, api) {
         upE.forEach(e => step(e, theirs));
         upA.forEach(a => step(a, upE));
         if (meUp && d.myHp <= 0) { // knocked out: out for the rest of the round (your teammates fight on)
-          d.downT = 1e9; d.knockouts = (d.knockouts || 0) + 1; firing = false;
+          d.downT = 1e9; d.knockouts = (d.knockouts || 0) + 1; d.streak = 0; firing = false;
           if (allies.some(a => a.state === 'up')) news('Knocked out: your team fights on', 'bad');
         }
         const enemiesUp = foes.some(e => e.state === 'up'), oursUp = !(d.downT > 0) || allies.some(a => a.state === 'up');
@@ -4533,7 +4658,7 @@ function csRender(box, api) {
       }
       // You: knocked out at 0 health, back after a few seconds where enemies are fewest.
       if (!out && d.myHp <= 0) {
-        d.downT = CS_STEALER.respawn; d.knockouts++;
+        d.downT = CS_STEALER.respawn; d.knockouts++; d.streak = 0;
         if (tdm) d.lives.player = Math.max(0, d.lives.player - 1);
         closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false;
         // Coming back takes a few flash cards too (none when your team has no lives left).
@@ -4596,6 +4721,10 @@ function csRender(box, api) {
       hand.show(true); handL.show(true);
     }
     if (reloadT > 0) showHands(); // (the new deck comes in while the hands are down)
+    if (burstLeft > 0 && !d.menu) { // a burst rifle's burst, card by card (cut short by a reload or a knockout)
+      if (reloadT > 0 || d.over || d.downT > 0 || ammo <= 0) burstLeft = 0;
+      else if ((burstT -= dt) <= 0) burstShot();
+    }
     if (firing && cooldown === 0 && reloadT === 0 && ammo > 0 && !d.menu && !d.over && k.auto) throwCard();
     if (!firing || !k.auto) bloom = Math.max(0, bloom - dt * k.maxSpread * 4);
     // Under the crosshair: a reload filling up, or the slow throwers' next card coming ready.
