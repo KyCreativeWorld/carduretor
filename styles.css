@@ -3369,6 +3369,7 @@ button.td-close {
 
 .cs-wrap {
   --hand-w: min(26%, 170px);
+  --held-w: min(calc(var(--hand-w) * 2.05), 30%); /* the hands' width: cards 3 times the old size (kept out of the middle) */
   position: relative;
   width: 100%;
   height: min(70vh, 640px);
@@ -3611,7 +3612,7 @@ button.td-close {
 #app .game button.cs-jump {
   position: absolute;
   right: 1rem;
-  bottom: calc(var(--hand-w) * 1.1 + 0.5rem);
+  bottom: calc(var(--held-w) * 1.1 + 0.5rem);
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -3644,9 +3645,9 @@ button.td-close {
 /* The pixel art deck in the bottom right. */
 .cs-hand-box {
   position: absolute;
-  right: 4%;
+  right: 3%;
   bottom: 0;
-  width: var(--hand-w);
+  width: var(--held-w);
   pointer-events: none;
   will-change: transform;
 }
@@ -3657,12 +3658,14 @@ button.td-close {
   cursor: pointer;
 }
 
-/* The hands (see csHandArt): gloves, held low and partly below the edge, tilted in. */
+/* The hands (see csHandArt): blocky arms holding the cards, out in the bottom corners, held low.
+   The bottom-left and bottom-right readouts stay on top of them. */
+.cs-me, .cs-ability, .cs-ammo { z-index: 1; }
 .cs-glove {
   position: relative;
   aspect-ratio: var(--deck-ratio);
-  margin-bottom: -16%;
-  transform: rotate(-8deg);
+  margin-bottom: -73%; /* (held low: the arm runs on below the edge) */
+  transform: rotate(5deg); /* (leaning out, away from the crosshair) */
   transform-origin: bottom right;
 }
 .cs-glove canvas {
@@ -3673,7 +3676,7 @@ button.td-close {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
-.cs-glove canvas:first-child { filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.25)); }
+.cs-glove canvas:nth-child(2), .cs-glove canvas:nth-child(3) { filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.22)); }
 .cs-glove .cs-anchor { position: absolute; }
 /* Cards flying from a deck into a hand (moved by script). */
 .cs-fly-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
@@ -3689,17 +3692,15 @@ button.td-close {
 
 /* The left hand (your deck; the SMG's other half deck): mirrored. Both a little smaller for the
    SMG's half decks. */
-.cs-hand-box.half { width: calc(var(--hand-w) * 0.82); }
+.cs-hand-box.half { width: calc(var(--held-w) * 0.82); }
 .cs-hand-box.left {
   right: auto;
-  left: max(4%, 250px);
+  left: 3%;
 }
-.cs-hand-box.left.phone { left: 34%; }
 /* Aiming down sights: the hands come in toward the middle, a little lower. */
 .cs-hand-box, .cs-hand-box.left { transition: right 0.12s ease-out, left 0.12s ease-out, bottom 0.12s ease-out; }
-.cs-wrap.aiming .cs-hand-box:not(.left) { right: 30%; bottom: -4%; }
-.cs-wrap.aiming .cs-hand-box.left { left: 30%; bottom: -4%; }
-.cs-hand-box.left .cs-glove { transform: scaleX(-1) rotate(-8deg); transform-origin: bottom center; }
+.cs-wrap.aiming .cs-hand-box { bottom: -12%; } /* (aiming: the hands dip lower, out of the way) */
+.cs-hand-box.left .cs-glove { transform: scaleX(-1) rotate(5deg); transform-origin: bottom center; }
 
 /* Reloading: the hands drop out of view and come back up with a new deck. */
 .cs-hand-box.reloading .cs-hand { animation: cs-reloading var(--reload-s, 1.8s) ease-in-out; }
@@ -3734,7 +3735,7 @@ button.td-close {
 #app .game button.cs-reload-btn {
   position: absolute;
   right: calc(1rem + 84px);
-  bottom: calc(var(--hand-w) * 1.1 + 0.5rem + 84px);
+  bottom: calc(var(--held-w) * 1.1 + 0.5rem + 84px);
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -3953,7 +3954,7 @@ button.td-close {
 #app .game button.cs-scope-btn {
   position: absolute;
   right: calc(1rem + 168px); /* (left of the movement ability button) */
-  bottom: calc(var(--hand-w) * 1.1 + 0.5rem);
+  bottom: calc(var(--held-w) * 1.1 + 0.5rem);
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -4217,7 +4218,7 @@ button.td-close {
 #app .game button.cs-slide-btn {
   position: absolute;
   right: 1rem;
-  bottom: calc(var(--hand-w) * 1.1 + 0.5rem + 84px);
+  bottom: calc(var(--held-w) * 1.1 + 0.5rem + 84px);
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -4341,7 +4342,7 @@ button.td-close {
 #app .game button.cs-steal-btn {
   position: absolute;
   right: 1rem;
-  bottom: calc(var(--hand-w) * 1.1 + 0.5rem + 168px);
+  bottom: calc(var(--held-w) * 1.1 + 0.5rem + 168px);
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -4545,7 +4546,7 @@ button.td-close {
 #app .game button.cs-ability-btn {
   position: absolute;
   right: calc(1rem + 84px);
-  bottom: calc(var(--hand-w) * 1.1 + 0.5rem);
+  bottom: calc(var(--held-w) * 1.1 + 0.5rem);
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -4561,7 +4562,7 @@ button.td-close {
 #app .game button.cs-combat-btn {
   position: absolute;
   right: calc(1rem + 168px);
-  bottom: calc(var(--hand-w) * 1.1 + 0.5rem + 84px);
+  bottom: calc(var(--held-w) * 1.1 + 0.5rem + 84px);
   width: 72px;
   height: 72px;
   border-radius: 50%;

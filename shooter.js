@@ -89,7 +89,7 @@ const CS_ABILITY_KEY = 'carduretor_shooter_ability';
 // (the Boost button on a phone), like a movement ability, then `cooldown` seconds before the next.
 // Lobbed ones arc (and go off where they land); the rest fly straight. Their numbers: CS_CB.
 const CS_COMBAT = [
-  { id: 'burst', name: 'Card Burst', cooldown: 12, note: 'Lob a bundle of cards that bursts just after it lands: up to 45 damage, less toward the edge, and it knocks enemies back.' },
+  { id: 'burst', name: 'Card Burst', cooldown: 12, note: 'Lob a bundle of cards that bursts just after it lands, catching everyone within 7 m: up to 45 damage, less toward the edge, and it knocks enemies back.' },
   { id: 'spread', name: 'Spread Hand', cooldown: 9, note: 'Fan out 7 cards at once in a wide cone, 14 damage each: deadly up close, most miss far away. Uses none of your deck.' },
   { id: 'wall', name: 'Card Wall', cooldown: 16, note: 'Throw a card that stands up where it lands as a wall for 5 s. Cards, people and eyes don’t get through.' },
   { id: 'glare', name: 'Glare', cooldown: 15, note: 'Shoot out a shiny card that flashes a moment later (or when it hits something). Enemies that can see the flash lose track of you for 2.5 s. Look away: it blinds you too if you\'re looking at it.' },
@@ -101,7 +101,7 @@ const CS_COMBAT = [
 ];
 const CS_CB = {
   lob: 17, lobUp: 4, gravity: 20, fly: 40, // m/s: lobbed throws (plus some upward) and straight ones
-  burst: { radius: 4.5, max: 45, min: 15, fuse: 0.5, push: 10 },
+  burst: { radius: 7, max: 45, min: 15, fuse: 0.5, push: 10 },
   spread: { cards: 7, cone: 0.13, damage: 14, head: 18 },
   wall: { width: 2.8, height: 2.1, thick: 0.25, time: 5, range: 20 },
   glare: { radius: 22, time: 2.5, speed: 24, fuse: 0.7 }, // (it flies out at `speed` and goes off after `fuse` s, or sooner on what it hits)
@@ -1805,73 +1805,87 @@ function csPaintCardBack(ctx, x, y, accentHex) {
   px('#ffffff', 2, 1, 4, 1); px('#ffffff', 1, 2, 1, 3);
 }
 
-// The hands on screen, seen from behind: white magician's gloves with a cuff in the class color.
-// One holds a deck (setDeck: it thins as it's used, and is gone when empty), cards just caught
-// between thumb and fingers (`held`: how many make a throw, a thick stack for the sniper; show,
-// throwHeld), or both (the SMG's half decks). Drawn small, in art pixels, and scaled up crisp.
-// anchor('top') is the deck's top card, where cards fly off; anchor('held') where they land.
-const CS_HAND_W = 44, CS_HAND_H = 56; // (art pixels)
+// The hands on screen: blocky pixel-art arms (a sleeve in the class color, a white glove block at
+// the end) coming up from the bottom of the screen, holding cards in front of them. The cards are
+// pixel art given depth by running each card's bottom edge pixels on down (shaded darker, a
+// little darker every other row, like the edges of stacked cards). A deck's depth is how many
+// cards are left (setDeck); `held` is the cards of the next throw (one, two fanned, or the
+// sniper's stack, run deep), shown or not (show, throwHeld). Both for the SMG's half decks.
+// Drawn small, in art pixels, and scaled up crisp. anchor('top') is the deck's top card, where
+// cards fly off; anchor('held') where they land.
+const CS_HAND_W = 30, CS_HAND_H = 72, CS_DECK_DEPTH = 10; // (art pixels; a full deck's depth)
 function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
-  const W = CS_HAND_W, H = CS_HAND_H, CW = CS_CARD_W, CH = CS_CARD_H, MAXE = 8;
+  const W = CS_HAND_W, H = CS_HAND_H, CW = CS_CARD_W, CH = CS_CARD_H;
   const canvas = (w = W, hgt = H) => { const c = document.createElement('canvas'); c.width = w; c.height = hgt; return c; };
-  // n cards in a pile, the top one (its back showing) at (x, y), the rest under it, each a pixel
-  // further down and right, showing their edges.
-  const pile = (ctx, x, y, n) => {
-    const e = n - 1;
-    ctx.fillStyle = '#2a2528';
-    ctx.fillRect(x + e + 1, y + e, CW - 2, CH);
-    ctx.fillRect(x + e, y + e + 1, CW, CH - 2);
-    for (let k = e; k >= 1; k--) {
-      ctx.fillStyle = k % 2 ? '#cfc6cb' : '#eee8eb';
-      ctx.fillRect(x + k + 1, y + k + 1, CW - 2, CH - 2);
+  // One card back, and the colors of its bottom row (what runs down for depth).
+  const face = canvas(CW, CH);
+  csPaintCardBack(face.getContext('2d'), 0, 0, accentHex);
+  const edge = face.getContext('2d').getImageData(0, CH - 1, CW, 1).data;
+  // A card at (x, y) with `depth` rows of its edge under it.
+  const card = (ctx, x, y, depth) => {
+    if (depth > 0) {
+      const img = ctx.createImageData(CW, depth);
+      for (let r = 0; r < depth; r++) {
+        const k = r === 0 ? 0.8 : r % 2 ? 0.7 : 0.64;
+        for (let i = 0; i < CW; i++) {
+          const o = (r * CW + i) * 4;
+          img.data[o] = edge[i * 4] * k; img.data[o + 1] = edge[i * 4 + 1] * k; img.data[o + 2] = edge[i * 4 + 2] * k; img.data[o + 3] = edge[i * 4 + 3];
+        }
+      }
+      const tmp = canvas(CW, depth); tmp.getContext('2d').putImageData(img, 0, 0);
+      ctx.drawImage(tmp, x, y + CH);
     }
-    csPaintCardBack(ctx, x, y, accentHex);
+    ctx.drawImage(face, x, y);
   };
-  const bx = 12, by = 18;                   // the deck's bottom card (it grows up and left from there)
-  const hx = deck ? 17 : 12, hy = deck ? 5 : 11; // the caught cards' top one (with a deck: above its top)
-  const deckC = canvas(), heldC = canvas(), gloveC = canvas();
+  // The caught cards: one (a sliver of depth), two (fanned: the back one up and right), or a
+  // stack (one card run as deep as the stack).
+  const pile = (ctx, x, y, n) => {
+    if (n === 2) { card(ctx, x + 3, y - 3, 1); card(ctx, x, y, 1); }
+    else card(ctx, x, y, n > 2 ? n : 1);
+  };
+  const [dx, dy] = deck ? (held ? [1, 10] : [4, 6]) : [0, 0]; // the deck's top card
+  const [hx, hy] = deck ? [7, 3] : [4, 7];                    // the caught cards' (with a deck: up and right of it)
+  const holdY = deck ? dy + CH - 6 : hy + CH - 6;             // where the hand reaches up to, behind the cards
+  const armC = canvas(), deckC = canvas(), heldC = canvas();
   if (held) pile(heldC.getContext('2d'), hx, hy, held);
-  // The glove, over the cards: a thumb up the left edge, four fingers round the right one, the
-  // palm under them (mostly below the screen's edge) and a cuff. Outlined, a little shaded.
+  // The arm, behind the cards: a white glove block, then the sleeve (a lighter cuff row at its top),
+  // each lit on the left and shaded on the right.
   {
-    const g = gloveC.getContext('2d');
-    const parts = [[8, 29, 7, 16], [7, 43, 31, 13], [31, 27, 7, 3], [31, 31, 8, 3], [31, 35, 8, 3], [31, 39, 7, 3]]; // x, y, w, h
-    g.fillStyle = '#2a2528';
-    for (const [x, y, w, hgt] of parts) g.fillRect(x - 1, y - 1, w + 2, hgt + 2);
-    for (const [x, y, w, hgt] of parts) {
-      g.fillStyle = '#f6f3f4'; g.fillRect(x, y, w, hgt);
-      g.fillStyle = '#d8d0d4'; g.fillRect(x, y + hgt - 1, w, 1);       // (shade along the bottom)
-    }
-    g.fillStyle = '#ffffff'; g.fillRect(9, 30, 2, 6); g.fillRect(32, 27, 3, 1); // (shine)
-    g.fillStyle = '#2a2528'; g.fillRect(8, 51, 29, 6);
-    g.fillStyle = accentHex; g.fillRect(9, 52, 27, 4);                // the cuff
-    g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(9, 52, 27, 1);
+    const g = armC.getContext('2d'), x0 = 8, w = 14, gloveEnd = holdY + 16;
+    const shade = (hex, k) => { const n = parseInt(hex.slice(1), 16); return `rgb(${((n >> 16) & 255) * k | 0}, ${((n >> 8) & 255) * k | 0}, ${(n & 255) * k | 0})`; };
+    g.fillStyle = '#f1eef0'; g.fillRect(x0, holdY, w, gloveEnd - holdY);
+    g.fillStyle = '#ffffff'; g.fillRect(x0, holdY, 2, gloveEnd - holdY);
+    g.fillStyle = '#d3cbd0'; g.fillRect(x0 + w - 3, holdY, 3, gloveEnd - holdY);
+    g.fillStyle = accentHex; g.fillRect(x0, gloveEnd, w, H - gloveEnd);
+    g.fillStyle = 'rgba(255,255,255,0.28)'; g.fillRect(x0, gloveEnd, w, 2); g.fillRect(x0, gloveEnd, 2, H - gloveEnd);
+    g.fillStyle = shade(accentHex, 0.7); g.fillRect(x0 + w - 3, gloveEnd, 3, H - gloveEnd);
   }
   const el = document.createElement('div');
   el.className = 'cs-hand cs-glove';
   el.style.setProperty('--deck-ratio', `${W} / ${H}`);
-  const anchor = (x, y, n = 1) => {
+  const anchor = (x, y, w, hgt) => {
     const a = document.createElement('div');
     a.className = 'cs-anchor';
-    Object.assign(a.style, { left: `${x / W * 100}%`, top: `${y / H * 100}%`, width: `${(CW + n - 1) / W * 100}%`, height: `${(CH + n - 1) / H * 100}%` });
+    Object.assign(a.style, { left: `${x / W * 100}%`, top: `${y / H * 100}%`, width: `${w / W * 100}%`, height: `${hgt / H * 100}%` });
     return a;
   };
-  const topA = anchor(bx, by), heldA = anchor(hx, hy, held || 1);
-  el.append(deckC, heldC, gloveC, topA, heldA);
-  let edges = null, shown = !!held;
+  // (the caught cards' anchor covers all of them: the same size as heldCopy)
+  const fan = held === 2 ? 3 : 0, heldW = CW + fan, heldH = CH + (held > 2 ? held : 1) + fan;
+  const topA = anchor(dx, dy, CW, CH), heldA = anchor(hx, hy - fan, heldW, heldH);
+  el.append(armC, deckC, heldC, topA, heldA);
+  let depth = null, shown = !!held;
   const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   return {
     el, held,
-    // n of max cards left in this deck: from a full deck (MAXE card edges) down to none.
+    // n of max cards left in this deck: from a full deck's depth down to a single card, then none.
     setDeck(n, max) {
       if (!deck) return;
-      const e = n <= 0 ? -1 : Math.max(0, Math.min(MAXE, Math.round(MAXE * n / max)));
-      if (e === edges) return;
-      edges = e;
+      const dd = n <= 0 ? -1 : Math.max(1, Math.round(CS_DECK_DEPTH * Math.min(1, n / max)));
+      if (dd === depth) return;
+      depth = dd;
       const ctx = deckC.getContext('2d');
       ctx.clearRect(0, 0, W, H);
-      if (e >= 0) pile(ctx, bx - e, by - e, e + 1);
-      topA.style.left = `${(bx - Math.max(0, e)) / W * 100}%`; topA.style.top = `${(by - Math.max(0, e)) / H * 100}%`;
+      if (dd > 0) card(ctx, dx, dy, dd);
     },
     anchor: which => (which === 'top' ? topA : heldA),
     // The caught cards: shown (they've landed) or not (thrown, the next still on its way).
@@ -1883,13 +1897,99 @@ function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
       if (still()) return;
       const c = canvas(); c.getContext('2d').drawImage(heldC, 0, 0); c.className = 'cs-flick';
       el.append(c);
-      c.animate([{ transform: 'translate(0, 0) rotate(0) scale(1)', opacity: 1 }, { transform: 'translate(-30%, -70%) rotate(-28deg) scale(0.45)', opacity: 0 }],
+      c.animate([{ transform: 'translate(0, 0) rotate(0) scale(1)', opacity: 1 }, { transform: 'translate(-30%, -60%) rotate(-28deg) scale(0.45)', opacity: 0 }],
         { duration: 180, easing: 'steps(4, end)' }).onfinish = () => c.remove();
     },
-    // A copy of the caught cards, to fly in.
-    heldCopy() { const n = held || 1, c = canvas(CW + n - 1, CH + n - 1); pile(c.getContext('2d'), 0, 0, n); return c; },
+    // A copy of the caught cards, to fly in (the same size as anchor('held')).
+    heldCopy() { const c = canvas(heldW, heldH); pile(c.getContext('2d'), 0, fan, held || 1); return c; },
   };
 }
+
+// =====================================================================
+// Sound: made in code with Web Audio (nothing to download, works offline)
+// =====================================================================
+// A throw: a heavy card throw: a whoosh of air through a band falling in pitch, a sharp snap as
+// the card leaves, and a low thump under it for weight (`heavy` scales that: more for the
+// sniper's stack, less for the SMG's single cards). A hit: a deep thud with the classic hit marker
+// tick on top, and a bright ding as well for a headshot. Being hit: a duller, muffled thud. Each
+// varies a little in pitch so a burst doesn't drone. Others' throws come quieter with distance
+// and panned to where they are (`level`, `pan`: -1 left to 1 right). Nothing plays at volume 0.
+const CS_SFX = (() => {
+  let ac = null, out = null, noise = null, vol = 0.6, lastHit = -1;
+  const ready = () => {
+    if (vol <= 0) return false;
+    if (!ac) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      ac = new AC();
+      const comp = ac.createDynamicsCompressor(); // (so a burst of hits doesn't clip)
+      comp.threshold.value = -14; comp.ratio.value = 6;
+      out = ac.createGain(); out.gain.value = vol;
+      out.connect(comp); comp.connect(ac.destination);
+      noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+      const ch = noise.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
+    }
+    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    return ac.state !== 'closed';
+  };
+  // Where a sound goes: a gain (its envelope), panned, into the output.
+  const voice = (t, attack, peak, decay, pan = 0) => {
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+    if (pan && ac.createStereoPanner) { const pn = ac.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(pn); pn.connect(out); } else g.connect(out);
+    return g;
+  };
+  const hiss = (t, dur, filter, f0, f1, q, into) => { // noise through a filter sweeping f0 to f1
+    const src = ac.createBufferSource(), f = ac.createBiquadFilter();
+    src.buffer = noise; src.loop = true;
+    f.type = filter; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    src.connect(f); f.connect(into);
+    src.start(t, Math.random() * 0.8); src.stop(t + dur + 0.02);
+  };
+  const tone = (t, dur, type, f0, f1, into) => { // an oscillator gliding f0 to f1
+    const o = ac.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    o.connect(into); o.start(t); o.stop(t + dur + 0.02);
+  };
+  const vary = () => 0.92 + Math.random() * 0.16;
+  return {
+    volume(v) { vol = Math.max(0, Math.min(1, v)); if (out) out.gain.value = vol; },
+    throw(level = 1, pan = 0, heavy = 1) {
+      if (level <= 0.01 || !ready()) return;
+      const t = ac.currentTime, k = vary();
+      hiss(t, 0.16, 'bandpass', 3400 * k, 650 * k, 1.3, voice(t, 0.012, 2.4 * level, 0.15, pan));       // whoosh
+      hiss(t, 0.03, 'highpass', 2600, 2600, 0.7, voice(t, 0.001, 1.8 * level, 0.028, pan));              // snap
+      tone(t, 0.11, 'sine', 160 * k / Math.sqrt(heavy), 52, voice(t, 0.004, 1.3 * level * heavy, 0.1, pan)); // thump
+    },
+    hit(head = false) {
+      if (!ready()) return;
+      const t = ac.currentTime;
+      if (t - lastHit < 0.035) return; // (one at a time in a spray)
+      lastHit = t;
+      const k = vary();
+      tone(t, 0.15, 'sine', 170 * k, 46, voice(t, 0.003, 2.6, 0.17));             // thud
+      hiss(t, 0.07, 'lowpass', 1100, 300, 0.8, voice(t, 0.002, 1.4, 0.06));       //   and its knock
+      const tick = ac.createBiquadFilter(); tick.type = 'bandpass'; tick.frequency.value = 3000; tick.Q.value = 3; tick.connect(voice(t, 0.001, 1.1, 0.045));
+      tone(t, 0.05, 'square', 2300, 2150, tick);                                    // the hit marker tick
+      hiss(t, 0.02, 'highpass', 4500, 4500, 0.7, voice(t, 0.001, 0.7, 0.016));
+      if (head) {                                                                   // headshot: a ding
+        tone(t, 0.3, 'triangle', 3300, 3250, voice(t + 0.01, 0.003, 0.45, 0.26));
+        tone(t, 0.2, 'sine', 4950, 4900, voice(t + 0.01, 0.003, 0.16, 0.18));
+      }
+    },
+    hurt() {
+      if (!ready()) return;
+      const t = ac.currentTime, k = vary();
+      tone(t, 0.2, 'sine', 95 * k, 38, voice(t, 0.004, 1.8, 0.2));
+      hiss(t, 0.18, 'lowpass', 420, 160, 0.9, voice(t, 0.004, 2.2, 0.16));
+    },
+  };
+})();
 
 // =====================================================================
 // Settings: look sensitivity and the crosshair (kept on this device)
@@ -1903,6 +2003,7 @@ const CS_DEFAULTS = {
   sens: 1,          // look sensitivity (times the normal speed)
   scopedSens: 1,    // extra factor while zoomed in
   invert: false,    // up/down reversed
+  volume: 0.6,      // sound volume, 0 (off) to 1 (see CS_SFX)
   ch: { style: 'cross', color: '#FFFAFA', size: 10, thick: 2, gap: 3, dot: false, outline: true, opacity: 1, dynamic: true },
   // Card Stealer, used when a game starts: cards to answer per stack, how you answer
   // ('choice' = pick from 4, 'flip' = flip and say if you got it), and whether enemies can
@@ -2079,6 +2180,7 @@ function csRender(box, api) {
   const thing = capture ? 'flag' : 'stack';       // what you take with flash cards
   const playClass = mainClass(api.cards);        // whose Cardency buys cosmetics (and whose they are)
   const settings = csLoadSettings();
+  CS_SFX.volume(settings.volume);
   // Keybinds: which action a key does, and how to name an action's keys in hints.
   let binds = csKeys(settings);
   const actOf = code => { code = csKeyCode(code); for (const id in binds) if (binds[id].includes(code)) return id; return null; };
@@ -2774,6 +2876,10 @@ function csRender(box, api) {
           toggle('Invert up and down', () => st.invert, v => { st.invert = v; }),
         ),
         h('section', {},
+          h('h4', {}, 'Sound'),
+          slider('Volume', () => st.volume, v => { st.volume = v; CS_SFX.volume(v); }, 0, 1, 0.05, v => (v ? `${Math.round(v * 100)}%` : 'Off')),
+        ),
+        h('section', {},
           h('h4', {}, 'Crosshair'),
           h('div', { className: 'cs-ch-preview' }, preview),
           h('div', { className: 'cs-set-row' }, h('span', {}, 'Style'), styles),
@@ -2792,7 +2898,7 @@ function csRender(box, api) {
         h('button', { type: 'button', className: 'secondary', onclick: () => {
           Object.assign(settings, JSON.parse(JSON.stringify(CS_DEFAULTS)), { stealer: settings.stealer, capture: settings.capture, tdm: settings.tdm }); // (those games' rules live on their own screens)
           csSaveSettings(settings);
-          binds = csKeys(settings); showAbility(); showCombat();
+          binds = csKeys(settings); showAbility(); showCombat(); CS_SFX.volume(settings.volume);
           csStyleCrosshair(crosshair, settings.ch, 0);
           renderSettings();
         } }, 'Reset to defaults'),
@@ -2906,6 +3012,7 @@ function csRender(box, api) {
     addCard(from, at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null, k.look);
     noise(p, k.scope ? 32 : 24, 4); // enemies nearby hear the throw
     flick(left);
+    CS_SFX.throw(1, left ? -0.25 : 0.25, k.look === 'brick' ? 1.7 : k.look === 'double' ? 1.2 : 0.8);
     if (ammo === 0) setTimeout(startReload, Math.min(250, k.interval * 1000)); // out: reload on its own
   };
   // Does a card along `dir` from `eye` go through the head of `foe` (null: the dummy)?
@@ -2923,7 +3030,7 @@ function csRender(box, api) {
       foe.flinch = true; // (a dash or magic jump away, if it has one ready)
     }
     const dealt = foe ? csHitFoe(foe, dmg, dir) : csHitDummy(d.dummy, dmg, dir);
-    if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); }
+    if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); CS_SFX.hit(headshot); }
     if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
     const target = foe || d.dummy;
     if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) d.kills = (d.kills || 0) + 1; }
@@ -2960,6 +3067,12 @@ function csRender(box, api) {
     }
   };
   const enemyThrow = (shot, e) => {
+    if (now - (e.sfxAt || -1) > 0.03) { // (heard: quieter with distance, from its side; nothing past 50 m; a spread of cards once)
+      e.sfxAt = now;
+      const dx = e.x - p.x, dz = e.z - p.z, far = Math.hypot(dx, dz, e.y - p.y);
+      const level = Math.pow(Math.max(0, 1 - far / 50), 2) * 0.75;
+      if (level > 0.02) CS_SFX.throw(level, (dx * Math.cos(d.yaw) + dz * Math.sin(d.yaw)) / (Math.hypot(dx, dz) || 1), shot.look === 'brick' ? 1.6 : 1);
+    }
     const hit = csRay(shot.eye, shot.dir, solids);
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
     const mine = e.team === 'player'; // (a teammate's card, Team Deathmatch)
@@ -2978,6 +3091,7 @@ function csRender(box, api) {
   const hurtMe = (damage, by = null) => {
     if (guarded('me', by)) return false;
     d.myHp = Math.max(0, d.myHp - damage);
+    CS_SFX.hurt();
     hurt.classList.remove('on');
     void hurt.offsetWidth; // restart the flash
     hurt.classList.add('on');
@@ -3085,7 +3199,7 @@ function csRender(box, api) {
       if (t.kind === 'me') { p.boost = { vx: away[0] * push, vz: away[2] * push, t: 0, dur: 0.35 }; p.vy = Math.max(p.vy, 4); p.ground = false; p.slide = null; }
       else if (t.kind === 'foe' && t.ref.state === 'up') t.ref.boost = { vx: away[0] * push, vz: away[2] * push, t: 0, dur: 0.35 };
     }
-    burstFx(at, colorOf(by), '', 2.4);
+    burstFx(at, colorOf(by), '', 2.4 * B.radius / 4.5); // (as big as its reach)
     noise({ x: at[0], y: at[1], z: at[2] }, 30, 4);
   };
   // Glare: everyone on the other side who can see the flash is blinded for a moment (you: a
