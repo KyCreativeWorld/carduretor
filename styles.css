@@ -4518,6 +4518,36 @@ button.td-close {
 .cs-down[hidden] { display: none; }
 .cs-down strong { font-family: Georgia, serif; font-size: 1.8rem; }
 
+/* Spectating a teammate (knocked out, Duel and Team Deathmatch): your own hands and readouts go;
+   who you're watching, their health and the enemies left show at the bottom; the knocked out
+   notice (Team Deathmatch) moves up out of the way, over a lighter tint. */
+.cs-wrap.spectating .cs-hand-box, .cs-wrap.spectating .cs-fly-layer, .cs-wrap.spectating .cs-crosshair,
+.cs-wrap.spectating .cs-ammo, .cs-wrap.spectating .cs-me, .cs-wrap.spectating .cs-ability,
+.cs-wrap.spectating .cs-reload { visibility: hidden; }
+.cs-wrap.spectating .cs-down { background: rgba(60, 10, 10, 0.16); justify-content: flex-start; padding-top: 9%; }
+.cs-spect {
+  position: absolute;
+  left: 50%;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: min(260px, 80%);
+  padding: 0.5rem 0.9rem;
+  border-radius: 12px;
+  background: rgba(30, 27, 29, 0.78);
+  color: #FFFAFA;
+  pointer-events: none;
+  z-index: 3;
+}
+.cs-spect[hidden] { display: none; }
+.cs-spect-who { font-weight: 700; font-size: 0.95rem; }
+.cs-spect-bar { width: 100%; height: 8px; border-radius: 4px; background: rgba(255, 250, 250, 0.18); overflow: hidden; }
+.cs-spect-bar > div { height: 100%; background: #5fd17a; border-radius: 4px; transition: width 0.15s; }
+.cs-spect-sub { font-size: 0.8rem; opacity: 0.8; }
+
 
 /* Card Shooter: movement abilities */
 .cs-class-hint { margin: -0.3rem 0 0; font-size: 0.85rem; opacity: 0.8; text-align: center; }
@@ -4768,6 +4798,51 @@ button.td-close {
 .cs-kill-vig.on { animation: cs-kill-vig 0.45s ease-out; }
 .cs-kill-vig.on::before { animation: cs-kill-shine 0.3s ease-in-out; }
 @keyframes cs-kill-vig { 0% { opacity: 0.6; } 12% { opacity: 1; } 55% { opacity: 1; } 100% { opacity: 0; } }
+/* The kill effect on the screen (see screenFx): Card Cyclone's falling cards, Royal Flush's gold
+   fan at the top bursting into light. */
+.cs-kill-screen { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 2; }
+.cs-kill-card, .cs-kill-fan > div {
+  background-size: 100% 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+.cs-kill-card {
+  position: absolute;
+  top: 0;
+  width: clamp(18px, 3.4%, 42px);
+  aspect-ratio: 22 / 30;
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.25));
+}
+.cs-kill-fan {
+  position: absolute;
+  left: 50%;
+  top: 3%;
+  width: clamp(26px, 4.2%, 54px);
+  aspect-ratio: 22 / 30;
+  margin-left: calc(clamp(26px, 4.2%, 54px) / -2);
+}
+.cs-kill-fan > div { position: absolute; inset: 0; transform-origin: 50% 100%; opacity: 0; filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.25)); }
+.cs-kill-flash {
+  position: absolute;
+  left: 50%;
+  top: 9%;
+  width: 46%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 246, 210, 0.95) 0%, rgba(255, 210, 90, 0.75) 22%, rgba(255, 186, 50, 0.3) 45%, rgba(255, 180, 40, 0) 68%);
+  opacity: 0;
+}
+.cs-kill-spark {
+  position: absolute;
+  left: 50%;
+  top: 9%;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: #ffe39a;
+  box-shadow: 0 0 10px 3px rgba(255, 196, 64, 0.9);
+  opacity: 0;
+}
 @keyframes cs-kill-shine { /* bottom (18%) to top (82%) */
   from { -webkit-mask-position: 0 18%; mask-position: 0 18%; }
   to { -webkit-mask-position: 0 82%; mask-position: 0 82%; }

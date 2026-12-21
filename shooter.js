@@ -68,10 +68,10 @@ const CS_CLASSES = [
   },
   {
     // (a shotgun: `pellets` cards at once, inside a cone `cone` radians wide around the aim)
-    id: 'pickup', name: 'Fifty-Two Pickup', kind: 'Shotgun', damage: 11, head: 14, pellets: 8, cone: 0.075,
+    id: 'pickup', name: 'Fifty-Two Pickup', kind: 'Shotgun', damage: 14, head: 17, pellets: 8, cone: 0.075,
     interval: 0.85, auto: false, spread: 0, bloom: 0, maxSpread: 0, ads: 1.3,
     ammo: 6, reload: 2.1, look: 'fan',
-    note: 'A shotgun: 8 cards fan out in your hand and all fly at once, 11 damage each. Deadly up close; far away, most miss. Six throws before a reload.',
+    note: 'A shotgun: 8 cards fan out in your hand and all fly at once, 14 damage each. Deadly up close; far away, most miss. Six throws before a reload.',
   },
   {
     // (a burst rifle: each click throws `burst` cards, `gap` s apart; `interval` is the wait after)
@@ -441,6 +441,9 @@ function csDuelWorld(accent) {
     for (let k = 0; k < 12; k++) {
       const za = from + dir * 0.5 * k, zb = from + dir * 0.5 * (k + 1);
       pair(x0, 0, Math.min(za, zb), x1, T - 0.375 * k, Math.max(za, zb), stepC);
+      // A low rail along each side of the bottom three steps: you get on at the bottom end (from
+      // the side, a body would catch on the step above and stick).
+      if (k >= 9) for (const [a0, a1] of [[x0 - 0.2, x0], [x1, x1 + 0.2]]) pair(a0, 0, Math.min(za, zb), a1, T - 0.375 * k + 0.6, Math.max(za, zb), stepC);
     }
   };
   ramp(-18, -15, 24, 1);      // up to the platform at the back, from behind it
@@ -705,7 +708,7 @@ function csStealerWorld(accent, mode = 'stealer') {
 // room barriers let it through. Built once per round.
 const CS_NAV_R = 0.45; // a little wider than a body, so routes keep off walls
 function csNavBuild(solids, team) {
-  const A = solids.size, Ai = Math.floor(A), N = 2 * Ai - 1, R = CS_NAV_R, H = CS_EYE + 0.1; // (spots on whole meters, even when the map's size isn't)
+  const A = solids.size, R = CS_NAV_R, Ai = Math.floor(A - R), N = 2 * Ai + 1, H = CS_EYE + 0.1; // (spots on every whole meter a body fits in, even when the map's size isn't whole)
   const boxes = solids.filter(b => b.pass !== team);
   const C = 2, M = Math.ceil(2 * A / C), cells = Array.from({ length: M * M }, () => []);
   const ci = v => { const i = Math.floor((v + A) / C); return i < 0 ? 0 : i >= M ? M - 1 : i; };
@@ -734,7 +737,7 @@ function csNavBuild(solids, team) {
   const nodes = [], cols = [];
   for (let i = 0; i < N; i++) {
     for (let j = 0; j < N; j++) {
-      const x = i + 1 - Ai, z = j + 1 - Ai, here = [];
+      const x = i - Ai, z = j - Ai, here = [];
       const ys = new Set([0]);
       for (const b of near(x, z)) if (hits(b, x, z)) ys.add(b.y1);
       for (const y of ys) {
@@ -746,7 +749,7 @@ function csNavBuild(solids, team) {
     }
   }
   const col = (x, z) => {
-    const i = Math.round(x) - 1 + Ai, j = Math.round(z) - 1 + Ai;
+    const i = Math.round(x) + Ai, j = Math.round(z) + Ai;
     return i < 0 || j < 0 || i >= N || j >= N ? [] : cols[i * N + j];
   };
   for (const n of nodes) {
@@ -938,8 +941,9 @@ const CS_STACK_PARTS = (() => {
 })();
 
 // The triangles for a list of boxes (plus the floor if asked: `floor` is its half width, with an
-// optional color and kind). `bottoms` adds the underside, which the world mostly doesn't show but
-// a falling dummy or a flying card does; a box with `under` gets one anyway (a tunnel's roof).
+// optional color and kind). `bottoms` adds the underside to every box (a falling dummy, a flying
+// card); a box off the ground always gets one (a table top or an arch to see up into, a block on
+// top of another, a tunnel's roof), so nothing raised is hollow from below.
 function csMesh(solids, { floor = false, bottoms = false, floorColor = [0.44, 0.41, 0.43], floorKind = 0 } = {}) {
   const pos = [], nrm = [], col = [], uv = [], kind = [];
   const quad = (a, b, c, d, n, color, k, w, hgt) => {
@@ -962,7 +966,7 @@ function csMesh(solids, { floor = false, bottoms = false, floorColor = [0.44, 0.
     quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], color, k, d, hgt);  // left
     quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], color, k, d, hgt);   // right
     quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], color, k, w, d);     // top
-    if (bottoms || under) quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], color, k, w, d);
+    if (bottoms || under || y0 > 0.01) quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], color, k, w, d);
   }
   return { pos, nrm, col, uv, kind, count: pos.length / 3 };
 }
@@ -2037,39 +2041,81 @@ const CS_SFX = (() => {
       tone(t, 0.2, 'sine', 95 * k, 38, voice(t, 0.004, 1.8, 0.2));
       hiss(t, 0.18, 'lowpass', 420, 160, 0.9, voice(t, 0.004, 2.2, 0.16));
     },
-    // A knockout you made: a rising arpeggio that grows with your streak (1 to 5). Each one is a
-    // step higher in key with one more note; the third adds a held chord, the fourth low brass,
-    // and the fifth a full fanfare: a brass chord swelling open, a timpani boom, a shimmer and a
-    // cymbal. It gets richer, not much louder. (Starts just after the hit's thud.)
+    // A knockout you made: a brass fanfare, like trumpets welcoming a king, growing with your
+    // streak (1 to 5) and a step higher in key each time. Each is a quick "da-da-da" on the root
+    // into longer notes and a held top note; from the second, more trumpets join in harmony on it;
+    // from the third, timpani; from the fourth, low brass under it and a timpani roll into it; the
+    // fifth, the full royal fanfare with a cymbal crash and a shimmer. Grander, not much louder.
+    // (Starts just after the hit's thud.)
     kill(n = 1) {
       if (!ready()) return;
       n = Math.max(1, Math.min(5, Math.round(n)));
-      const t0 = ac.currentTime + 0.05, root = 523.25 * Math.pow(2, (n - 1) * 2 / 12);
+      const t0 = ac.currentTime + 0.05, root = 392 * Math.pow(2, (n - 1) * 2 / 12); // (G4, rising)
       const f = st => root * Math.pow(2, st / 12);
-      const steps = [0, 4, 7, 12, 16, 19].slice(0, n + 1), gap = 0.075 - 0.006 * n;
-      const tEnd = t0 + (steps.length - 1) * gap, hold = 0.25 + 0.12 * n;
-      steps.forEach((st, i) => {
-        const t = t0 + i * gap, last = i === steps.length - 1, dec = last ? hold : 0.16, lv = (last ? 0.55 : 0.42) * (1 - 0.07 * (n - 1)); // (later ones quieter: their layers fill them out)
-        tone(t, dec, 'triangle', f(st), f(st), voice(t, 0.005, lv, dec));
-        tone(t, dec, 'sine', f(st) * 2, f(st) * 2, voice(t, 0.005, lv * 0.3, dec * 0.8));
-      });
-      const brass = (t, st, peak, dec, f0, f1) => { // a sawtooth through a lowpass opening f0 to f1
-        const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 1.2;
-        lp.frequency.setValueAtTime(f0, t); lp.frequency.exponentialRampToValueAtTime(f1, t + Math.min(0.4, dec));
-        lp.connect(voice(t, 0.05, peak, dec));
-        tone(t, dec, 'sawtooth', f(st), f(st), lp);
-      };
-      if (n >= 3) [0, 4, 7].forEach(st => tone(tEnd, hold, 'sine', f(st), f(st), voice(tEnd, 0.02, 0.09, hold)));
-      if (n === 4) [-12, -5].forEach(st => brass(tEnd, st, 0.14, 0.6, 500, 1800));
-      if (n === 5) {
-        [-12, 0, 4, 7, 12].forEach(st => brass(tEnd + 0.03, st, 0.07, 1.3, 700, 3200));        // the fanfare chord
-        tone(tEnd, 0.5, 'sine', 120, 45, voice(tEnd, 0.004, 0.45, 0.5));                 // timpani boom
-        hiss(tEnd, 0.9, 'highpass', 6000, 7000, 0.7, voice(tEnd, 0.005, 0.15, 0.9));      // cymbal
-        for (let i = 0; i < 12; i++) {                                                    // shimmer
-          const t = tEnd + 0.06 + i * 0.05, st = i % 2 ? 28 : 24;
-          tone(t, 0.08, 'sine', f(st), f(st), voice(t, 0.004, 0.06 * (1 - i / 14), 0.08));
+      // A trumpet: two buzzy saws a hair apart, scooping up into the note, through a filter that
+      // opens bright at the attack (the brassy blat) and settles; vibrato on long notes.
+      const brass = (t, fr, dur, peak, dark = 1) => {
+        const g = ac.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(peak, t + 0.025);
+        g.gain.setTargetAtTime(peak * 0.78, t + 0.03, 0.09);
+        g.gain.setTargetAtTime(0.0001, t + dur, 0.06);
+        g.connect(out);
+        const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 1.4;
+        lp.frequency.setValueAtTime(fr * 1.5, t);
+        lp.frequency.exponentialRampToValueAtTime(Math.min(10000, fr * 8 / dark), t + 0.05);
+        lp.frequency.exponentialRampToValueAtTime(Math.min(9000, fr * 4.5 / dark), t + 0.22);
+        lp.connect(g);
+        const end = t + dur + 0.4;
+        let lfo = null;
+        if (dur > 0.25) {
+          lfo = ac.createOscillator(); lfo.frequency.value = 5.6;
+          const depth = ac.createGain(); depth.gain.setValueAtTime(0, t); depth.gain.linearRampToValueAtTime(fr * 0.007, t + 0.3);
+          lfo.connect(depth); lfo.start(t); lfo.stop(end);
+          lfo.depth = depth;
         }
-      }
+        for (const cents of [-6, 6]) {
+          const o = ac.createOscillator(); o.type = 'sawtooth'; o.detune.value = cents;
+          o.frequency.setValueAtTime(fr * 0.96, t); o.frequency.exponentialRampToValueAtTime(fr, t + 0.035);
+          if (lfo) lfo.depth.connect(o.frequency);
+          o.connect(lp); o.start(t); o.stop(end);
+        }
+      };
+      const timp = (t, fr, peak) => { // a timpani hit: a deep drum tone and its thump
+        tone(t, 0.7, 'sine', fr * 1.04, fr, voice(t, 0.004, peak, 0.7));
+        hiss(t, 0.08, 'lowpass', 500, 160, 0.8, voice(t, 0.002, peak * 0.6, 0.08));
+      };
+      // The tune: [semitones over the root, beats], the last held.
+      const tunes = [
+        [[0, 0.09], [0, 0.09], [0, 0.09], [7, 0.4]],
+        [[0, 0.09], [0, 0.09], [0, 0.09], [4, 0.16], [7, 0.5]],
+        [[0, 0.09], [0, 0.09], [0, 0.09], [7, 0.16], [4, 0.16], [12, 0.6]],
+        [[0, 0.09], [0, 0.09], [0, 0.09], [7, 0.2], [0, 0.09], [7, 0.09], [12, 0.72]],
+        [[0, 0.085], [0, 0.085], [0, 0.085], [7, 0.2], [0, 0.085], [0, 0.085], [7, 0.085], [12, 0.85]],
+      ];
+      const tune = tunes[n - 1], lead = 0.2 * (1 - 0.07 * (n - 1));
+      let t = t0;
+      tune.forEach(([st, beat], i) => {
+        const last = i === tune.length - 1;
+        brass(t, f(st), last ? beat : beat * 0.82, lead);
+        if (n === 5 && !last && st) brass(t, f(st - 3), beat * 0.82, lead * 0.5); // (the fifth's: a second trumpet under the tune)
+        if (last) {
+          // The held note: trumpets in harmony on it (chord tones under it), low brass, drums.
+          [0, 4, 7, 12, 16].filter(c => c < st).slice(-Math.min(3, n - 1)).forEach(c => brass(t, f(c), beat, lead * 0.55));
+          if (n >= 4) { brass(t, f(-12), beat, lead * 0.7, 2.2); brass(t, f(-5), beat, lead * 0.45, 2); }
+          if (n >= 4) for (let k = 0; k < 6; k++) timp(t - 0.3 + k * 0.05, root / 4, 0.12 + k * 0.03); // (a roll into it)
+          if (n >= 3) timp(t, root / 4, 0.55);
+          if (n === 5) {
+            tone(t, 0.6, 'sine', 110, 42, voice(t, 0.004, 0.5, 0.6));                     // the boom
+            hiss(t, 1.0, 'highpass', 5500, 7000, 0.7, voice(t, 0.004, 0.18, 1.0));        // cymbal crash
+            for (let k = 0; k < 10; k++) {                                                 // shimmer
+              const ts = t + 0.1 + k * 0.06, sf = f(k % 2 ? 28 : 24);
+              tone(ts, 0.08, 'sine', sf, sf, voice(ts, 0.004, 0.05 * (1 - k / 12), 0.08));
+            }
+          }
+        }
+        t += beat;
+      });
     },
   };
 })();
@@ -2314,6 +2360,9 @@ function csRender(box, api) {
   const dashLines = h('div', { className: 'cs-dash-lines', 'aria-hidden': 'true' }); // speed lines round the edges while you dash
   // The held deck(s): set by dressHands for the class (the SMG holds a half deck in each hand).
   let hand = null, handL = null;
+  // Spectating (Duel, Team Deathmatch): knocked out while a teammate is still up, the camera
+  // follows one of them from behind (click or tap for the next); see specView.
+  let watch = null, specYaw = 0;
   let burstLeft = 0, burstT = 0; // a burst rifle's burst under way: the cards still to go, and the time to the next (see burstShot)
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
   const handBoxL = h('div', { className: 'cs-hand-box left' + (coarse ? ' phone' : '') });
@@ -2352,10 +2401,13 @@ function csRender(box, api) {
   const quizBox = h('div', { className: 'cs-quiz', hidden: true, role: 'dialog', 'aria-label': 'Flash card' });
   const banner = h('div', { className: 'cs-banner', hidden: true, role: 'status' });
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
+  // Spectating: who you're watching, their health, and how many enemies are still up.
+  const spectBox = h('div', { className: 'cs-spect', hidden: true, 'aria-live': 'polite' },
+    h('div', { className: 'cs-spect-who' }), h('div', { className: 'cs-spect-bar' }, h('div', {})), h('div', { className: 'cs-spect-sub' }));
   const wrap = h('div', { className: 'cs-wrap' },
     canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, flyLayer, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
-    h('div', { className: 'cs-top-right' }, stealHud, streakHud), streakBig, prompt, loadoutHint, banner, downBox, quizBox,
+    h('div', { className: 'cs-top-right' }, stealHud, streakHud), streakBig, prompt, loadoutHint, banner, downBox, spectBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
   box.append(wrap);
@@ -3080,6 +3132,40 @@ function csRender(box, api) {
       { transform: `translate(${(x0 + x1) / 2}px, ${(y0 + y1) / 2 - lift}px) rotate(${spin}deg) scale(1)`, offset: 0.5 },
       { transform: `translate(${x1}px, ${y1}px) rotate(${left ? 8 : -8}deg) scale(1)` },
     ], { duration: ms, easing: 'ease-in-out' }).onfinish = () => { card.remove(); if (reloadT === 0) { if (fan) to.fanIn('spread'); else to.show(true); } };
+  };
+  // The teammate you're watching (if you're down and one is up): the same one while it stays up,
+  // else the next.
+  const watched = () => {
+    if (!(fight || tdm) || !(d.downT > 0) || d.over) { watch = null; return null; }
+    if (!watch || watch.state !== 'up' || !allies.includes(watch)) {
+      watch = allies.find(a => a.state === 'up') || null;
+      if (watch) specYaw = watch.yaw;
+    }
+    return watch;
+  };
+  const nextWatch = () => {
+    const up = allies.filter(a => a.state === 'up');
+    if (!up.length) return;
+    watch = up[(up.indexOf(watch) + 1) % up.length];
+    specYaw = watch.yaw;
+  };
+  // The spectating camera: behind and a little above the teammate, turning with it (eased), and
+  // pulled in so a wall behind it doesn't get in the way; looking just past it.
+  const specView = (a, dt) => {
+    const turnBy = Math.atan2(Math.sin(a.yaw - specYaw), Math.cos(a.yaw - specYaw));
+    specYaw += turnBy * Math.min(1, dt * 5);
+    const fw = [Math.sin(specYaw), 0, -Math.cos(specYaw)], head = [a.x, a.y + 1.7, a.z];
+    // (straight behind if there's room; else higher up, over it, wherever there's most room)
+    let back = CS_VEC.norm([-fw[0], 0.42, -fw[2]]), dist = 0; // (straight behind, even if it's all blocked)
+    for (const up of [0.42, 0.9, 1.6, 3]) {
+      const dirB = CS_VEC.norm([-fw[0], up, -fw[2]]), room = Math.min(4, csRay(head, dirB, solids).t - 0.3);
+      if (room > dist + 0.4) { back = dirB; dist = room; }
+      if (dist >= 3) break;
+    }
+    dist = Math.max(0.6, dist);
+    const ahead = dist < 2.5 ? 6 : 3; // (close in: look farther ahead, past it)
+    const eye = CS_VEC.add(head, back, dist), look = [a.x + fw[0] * ahead, a.y + 1.3, a.z + fw[2] * ahead];
+    return { eye, f: CS_VEC.norm(CS_VEC.add(look, eye, -1)) };
   };
   const view = () => {
     const pitch = d.pitch;
@@ -4106,9 +4192,74 @@ function csRender(box, api) {
     numbers.push({ el, at, born: now, life: 600, rise: 0, center: false });
   };
   const GOLD = [1, 0.78, 0.25];
+  // On the screen, as the kill effect plays out there: Card Burst's golden glow round the edges
+  // with a shine pouring up; Card Cyclone's cards fluttering down from the top; Royal Flush's five
+  // gold cards appearing at the top, fanning out and bursting into golden light. Short and bold.
+  // (With reduced motion: the glow, for any.)
+  const cardArt = {};
+  const cardUrl = hex => cardArt[hex] || (cardArt[hex] = (() => {
+    const c = document.createElement('canvas'); c.width = CS_CARD_W; c.height = CS_CARD_H;
+    csPaintCardBack(c.getContext('2d'), 0, 0, hex); return c.toDataURL();
+  })());
+  const screenFx = id => {
+    if ((id !== 'cyclone' && id !== 'royal') || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      killVig.classList.remove('on'); void killVig.offsetWidth; killVig.classList.add('on'); // (restart it)
+      return;
+    }
+    const layer = h('div', { className: 'cs-kill-screen', 'aria-hidden': 'true' });
+    wrap.append(layer);
+    setTimeout(() => layer.remove(), 1700);
+    const W = layer.clientWidth || 800, H = layer.clientHeight || 600;
+    if (id === 'cyclone') {
+      const url = `url(${cardUrl(accentHex)})`;
+      for (let i = 0; i < 18; i++) {
+        const el = h('div', { className: 'cs-kill-card' });
+        el.style.backgroundImage = url;
+        el.style.left = `${3 + (i + Math.random()) / 18 * 94}%`;
+        layer.append(el);
+        const sway = (Math.random() - 0.5) * W * 0.12, r0 = Math.random() * 360, spin = (Math.random() < 0.5 ? -1 : 1) * (300 + Math.random() * 360), s = 0.75 + Math.random() * 0.5;
+        el.animate([
+          { transform: `translate(0, -${H * 0.12}px) rotate(${r0}deg) rotateY(0deg) scale(${s})`, opacity: 1 },
+          { transform: `translate(${sway}px, ${H * 0.45}px) rotate(${r0 + spin / 2}deg) rotateY(180deg) scale(${s})`, opacity: 1, offset: 0.5 },
+          { transform: `translate(${-sway * 0.5}px, ${H * 1.05}px) rotate(${r0 + spin}deg) rotateY(360deg) scale(${s})`, opacity: 0 },
+        ], { duration: 900 + Math.random() * 500, delay: Math.random() * 220, easing: 'cubic-bezier(0.35, 0.05, 0.65, 1)', fill: 'backwards' });
+      }
+      return;
+    }
+    // Royal Flush
+    const fan = h('div', { className: 'cs-kill-fan' }), url = `url(${cardUrl('#e3ad2b')})`;
+    layer.append(fan);
+    for (let i = 0; i < 5; i++) {
+      const el = h('div', {}), a = (i - 2) * 16;
+      el.style.backgroundImage = url;
+      fan.append(el);
+      el.animate([
+        { transform: 'translateY(30%) rotate(0deg) scale(0.6)', opacity: 0, filter: 'brightness(1)' },
+        { transform: `rotate(${a}deg) scale(1)`, opacity: 1, filter: 'brightness(1)', offset: 0.35 },
+        { transform: `rotate(${a}deg) scale(1.04)`, opacity: 1, filter: 'brightness(1.4)', offset: 0.6 },
+        { transform: `translateY(-25%) rotate(${a * 1.5}deg) scale(1.6)`, opacity: 0, filter: 'brightness(3)' },
+      ], { duration: 640, easing: 'ease-out', fill: 'forwards' });
+    }
+    const flash = h('div', { className: 'cs-kill-flash' });
+    layer.append(flash);
+    flash.animate([
+      { transform: 'translate(-50%, -50%) scale(0.2)', opacity: 0 },
+      { transform: 'translate(-50%, -50%) scale(0.2)', opacity: 0, offset: 0.5 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: 0.68 },
+      { transform: 'translate(-50%, -50%) scale(1.5)', opacity: 0 },
+    ], { duration: 900, easing: 'ease-out', fill: 'forwards' });
+    for (let i = 0; i < 14; i++) {
+      const el = h('div', { className: 'cs-kill-spark' }), a = i / 14 * Math.PI * 2 + Math.random() * 0.3, r = Math.min(W, H) * (0.12 + Math.random() * 0.12);
+      layer.append(el);
+      el.animate([
+        { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+        { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: 0.01 },
+        { transform: `translate(calc(-50% + ${Math.cos(a) * r}px), calc(-50% + ${Math.abs(Math.sin(a)) * r * 0.9 + Math.sin(a) * r * 0.2}px)) scale(0.3)`, opacity: 0 },
+      ], { duration: 480, delay: 400, easing: 'cubic-bezier(0.2, 0.7, 0.4, 1)', fill: 'both' });
+    }
+  };
   const killFx = (at, dir, id = Cardency.killEffectOf(playClass)) => {
-    // (the golden kill vignette, pouring down from the top: the same whatever the effect)
-    killVig.classList.remove('on'); void killVig.offsetWidth; killVig.classList.add('on'); // (restart it)
+    screenFx(id);
     const chest = [at[0], at[1] + 1.2, at[2]];
     const flat = CS_VEC.norm([dir[0], 0, dir[2]]);
     if (id === 'cyclone') {
@@ -4279,6 +4430,7 @@ function csRender(box, api) {
   // pressed while the first is held: throwing while holding the zoom.
   canvas.addEventListener('mousedown', e => {
     canvas.focus({ preventScroll: true });
+    if (!d.menu && e.button === 0 && watched()) { nextWatch(); return; } // (spectating: the next teammate)
     if (d.menu || quiz) return;
     if (document.pointerLockElement === canvas) {
       if (e.button === 0) startFiring();
@@ -4294,6 +4446,7 @@ function csRender(box, api) {
     if (e.pointerType === 'mouse') return; // (see mousedown)
     canvas.focus({ preventScroll: true });
     if (d.menu) return;
+    if (watched()) { e.preventDefault(); nextWatch(); return; } // (spectating: the next teammate)
     e.preventDefault();
     help.hidden = true;
     try { canvas.setPointerCapture(e.pointerId); } catch {} // (keeps the drag when the finger slides off)
@@ -4520,7 +4673,7 @@ function csRender(box, api) {
         upE.forEach(e => step(e, theirs));
         upA.forEach(a => step(a, upE));
         if (meUp && d.myHp <= 0) { // knocked out: out for the rest of the round (your teammates fight on)
-          d.downT = 1e9; d.knockouts = (d.knockouts || 0) + 1; d.streak = 0; firing = false;
+          d.downT = 1e9; d.knockouts = (d.knockouts || 0) + 1; d.streak = 0; firing = false; abilityCool = 0; combatCool = 0; // (your ability and boost ready again)
           if (allies.some(a => a.state === 'up')) news('Knocked out: your team fights on', 'bad');
         }
         const enemiesUp = foes.some(e => e.state === 'up'), oursUp = !(d.downT > 0) || allies.some(a => a.state === 'up');
@@ -4678,7 +4831,7 @@ function csRender(box, api) {
       }
       // You: knocked out at 0 health, back after a few seconds where enemies are fewest.
       if (!out && d.myHp <= 0) {
-        d.downT = CS_STEALER.respawn; d.knockouts++; d.streak = 0;
+        d.downT = CS_STEALER.respawn; d.knockouts++; d.streak = 0; abilityCool = 0; combatCool = 0; // (your ability and boost ready when you're back)
         if (tdm) d.lives.player = Math.max(0, d.lives.player - 1);
         closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false;
         // Coming back takes a few flash cards too (none when your team has no lives left).
@@ -4852,8 +5005,10 @@ function csRender(box, api) {
     if (!d.menu) stepBoosts(dt);
     drawBoosts(items);
 
-    const { eye, f } = view();
-    const vp = gfx.draw(eye, f, items, fov());
+    const spec = watched();
+    wrap.classList.toggle('spectating', !!spec);
+    const { eye, f } = spec ? specView(spec, dt) : view();
+    const vp = gfx.draw(eye, f, items, spec ? CS_FOV : fov()); // (no zoom while spectating)
     lastView = { vp, w: canvas.clientWidth, h: canvas.clientHeight };
 
     // The crosshair widens with the spread (how far from the middle a card may land, in pixels).
@@ -4970,6 +5125,17 @@ function csRender(box, api) {
           : secs > 0 ? `Back in ${secs}` : 'Back now';
       }
       if (!banner.hidden && now >= newsUntil) banner.hidden = true;
+    }
+    {
+      const w = watched();
+      spectBox.hidden = !w;
+      if (w) {
+        const upA = allies.filter(a => a.state === 'up').length, upE = upFoes().length;
+        const who = `Spectating · Teammate ${allies.indexOf(w) + 1}`, sub = `${upE} ${upE === 1 ? 'enemy' : 'enemies'} left` + (upA > 1 ? ` · ${coarse ? 'Tap' : 'Click'} to switch` : '');
+        if (spectBox.firstChild.textContent !== who) spectBox.firstChild.textContent = who;
+        if (spectBox.lastChild.textContent !== sub) spectBox.lastChild.textContent = sub;
+        spectBox.children[1].firstChild.style.width = `${Math.max(0, w.hp / w.max) * 100}%`;
+      }
     }
     if (fight || castle) {
       showMyCards();
