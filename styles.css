@@ -3664,7 +3664,7 @@ button.td-close {
 .cs-glove {
   position: relative;
   aspect-ratio: var(--deck-ratio);
-  margin-bottom: -60%; /* (held low: the arm runs on below the edge) */
+  margin-bottom: -88%; /* (held low, out of the way: the arm runs on below the edge, the cards just above it) */
   transform: rotate(5deg); /* (leaning out, away from the crosshair) */
   transform-origin: bottom right;
 }
@@ -4255,6 +4255,63 @@ button.td-close {
   z-index: 2;
 }
 .cs-steal-hud[hidden] { display: none; }
+
+/* Top right: the mode's readout, with your kill streak under it (in its color: see csStreakColor). */
+.cs-top-right {
+  position: absolute;
+  top: calc(0.6rem + env(safe-area-inset-top));
+  right: calc(0.6rem + env(safe-area-inset-right));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  pointer-events: none;
+  z-index: 2;
+}
+.cs-top-right .cs-steal-hud { position: static; }
+.cs-streak {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 10px;
+  background: rgba(30, 27, 29, 0.7);
+  color: #FFFAFA;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.cs-streak[hidden] { display: none; }
+.cs-streak span { opacity: 0.75; }
+.cs-streak strong { font-size: 1rem; color: var(--streak-c, #FFFAFA); font-variant-numeric: tabular-nums; }
+/* The streak's number, big, at 3 and every 5th: it pops in, holds, and fades. */
+.cs-streak-pop {
+  position: absolute;
+  left: 50%;
+  top: 18%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: var(--streak-c, #FFFAFA);
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.45), 0 0 18px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 2;
+}
+.cs-streak-pop strong { font-size: 3.4rem; line-height: 1; font-weight: 800; }
+.cs-streak-pop span { font-size: 0.9rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.cs-streak-pop.on { animation: cs-streak-pop 1.6s ease-out forwards; }
+@keyframes cs-streak-pop {
+  0% { opacity: 0; transform: translateX(-50%) scale(0.5); }
+  12% { opacity: 1; transform: translateX(-50%) scale(1.15); }
+  22% { transform: translateX(-50%) scale(1); }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(-50%) translateY(-0.6rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cs-streak-pop.on { animation: cs-streak-fade 1.6s linear forwards; }
+  @keyframes cs-streak-fade { 0%, 75% { opacity: 1; transform: translateX(-50%); } 100% { opacity: 0; transform: translateX(-50%); } }
+}
 
 .cs-steal-hud .cs-pip {
   width: 0.7rem;

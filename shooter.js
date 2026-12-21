@@ -110,19 +110,19 @@ const CS_COMBAT = [
   { id: 'sticky', name: 'Sticky Ace', cooldown: 11, note: 'Throw an ace that sticks where it lands. On an enemy it pops right away; on a wall or the floor it waits like a mine and pops when an enemy comes near: 50 damage up close, 20 at the edge.' },
   { id: 'smoke', name: 'Smoke Shuffle', cooldown: 15, note: 'Lob a deck that bursts into a cloud of card dust for 6 s. No one can see through it.' },
   { id: 'heal', name: 'Healing Whirl', cooldown: 20, note: 'Lob a deck that spins up a green whirl of cards 8 m across for 5 s: everyone inside heals 7 health every half second, enemies too, so keep them out.' },
-  { id: 'hurricane', name: 'Card Hurricane', cooldown: 20, note: 'Lob a deck that spins up a whirl of cards 8 m across for 4 s: 10 damage every half second to each enemy inside.' },
+  { id: 'hurricane', name: 'Card Hurricane', cooldown: 20, note: 'Lob a deck that spins up a whirl of cards 8 m across for 4 s: 12 damage every half second to each enemy inside.' },
   { id: 'radar', name: 'Card Radar', cooldown: 16, note: 'Send out a pulse that finds every enemy within 40 m: for 5 s their health bars show through walls, outlined in red, so you know where they are.' },
 ];
 const CS_CB = {
-  lob: 17, lobUp: 4, gravity: 20, fly: 40, // m/s: lobbed throws (plus some upward) and straight ones
-  burst: { radius: 7, max: 45, min: 15, fuse: 0.5, push: 10 },
+  lob: 17, lobUp: 4, gravity: 20, fly: 40, // m/s: lobbed throws (plus some upward) and straight ones (Card Burst's: burst.lob, farther)
+  burst: { radius: 7, max: 45, min: 15, fuse: 0.5, push: 10, lob: 24 },
   spread: { cards: 7, cone: 0.13, damage: 14, head: 18 },
   wall: { width: 2.8, height: 2.1, thick: 0.25, time: 5, range: 20 },
   glare: { radius: 22, time: 2.5, speed: 24, fuse: 0.7 }, // (it flies out at `speed` and goes off after `fuse` s, or sooner on what it hits)
   sticky: { fuse: 0.35, arm: 0.5, trigger: 2.5, life: 25, damage: 50, splash: 20, radius: 3 }, // (fuse: from tripping to popping; a mine waits up to `life` s; whoever trips it is in its reach)
   smoke: { radius: 3.5, time: 6 },
   heal: { radius: 4, time: 5, every: 0.5, amount: 7 }, // (Healing Whirl: a Card Hurricane that heals everyone in it, either side)
-  hurricane: { radius: 4, time: 4, every: 0.5, damage: 10 },
+  hurricane: { radius: 4, time: 4, every: 0.5, damage: 12 },
   radar: { range: 40, time: 5 }, // (an enemy's tells its whole side where you are)
 };
 const CS_CB_LOBBED = new Set(['burst', 'smoke', 'hurricane', 'heal']);
@@ -1935,6 +1935,15 @@ function csHandArt(accentHex, { deck = false, held = 0, fan = false } = {}) {
   };
 }
 
+// A kill streak's color: white at the start, warming through yellow and orange to red by 20, in
+// small steps (a little redder each kill).
+function csStreakColor(n) {
+  const stops = [[255, 250, 250], [255, 226, 77], [255, 140, 26], [232, 38, 30]];
+  const t = Math.max(0, Math.min(1, (n - 1) / 19)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(t)), k = t - i;
+  const c = stops[i].map((v, j) => Math.round(v + (stops[i + 1][j] - v) * k));
+  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+}
+
 // =====================================================================
 // Sound: made in code with Web Audio (nothing to download, works offline)
 // =====================================================================
@@ -2322,6 +2331,17 @@ function csRender(box, api) {
     h('span', { className: 'cs-tag-text' }), h('div', { className: 'cs-tag-bar' }, h('div', {})))) : [];
   const duelHud = fight && d.rules && (d.rules.allies || d.rules.enemies > 1 || d.rules.wins > 1); // (a plain one on one shows none)
   const stealHud = h('div', { className: 'cs-steal-hud', hidden: !castle && !duelHud });
+  // Your kill streak (knockouts since you were last knocked out), top right under the mode's
+  // readout, in its color (see csStreakColor); and its number, big, at 3 and every 5th.
+  const streakHud = h('div', { className: 'cs-streak', hidden: !fight && !castle }, h('span', {}, 'Streak'), h('strong', {}, '0'));
+  const streakBig = h('div', { className: 'cs-streak-pop', 'aria-live': 'polite' });
+  const streakPop = () => {
+    const n = d.streak;
+    if (n < 3 || (n !== 3 && n % 5)) return;
+    streakBig.replaceChildren(h('strong', {}, String(n)), h('span', {}, 'kill streak'));
+    streakBig.style.setProperty('--streak-c', csStreakColor(n));
+    streakBig.classList.remove('on'); void streakBig.offsetWidth; streakBig.classList.add('on');
+  };
   const prompt = h('div', { className: 'cs-prompt', hidden: true });
   // In your spawn room (the safe area, where you come back): a reminder you can change your
   // loadout there ("[M] Loadout"; on phones, a button that opens it).
@@ -2335,7 +2355,7 @@ function csRender(box, api) {
   const wrap = h('div', { className: 'cs-wrap' },
     canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, flyLayer, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
-    stealHud, prompt, loadoutHint, banner, downBox, quizBox,
+    h('div', { className: 'cs-top-right' }, stealHud, streakHud), streakBig, prompt, loadoutHint, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
   box.append(wrap);
@@ -3158,7 +3178,7 @@ function csRender(box, api) {
     if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); CS_SFX.hit(headshot); }
     if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
     const target = foe || d.dummy;
-    if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) { d.kills = (d.kills || 0) + 1; d.streak = (d.streak || 0) % 5 + 1; CS_SFX.kill(d.streak); } } // (the streak's sound builds to the fifth, then starts over)
+    if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) { d.kills = (d.kills || 0) + 1; d.streak = (d.streak || 0) + 1; CS_SFX.kill((d.streak - 1) % 5 + 1); streakPop(); } } // (the streak's sound builds to the fifth, then starts over)
     return dealt;
   };
   // A card you can see, flying from `from` to `at` (where the ray along `dir` hit `what`).
@@ -3485,7 +3505,7 @@ function csRender(box, api) {
     if (id === 'spread') { spreadMine(); return; }
     const { eye, f, right, up } = view();
     const from = CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45);
-    if (CS_CB_LOBBED.has(id)) launch(id, 'player', 'me', from, CS_VEC.add(CS_VEC.scale(f, CS_CB.lob), [0, CS_CB.lobUp, 0]), 3);
+    if (CS_CB_LOBBED.has(id)) launch(id, 'player', 'me', from, CS_VEC.add(CS_VEC.scale(f, id === 'burst' ? CS_CB.burst.lob : CS_CB.lob), [0, CS_CB.lobUp, 0]), 3);
     else { // straight at what the crosshair is on
       const hit = csRay(eye, f, solids, throwTargets());
       const to = CS_VEC.add(eye, f, Math.min(hit.t, 60));
@@ -4731,6 +4751,7 @@ function csRender(box, api) {
     reload.hidden = reloadT === 0 && (cooldown === 0 || k.interval < 0.6);
     if (!reload.hidden) reload.firstChild.style.width = `${(reloadT > 0 ? 1 - reloadT / reloadTime() : 1 - cooldown / k.interval) * 100}%`;
     ammoHud.hidden = !d.mode;
+    { const n = d.streak || 0; if (streakHud.dataset.v !== String(n)) { streakHud.dataset.v = String(n); streakHud.lastChild.textContent = String(n); streakHud.style.setProperty('--streak-c', n ? csStreakColor(n) : ''); } }
     ammoHud.classList.toggle('low', ammo <= Math.max(1, Math.floor(k.ammo / 5)));
     ammoHud.classList.toggle('busy', reloadT > 0);
     ammoHud.firstChild.textContent = reloadT > 0 ? 'Reloading' : String(ammo);
