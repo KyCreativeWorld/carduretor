@@ -4322,6 +4322,8 @@ button.td-close {
 }
 .cs-steal-hud .cs-pip.player { background: #6fcf6a; border-color: #6fcf6a; }
 .cs-steal-hud .cs-pip.enemy { background: #ef4444; border-color: #ef4444; }
+/* Juggernaut: its pip is bigger */
+.cs-steal-hud .cs-pip.jug { width: 1.05rem; height: 1.3rem; border-width: 2px; }
 /* Capture the Card: the score and the time left */
 .cs-steal-hud .cs-score { font-variant-numeric: tabular-nums; margin-right: 0.2rem; }
 .cs-steal-hud .cs-score .mine { color: #a7f3a0; }
