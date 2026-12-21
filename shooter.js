@@ -95,7 +95,7 @@ const CS_COMBAT = [
   { id: 'glare', name: 'Glare', cooldown: 15, note: 'Shoot out a shiny card that flashes a moment later (or when it hits something). Enemies that can see the flash lose track of you for 2.5 s. Look away: it blinds you too if you\'re looking at it.' },
   { id: 'sticky', name: 'Sticky Ace', cooldown: 11, note: 'Throw an ace that sticks where it lands. On an enemy it pops right away; on a wall or the floor it waits like a mine and pops when an enemy comes near: 50 damage up close, 20 at the edge.' },
   { id: 'smoke', name: 'Smoke Shuffle', cooldown: 15, note: 'Lob a deck that bursts into a cloud of card dust for 6 s. No one can see through it.' },
-  { id: 'heal', name: 'Healing Whirl', cooldown: 20, note: 'Lob a deck that spins up a green whirl of cards 8 m across for 5 s: you and your teammates inside heal 7 health every half second.' },
+  { id: 'heal', name: 'Healing Whirl', cooldown: 20, note: 'Lob a deck that spins up a green whirl of cards 8 m across for 5 s: everyone inside heals 7 health every half second, enemies too, so keep them out.' },
   { id: 'hurricane', name: 'Card Hurricane', cooldown: 20, note: 'Lob a deck that spins up a whirl of cards 8 m across for 4 s: 10 damage every half second to each enemy inside.' },
   { id: 'radar', name: 'Card Radar', cooldown: 16, note: 'Send out a pulse that finds every enemy within 40 m: for 5 s their health bars show through walls, outlined in red, so you know where they are.' },
 ];
@@ -107,7 +107,7 @@ const CS_CB = {
   glare: { radius: 22, time: 2.5, speed: 24, fuse: 0.7 }, // (it flies out at `speed` and goes off after `fuse` s, or sooner on what it hits)
   sticky: { fuse: 0.35, arm: 0.5, trigger: 2.5, life: 25, damage: 50, splash: 20, radius: 3 }, // (fuse: from tripping to popping; a mine waits up to `life` s; whoever trips it is in its reach)
   smoke: { radius: 3.5, time: 6 },
-  heal: { radius: 4, time: 5, every: 0.5, amount: 7 }, // (Healing Whirl: a Card Hurricane that heals your side)
+  heal: { radius: 4, time: 5, every: 0.5, amount: 7 }, // (Healing Whirl: a Card Hurricane that heals everyone in it, either side)
   hurricane: { radius: 4, time: 4, every: 0.5, damage: 10 },
   radar: { range: 40, time: 5 }, // (an enemy's tells its whole side where you are)
 };
@@ -1266,8 +1266,34 @@ const CS_DUMMY_HEAD = { x0: -0.19, y0: 1.62, z0: -0.18, x1: 0.19, y1: 1.99, z1: 
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => csPlace([{ x0: -0.3, y0: 0, z0: -0.3, x1: 0.3, y1: low ? CS_CROUCH_H : CS_STAND_H, z1: 0.3 }], p.x, p.y, p.z);
 
-function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null, combat = csRandomEnemyCombat(), power = csRandomEnemyPower()) {
+// Bot tags: each bot (enemy or teammate) gets one when it first appears and keeps it all game,
+// through knockouts and rounds. It's never shown; it decides how the bot plays:
+//   aggressive: after its target nearly all the time: gets in close, hardly takes cover, searches
+//     longer, and (on the castle) keeps a rough idea of where you are; always hunts.
+//   safe: keeps its health up: at full or nearly (75%+) it fights as usual; below that it holds
+//     back (waits for you rather than searching, fights from the far end of its range); below
+//     half it retreats out of sight to cover and goes for healing (Healing Whirls from farther,
+//     health packs on the castle).
+//   objective: goes for the objective (guarding the stacks, capturing flags); in Duel and Team
+//     Deathmatch, a team player: sticks with its teammates and goes after whoever one is fighting.
+//     In between aggressive and safe otherwise.
+//   flanker: doesn't come at you head on: circles round to your side or back first.
+//   lurker: waits at a spot with a view (high up if it can), and doesn't push in when it sees
+//     you; moves on after a while, or when shot at.
+//   support: stays with its teammates (the most hurt, or one in a fight), lobs its Healing Whirl
+//     (which it more often has) on them; only given to a bot with teammates.
+const CS_TAGS = ['aggressive', 'safe', 'objective', 'flanker', 'lurker', 'support'];
+// Tags for a side's n bots: dealt from shuffled decks of all of them, so there are about as many
+// of each (`mates` false: no support, for a bot with no teammates).
+function csDealTags(n, mates = true) {
+  const kinds = CS_TAGS.filter(t => mates || t !== 'support'), out = [];
+  while (out.length < n) out.push(...[...kinds].sort(() => Math.random() - 0.5));
+  return out.slice(0, n);
+}
+function csNewEnemy(at = CS_FIGHT_ENEMY, klass = null, ability = null, combat = csRandomEnemyCombat(), power = csRandomEnemyPower(), tag = csDealTags(1)[0]) {
+  if (tag === 'support' && combat !== 'heal' && Math.random() < 0.5) combat = 'heal'; // (support: more often a Healing Whirl)
   return {
+    tag,
     ...csNewDummy(CS_ENEMY_HP + (power === 'thick' ? 20 : 0)), stays: true, klass, // (Thick Deck: 170 health)
     // its combat boost (cbUse: one it's using this step, for the screen to carry out; cbT: a gold
     // flash after using one) and power; dazzle: seconds left blinded by a Glare
@@ -1300,7 +1326,7 @@ function csLocalToWorld([lx, ly, lz], x, y, z, yaw) {
 // the shooter's eye (`from`) can't see its chest or head at: free to stand in, with footing, and
 // a straight walk away. Null when there's none.
 const CS_COVER = { reach: [2.5, 4, 6, 8.5], spots: 12, fire: 2.2, hold: [0.7, 1.6], again: [2.5, 4.5], chance: 0.8, near: 3 };
-function csFindCover(e, from, target, solids) {
+function csFindCover(e, from, target, solids, back = false) { // (back: away from the target, to get out of the fight)
   const A = (solids.size || CS_ARENA) - 0.6;
   const toT0 = Math.hypot(target.x - e.x, target.z - e.z);
   const hidden = (x, y, z) => { // (chest and head, across the body's width)
@@ -1321,7 +1347,7 @@ function csFindCover(e, from, target, solids) {
     if (Math.abs(x) > A || Math.abs(z) > A) continue;
     const toT = Math.hypot(target.x - x, target.z - z);
     if (toT < CS_COVER.near) continue;
-    const score = r + (toT - toT0) * 1.2; // (nearer and further forward is better)
+    const score = r + (toT - toT0) * (back ? -1.2 : 1.2); // (nearer and further forward is better; or back)
     if (score >= bestScore) continue;
     if (!fits(x, y, z) || !footing(x, y, z) || !hidden(x, y, z)) continue;
     if (csRay([e.x, y + 0.6, e.z], [dx, 0, dz], solids).t < r - 0.3) continue; // (a wall in the way)
@@ -1352,6 +1378,11 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (!sees) goal = brain.goal(e); // (which searches where it last saw you: e.lastX/Y/Z, e.lastSeen)
   }
   e.seen = sees ? e.seen + dt : 0;
+  // Its tag (see CS_TAGS) and how hurt it is change how close it fights and when it takes cover.
+  const tag = e.tag, hurt = e.max ? Math.max(0, 1 - e.hp / e.max) : 0;
+  const careful = tag === 'safe' && hurt > 0.25, fleeing = tag === 'safe' && hurt > 0.5;
+  const near = tag === 'aggressive' ? K.near * 0.6 : careful ? K.far * 0.85 : K.near;
+  const far = tag === 'aggressive' ? K.far * 0.75 : careful ? K.far + 4 : tag === 'lurker' ? Infinity : K.far; // (lurker: doesn't push in)
   // Under fire: off to cover (see csFindCover), staying there a moment after the shots stop, then
   // back to the fight (and, being nearer, on to the next cover when shot at again).
   if (e.underFire) e.underFire = e.underFire > 0 ? Math.max(0, e.underFire - dt) : Math.min(0, e.underFire + dt); // (below 0: chose to stand and fight, for that long)
@@ -1359,19 +1390,37 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.cover) {
     const c = e.cover, there = Math.hypot(c.x - e.x, c.z - e.z) < 0.45;
     c.t += dt; if (there) c.held += dt;
-    if ((e.underFire <= 0 && c.held >= c.stay) || c.t > 6) { e.cover = null; e.coverIn = CS_COVER.again[0] + Math.random() * (CS_COVER.again[1] - CS_COVER.again[0]); }
-  } else if (e.underFire > 0 && !(e.coverIn > 0) && e.fireFrom) {
-    const c = csFindCover(e, e.fireFrom, p, solids);
-    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: CS_COVER.hold[0] + Math.random() * (CS_COVER.hold[1] - CS_COVER.hold[0]) }; // (hold: stand still there)
+    if ((e.underFire <= 0 && c.held >= c.stay && !(fleeing && sees)) || c.t > (fleeing ? 10 : 6)) { e.cover = null; e.coverIn = CS_COVER.again[0] + Math.random() * (CS_COVER.again[1] - CS_COVER.again[0]); }
+  } else if (((e.underFire > 0 && e.fireFrom && !(tag === 'aggressive' && hurt < 0.7)) || (fleeing && sees)) && !(e.coverIn > 0)) {
+    // (aggressive: only when badly hurt; safe below half: whenever it's seen, back out of the fight)
+    const from = e.underFire > 0 && e.fireFrom ? e.fireFrom : [p.x, p.y + 1.5, p.z];
+    const c = csFindCover(e, from, p, solids, fleeing);
+    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: (CS_COVER.hold[0] + Math.random() * (CS_COVER.hold[1] - CS_COVER.hold[0])) * (fleeing ? 4 : 1) }; // (hold: stand still there)
     else e.coverIn = 1; // (none near: fight on, and look again soon)
   }
   if (e.cover) goal = e.cover;
+  // Healing Whirls (everyone in one heals, either side): it would rather be in one than not, and
+  // the more hurt it is, the farther it goes for one (up to 28 m, if the whirl lasts till it gets
+  // there), and from half health down, before taking cover. In one, it stays in (nearer the
+  // middle the more hurt it is): see where it walks, below.
+  const HR = CS_CB.heal.radius, seek = tag === 'safe' ? 4 + 40 * hurt : tag === 'aggressive' ? (hurt > 0.6 ? 24 * hurt : 0) : 4 + 24 * hurt;
+  let whirl = null, whirlIn = false;
+  for (const st of solids.storms || []) {
+    if (!st.heal || Math.abs(st.y - e.y) > 2) continue;
+    const off = Math.hypot(st.x - e.x, st.z - e.z);
+    if (off < HR - 0.3) { whirl = st; whirlIn = true; break; }
+    if (off < seek && off / CS_WALK < st.left - 0.5 && (!whirl || off < Math.hypot(whirl.x - e.x, whirl.z - e.z))) whirl = st;
+  }
+  if (whirl && (!e.cover || hurt > 0.5 || tag === 'safe')) {
+    if (!whirlIn) goal = { x: whirl.x, y: whirl.y, z: whirl.z, hold: true };
+    else if (hurt > 0 && goal && !goal.cover) goal = null; // (no wandering off to search: it fights from in here)
+  }
 
   // Where it heads: its goal when it isn't fighting; on a big map, you too when it sees you but
   // you're out of range or on another level. brain.route finds the way there (around walls, up
   // and down levels): the next spot to walk to. Otherwise (and in Duel) it walks straight.
   const px = dx / dist, pz = dz / dist; // toward you
-  const chase = goal || (brain && sees && (dist > K.far || Math.abs(p.y - e.y) > 1.5) ? { x: p.x, y: p.y, z: p.z } : null);
+  const chase = goal || (brain && sees && ((dist > far && !careful) || (Math.abs(p.y - e.y) > 1.5 && tag !== 'lurker' && !careful)) ? { x: p.x, y: p.y, z: p.z } : null);
   const via = chase ? (brain && brain.route ? brain.route(e, chase) : chase) : p;
   const sDist = Math.hypot(via.x - e.x, via.z - e.z) || 1e-6;
   const tx = (via.x - e.x) / sDist, tz = (via.z - e.z) / sDist; // the way it walks to get there
@@ -1388,9 +1437,9 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   } else if (goal) {
     const there = Math.hypot(goal.x - e.x, goal.z - e.z) < (goal.cover ? 0.3 : goal.hold ? 0.8 : 1.2) && Math.abs((goal.y ?? e.y) - e.y) < 1.2;
     if (there) { mx = 0; mz = 0; } else { mx = tx; mz = tz; }
-  } else if (!sees || chase || dist > K.far) { mx = tx; mz = tz; }
-  else if (dist < K.near) { mx = -px * 0.7; mz = -pz * 0.7; }
-  else { const side = Math.sin(e.clock * 0.9) * 0.6; mx = -pz * side; mz = px * side; }
+  } else if (!sees || chase || dist > far) { mx = tx; mz = tz; }
+  else if (dist < near) { mx = -px * 0.7; mz = -pz * 0.7; }
+  else { const side = Math.sin(e.clock * 0.9) * (tag === 'lurker' ? 0.25 : 0.6); mx = -pz * side; mz = px * side; }
   // Dodge: now and then (sooner after being hit) it jumps and runs to one side.
   e.dodgeIn -= dt;
   const pace = CS_WALK;
@@ -1402,6 +1451,14 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.dodgeT > 0) {
     e.dodgeT -= dt;
     mx = -pz * e.dodgeSide; mz = px * e.dodgeSide;
+  }
+  // In a Healing Whirl and hurt: it keeps within it (strafing, backing off, dodging), pulled back
+  // toward the middle when near its edge; the more hurt, the nearer the middle.
+  if (whirlIn && hurt > 0 && !(e.cover && hurt <= 0.5)) {
+    const ox = e.x - whirl.x, oz = e.z - whirl.z, o = Math.hypot(ox, oz) || 1e-6, ux = ox / o, uz = oz / o;
+    const keep = HR * (0.85 - 0.45 * hurt);
+    if (o > keep * 0.6) { const out = mx * ux + mz * uz; if (out > 0) { mx -= ux * out; mz -= uz * out; } }
+    if (o > keep) { mx -= ux * 0.6; mz -= uz * 0.6; }
   }
   // It moves with the player's physics: speeds (sideways a bit slower), gravity and jumps.
   { const fx = Math.sin(e.yaw), fz = -Math.cos(e.yaw), along = mx * fx + mz * fz;
@@ -1423,9 +1480,9 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
         e.vy = CS_JUMP; e.usedDouble = true;
         if (e.dodgeT > 0) { e.dodgeSide = -e.dodgeSide; e.dodgeT = 2 * CS_JUMP / CS_GRAVITY; }
       }
-    } else if (e.abCool === 0 && !e.dash && (stuck || (sees && (e.flinch || dist > K.far + 3 || Math.random() < dt * 0.25)))) {
+    } else if (e.abCool === 0 && !e.dash && (stuck || (sees && (e.flinch || dist > far + 3 || Math.random() < dt * 0.25)))) {
       const side = Math.random() < 0.5 ? 1 : -1;
-      const toward = stuck || (sees && dist > K.far + 3 && !e.flinch);
+      const toward = stuck || (sees && dist > far + 3 && !e.flinch);
       const dx1 = toward ? tx : -pz * side, dz1 = toward ? tz : px * side;
       if (e.ability === 'dash' && !stuck) {
         e.dash = { x: dx1, z: dz1, t: 0 };
@@ -1748,69 +1805,90 @@ function csPaintCardBack(ctx, x, y, accentHex) {
   px('#ffffff', 2, 1, 4, 1); px('#ffffff', 1, 2, 1, 3);
 }
 
-// The held deck: a few card edges under the top card, plus a copy of the top card that flicks
-// away on a throw. Drawn small and scaled up with crisp pixels.
-function csDeck(accentHex, edges = 4) {
-  const W = CS_CARD_W + edges, H = CS_CARD_H + edges;
-  const canvas = (w, hgt) => { const c = document.createElement('canvas'); c.width = w; c.height = hgt; return c; };
-  const deck = canvas(W, H), ctx = deck.getContext('2d');
-  // The cards underneath, showing their edges: one dark outline around the bottom card, then
-  // thin layers in two shades of white.
-  ctx.fillStyle = '#2a2528';
-  ctx.fillRect(edges + 1, edges, CS_CARD_W - 2, CS_CARD_H);
-  ctx.fillRect(edges, edges + 1, CS_CARD_W, CS_CARD_H - 2);
-  for (let e = edges; e >= 1; e--) {
-    ctx.fillStyle = e % 2 ? '#cfc6cb' : '#eee8eb';
-    ctx.fillRect(e + 1, e + 1, CS_CARD_W - 2, CS_CARD_H - 2);
+// The hands on screen, seen from behind: white magician's gloves with a cuff in the class color.
+// One holds a deck (setDeck: it thins as it's used, and is gone when empty), cards just caught
+// between thumb and fingers (`held`: how many make a throw, a thick stack for the sniper; show,
+// throwHeld), or both (the SMG's half decks). Drawn small, in art pixels, and scaled up crisp.
+// anchor('top') is the deck's top card, where cards fly off; anchor('held') where they land.
+const CS_HAND_W = 44, CS_HAND_H = 56; // (art pixels)
+function csHandArt(accentHex, { deck = false, held = 0 } = {}) {
+  const W = CS_HAND_W, H = CS_HAND_H, CW = CS_CARD_W, CH = CS_CARD_H, MAXE = 8;
+  const canvas = (w = W, hgt = H) => { const c = document.createElement('canvas'); c.width = w; c.height = hgt; return c; };
+  // n cards in a pile, the top one (its back showing) at (x, y), the rest under it, each a pixel
+  // further down and right, showing their edges.
+  const pile = (ctx, x, y, n) => {
+    const e = n - 1;
+    ctx.fillStyle = '#2a2528';
+    ctx.fillRect(x + e + 1, y + e, CW - 2, CH);
+    ctx.fillRect(x + e, y + e + 1, CW, CH - 2);
+    for (let k = e; k >= 1; k--) {
+      ctx.fillStyle = k % 2 ? '#cfc6cb' : '#eee8eb';
+      ctx.fillRect(x + k + 1, y + k + 1, CW - 2, CH - 2);
+    }
+    csPaintCardBack(ctx, x, y, accentHex);
+  };
+  const bx = 12, by = 18;                   // the deck's bottom card (it grows up and left from there)
+  const hx = deck ? 17 : 12, hy = deck ? 5 : 11; // the caught cards' top one (with a deck: above its top)
+  const deckC = canvas(), heldC = canvas(), gloveC = canvas();
+  if (held) pile(heldC.getContext('2d'), hx, hy, held);
+  // The glove, over the cards: a thumb up the left edge, four fingers round the right one, the
+  // palm under them (mostly below the screen's edge) and a cuff. Outlined, a little shaded.
+  {
+    const g = gloveC.getContext('2d');
+    const parts = [[8, 29, 7, 16], [7, 43, 31, 13], [31, 27, 7, 3], [31, 31, 8, 3], [31, 35, 8, 3], [31, 39, 7, 3]]; // x, y, w, h
+    g.fillStyle = '#2a2528';
+    for (const [x, y, w, hgt] of parts) g.fillRect(x - 1, y - 1, w + 2, hgt + 2);
+    for (const [x, y, w, hgt] of parts) {
+      g.fillStyle = '#f6f3f4'; g.fillRect(x, y, w, hgt);
+      g.fillStyle = '#d8d0d4'; g.fillRect(x, y + hgt - 1, w, 1);       // (shade along the bottom)
+    }
+    g.fillStyle = '#ffffff'; g.fillRect(9, 30, 2, 6); g.fillRect(32, 27, 3, 1); // (shine)
+    g.fillStyle = '#2a2528'; g.fillRect(8, 51, 29, 6);
+    g.fillStyle = accentHex; g.fillRect(9, 52, 27, 4);                // the cuff
+    g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(9, 52, 27, 1);
   }
-  csPaintCardBack(ctx, 0, 0, accentHex);
-  const top = canvas(CS_CARD_W, CS_CARD_H);
-  csPaintCardBack(top.getContext('2d'), 0, 0, accentHex);
-  deck.className = 'cs-deck-body';
-  top.className = 'cs-flick';
-  const box = document.createElement('div');
-  box.className = 'cs-hand cs-deck';
-  box.style.setProperty('--deck-ratio', `${W} / ${H}`);
-  box.style.setProperty('--flick-w', `${CS_CARD_W / W * 100}%`);
-  box.append(deck, top);
-  return box;
-}
-
-// The sniper's deck: a thick brick of cards held pointing out, away from you, like a barrel. Seen
-// from behind: the top card's back runs off toward the crosshair (narrower as it goes), over the
-// near end of the stack, where the cards' edges show in layers.
-function csBrick(accentHex) {
-  const canvas = (w, hgt) => { const c = document.createElement('canvas'); c.width = w; c.height = hgt; return c; };
-  const S = 3; // (drawn at 3 canvas pixels per art pixel, so the narrowing top stays clean)
-  const card = canvas(CS_CARD_W * S, CS_CARD_H * S), cc = card.getContext('2d');
-  cc.scale(S, S); csPaintCardBack(cc, 0, 0, accentHex);
-  const near = 28, far = 16, len = 32, thick = 12, W = (near + 2) * S, H = (len + thick + 2) * S;
-  const brick = canvas(W, H), ctx = brick.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  const rows = len * S;
-  // The top: one row at a time, from the far end down, each a slice of the card back, outlined.
-  for (let r = 0; r < rows; r++) {
-    const t = r / (rows - 1), w = Math.round((far + (near - far) * t) * S), x = Math.round((W - w) / 2);
-    const z = 1 / (2 - t); // (rows close by take more of the card than far ones)
-    const src = Math.min(card.height - 1, Math.floor((z - 0.5) * 2 * card.height));
-    ctx.fillStyle = '#2a2528'; ctx.fillRect(x - S, r + S, w + 2 * S, 1);
-    ctx.drawImage(card, 0, src, card.width, 1, x, r + S, w, 1);
-  }
-  ctx.fillStyle = '#2a2528'; ctx.fillRect(Math.round((W - far * S) / 2), 0, far * S, S);
-  // The near end: the edges of 8 cards, in shades of white, outlined.
-  const y0 = (len + 1) * S;
-  ctx.fillRect(0, y0, W, (thick + 1) * S);
-  for (let i = 0; i < thick - 1; i++) {
-    ctx.fillStyle = i % 3 === 2 ? '#a89fa4' : i % 3 ? '#cfc6cb' : '#eee8eb';
-    ctx.fillRect(S, y0 + i * S, W - 2 * S, S);
-  }
-  ctx.fillStyle = '#ffffff'; ctx.fillRect(2 * S, y0, 5 * S, S);
-  brick.className = 'cs-brick-body';
-  const box = document.createElement('div');
-  box.className = 'cs-hand cs-brick';
-  box.style.setProperty('--deck-ratio', `${W} / ${H}`);
-  box.append(brick);
-  return box;
+  const el = document.createElement('div');
+  el.className = 'cs-hand cs-glove';
+  el.style.setProperty('--deck-ratio', `${W} / ${H}`);
+  const anchor = (x, y, n = 1) => {
+    const a = document.createElement('div');
+    a.className = 'cs-anchor';
+    Object.assign(a.style, { left: `${x / W * 100}%`, top: `${y / H * 100}%`, width: `${(CW + n - 1) / W * 100}%`, height: `${(CH + n - 1) / H * 100}%` });
+    return a;
+  };
+  const topA = anchor(bx, by), heldA = anchor(hx, hy, held || 1);
+  el.append(deckC, heldC, gloveC, topA, heldA);
+  let edges = null, shown = !!held;
+  const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return {
+    el, held,
+    // n of max cards left in this deck: from a full deck (MAXE card edges) down to none.
+    setDeck(n, max) {
+      if (!deck) return;
+      const e = n <= 0 ? -1 : Math.max(0, Math.min(MAXE, Math.round(MAXE * n / max)));
+      if (e === edges) return;
+      edges = e;
+      const ctx = deckC.getContext('2d');
+      ctx.clearRect(0, 0, W, H);
+      if (e >= 0) pile(ctx, bx - e, by - e, e + 1);
+      topA.style.left = `${(bx - Math.max(0, e)) / W * 100}%`; topA.style.top = `${(by - Math.max(0, e)) / H * 100}%`;
+    },
+    anchor: which => (which === 'top' ? topA : heldA),
+    // The caught cards: shown (they've landed) or not (thrown, the next still on its way).
+    show(on) { if (!held) return; shown = on; heldC.style.visibility = on ? '' : 'hidden'; },
+    // Throwing them: they flick off up and away.
+    throwHeld() {
+      if (!held || !shown) return;
+      this.show(false);
+      if (still()) return;
+      const c = canvas(); c.getContext('2d').drawImage(heldC, 0, 0); c.className = 'cs-flick';
+      el.append(c);
+      c.animate([{ transform: 'translate(0, 0) rotate(0) scale(1)', opacity: 1 }, { transform: 'translate(-30%, -70%) rotate(-28deg) scale(0.45)', opacity: 0 }],
+        { duration: 180, easing: 'steps(4, end)' }).onfinish = () => c.remove();
+    },
+    // A copy of the caught cards, to fly in.
+    heldCopy() { const n = held || 1, c = canvas(CW + n - 1, CH + n - 1); pile(c.getContext('2d'), 0, 0, n); return c; },
+  };
 }
 
 // =====================================================================
@@ -1928,6 +2006,8 @@ function csDuelSpot(team, i) {
 // that game's settings (Card Stealer's, Duel's...), kept for the whole game.
 function csModeState(mode, rules = CS_DEFAULTS.stealer) {
   const stealer = mode === 'stealer' || mode === 'capture' || mode === 'tdm'; // (the castle modes)
+  // Each side's bots get their tags (see CS_TAGS) dealt out together, so there's a mix.
+  const nCastle = Math.max(1, Math.min(10, Math.round(rules.enemies) || 5)), castleTags = csDealTags(nCastle, nCastle > 1);
   const at = mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: Math.atan2(-CS_STEALER.player[0].x, CS_STEALER.player[0].z) } : { ...CS_START, yaw: 0 };
   return {
     mode, player: { x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, team: 'player' }, yaw: at.yaw, pitch: 0,
@@ -1936,14 +2016,14 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
     started: false, // set by Fight on the class menu: the round runs from then on
     ...(stealer ? {
       rules: { ...rules },
-      enemies: CS_STEALER.enemies.slice(0, Math.max(1, Math.min(10, Math.round(rules.enemies) || 5))).map(e => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass(), csRandomEnemyAbility())),
+      enemies: CS_STEALER.enemies.slice(0, nCastle).map((e, i) => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass(), csRandomEnemyAbility(), undefined, undefined, castleTags[i])),
       // The stacks (Card Stealer) or flags (Capture the Card): count = cards you've answered right
       // there; retake / take = how long enemies have stood at it to take it.
       stacks: (mode === 'capture' ? CS_CAPTURE.flags : mode === 'tdm' ? [] : CS_STEALER.stacks).map(s => ({ x: s.x, y: s.y, z: s.z, where: s.where, count: 0, owner: null, retake: 0, take: 0 })),
       ...(mode === 'capture' ? { score: { player: 0, enemy: 0 }, timeLeft: (rules.minutes || 3) * 60 } : {}),
       // Team Deathmatch: your teammates, and each team's lives left.
       ...(mode === 'tdm' ? {
-        allies: CS_TDM_ALLY_SPOTS.slice(0, Math.max(0, Math.min(9, Math.round(rules.allies ?? 4)))).map(a => ({ ...csNewEnemy({ ...a, yaw: Math.atan2(-a.x, a.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), team: 'player', role: 'hunt' })),
+        allies: ((tags) => CS_TDM_ALLY_SPOTS.slice(0, Math.max(0, Math.min(9, Math.round(rules.allies ?? 4)))).map((a, i) => ({ ...csNewEnemy({ ...a, yaw: Math.atan2(-a.x, a.z) }, csRandomEnemyClass(), csRandomEnemyAbility(), undefined, undefined, tags[i]), team: 'player', role: 'hunt' })))(csDealTags(9)), // (you're their teammate: support is fine)
         lives: { player: rules.lives || 20, enemy: rules.lives || 20 }, kills: 0,
       } : { allies: [] }),
       downT: 0, downCards: null, warmCards: null, quizAt: null, quizCard: null, knockouts: 0, right: 0, wrong: 0,
@@ -1953,10 +2033,11 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
     // (first to rules.wins), and the round's number. A knocked out fighter sits out the round.
     ...(mode === 'fight' ? (() => {
       const n = Math.max(1, Math.min(5, Math.round(rules.enemies) || 1)), m = Math.max(0, Math.min(4, Math.round(rules.allies) || 0));
-      const enemies = [...Array(n)].map((_, i) => csNewEnemy(csDuelSpot('enemy', i)));
+      const eTags = csDealTags(n, n > 1), aTags = csDealTags(m); // (an enemy alone has no teammates to support; yours have you)
+      const enemies = [...Array(n)].map((_, i) => csNewEnemy(csDuelSpot('enemy', i), undefined, undefined, undefined, undefined, eTags[i]));
       return {
         rules: { allies: m, enemies: n, wins: Math.max(1, Math.round(rules.wins) || 1) }, enemies, enemy: enemies[0],
-        allies: [...Array(m)].map((_, i) => ({ ...csNewEnemy(csDuelSpot('player', i + 1)), team: 'player' })),
+        allies: [...Array(m)].map((_, i) => ({ ...csNewEnemy(csDuelSpot('player', i + 1), undefined, undefined, undefined, undefined, aTags[i]), team: 'player' })),
         score: { player: 0, enemy: 0 }, round: 1, roundGap: 0, roundCards: null, pickT: 0, kills: 0, knockouts: 0, downT: 0,
       };
     })() : {}),
@@ -2049,7 +2130,8 @@ function csRender(box, api) {
   // The held deck(s): set by dressHands for the class (the SMG holds a half deck in each hand).
   let hand = null, handL = null;
   const handBox = h('div', { className: 'cs-hand-box' + (coarse ? ' tap' : ''), role: coarse ? 'button' : null, 'aria-label': coarse ? 'Throw a card' : null });
-  const handBoxL = h('div', { className: 'cs-hand-box left' + (coarse ? ' phone' : ''), hidden: true });
+  const handBoxL = h('div', { className: 'cs-hand-box left' + (coarse ? ' phone' : '') });
+  const flyLayer = h('div', { className: 'cs-fly-layer', 'aria-hidden': 'true' }); // (cards flying from a deck to a hand)
   // Cards left before a reload, bottom right (and a Reload button on phones).
   const ammoHud = h('div', { className: 'cs-ammo' }, h('b', {}), h('span', {}));
   const reloadBtn = h('button', { type: 'button', className: 'cs-reload-btn cs-round', hidden: true }, 'Reload');
@@ -2075,7 +2157,7 @@ function csRender(box, api) {
   const downBox = h('div', { className: 'cs-down', hidden: true }, h('strong', {}, 'Knocked out'), h('span', {}));
   const wrap = h('div', { className: 'cs-wrap' },
     canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
-    reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
+    reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, flyLayer, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
     stealHud, prompt, loadoutHint, banner, downBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
@@ -2145,6 +2227,7 @@ function csRender(box, api) {
   const booms = [];           // their bursts, drawn over the view: { el, at, born }
   let firing = false, cooldown = 0, bob = 0;
   let ammo = 0, reloadT = 0, leftNext = false; // throws left; seconds of reloading left; the SMG's next hand
+  let reloadTotal = 1, reloadSwapped = false; // (how long this reload is; whether the new deck is in hand yet)
   const pv = { x: 0, z: 0, px: 0, pz: 0, step: 0 }; // your speed (smoothed), for the enemies' guesses
   let rolesIn = 0; // seconds till the enemies' roles are looked at again
   let bloom = 0;      // extra spread from throwing, settles back to 0
@@ -2192,8 +2275,8 @@ function csRender(box, api) {
     const at = csDuelSpot('player', 0);
     Object.assign(p, { x: at.x, y: 0, z: at.z, vx: 0, vz: 0, vy: 0, ground: true, slide: null, crouch: false, boost: null, dash: null });
     d.yaw = at.yaw; d.pitch = 0; d.myHp = maxHp();
-    foes.forEach((e, i) => Object.assign(e, csNewEnemy(csDuelSpot('enemy', i), e.klass, e.ability, e.combat, e.power)));
-    allies.forEach((a, i) => Object.assign(a, csNewEnemy(csDuelSpot('player', i + 1), a.klass, a.ability, a.combat, a.power), { team: 'player' }));
+    foes.forEach((e, i) => Object.assign(e, csNewEnemy(csDuelSpot('enemy', i), e.klass, e.ability, e.combat, e.power, e.tag)));
+    allies.forEach((a, i) => Object.assign(a, csNewEnemy(csDuelSpot('player', i + 1), a.klass, a.ability, a.combat, a.power, a.tag), { team: 'player' }));
     thrown.length = 0; storms.length = 0; clouds.length = 0;
     for (const w of walls) { const i = solids.indexOf(w); if (i >= 0) solids.splice(i, 1); }
     walls.length = 0;
@@ -2720,37 +2803,71 @@ function csRender(box, api) {
   }
 
   // ---- throwing ----
-  // The deck(s) in hand for the class: a half deck in each hand, one deck, or the sniper's brick.
+  // The hands (see csHandArt): the deck in your left, the cards of your next throw in your right
+  // (two for the double-card classes, a thick stack for the sniper). Each throw, the next come
+  // off the top of the deck and fly across into your right hand. The SMG has a half deck in each
+  // hand, each feeding the other: crossing streams.
   function dressHands() {
-    const look = klass().look;
-    hand = look === 'brick' ? csBrick(accentHex) : csDeck(accentHex, look === 'twin' ? 2 : 6);
-    handBox.replaceChildren(hand);
-    handBox.classList.toggle('brick', look === 'brick');
-    handBox.classList.toggle('half', look === 'twin');
-    handL = look === 'twin' ? csDeck(accentHex, 2) : null;
-    handBoxL.replaceChildren(...(handL ? [handL] : []));
-    handBoxL.hidden = !handL;
+    const k = klass(), twin = k.look === 'twin';
+    hand = csHandArt(accentHex, { deck: twin, held: k.look === 'brick' ? 8 : k.look === 'double' ? 2 : 1 });
+    handL = csHandArt(accentHex, { deck: true, held: twin ? 1 : 0 });
+    handBox.replaceChildren(hand.el);
+    handBoxL.replaceChildren(handL.el);
+    handBox.classList.toggle('half', twin); handBoxL.classList.toggle('half', twin);
+    flyLayer.replaceChildren();
+    showHands();
   }
+  // How full the deck(s) look: the throws left not already in a hand (with the new deck once the
+  // hands are down, half way through a reload).
+  const inHands = () => (klass().look === 'twin' ? 2 : 1);
+  const showHands = () => {
+    if (!hand) return;
+    const k = klass(), full = reloadT > 0 && reloadT < reloadTotal / 2;
+    if (full && !reloadSwapped) { reloadSwapped = true; hand.show(true); handL.show(true); flyLayer.replaceChildren(); }
+    const left = Math.max(0, (full ? k.ammo : ammo) - inHands()), max = Math.max(1, k.ammo - inHands());
+    if (k.look === 'twin') { handL.setDeck(Math.ceil(left / 2), max / 2); hand.setDeck(Math.floor(left / 2), max / 2); }
+    else handL.setDeck(left, max);
+  };
   // A full deck, right away (a new class, a new round, coming back after a knockout).
   function refill() {
     ammo = klass().ammo; reloadT = 0; leftNext = false;
     handBox.classList.remove('reloading'); handBoxL.classList.remove('reloading');
+    if (hand) { hand.show(true); handL.show(true); flyLayer.replaceChildren(); showHands(); }
   }
   // R (or Reload, or running out): the hands drop out of view and come back with a full deck.
   const startReload = () => {
     const k = klass();
     if (reloadT > 0 || ammo >= k.ammo || d.over || d.downT > 0) return;
-    reloadT = reloadTime();
+    reloadT = reloadTotal = reloadTime(); reloadSwapped = false;
     for (const b of [handBox, handBoxL]) {
       b.style.setProperty('--reload-s', `${reloadT}s`);
       b.classList.remove('reloading'); void b.offsetWidth; b.classList.add('reloading');
     }
   };
-  const flick = (el = hand) => {
-    if (!el) return;
-    el.classList.remove('throw');
-    void el.getBoundingClientRect(); // restart the animation
-    el.classList.add('throw');
+  // A throw from a hand (your right; the SMG's left on its turn): the cards in it flick away, and
+  // the next come off the top of the deck that feeds it (your left; the SMG's other hand) and fly
+  // across into it, landing before the next throw. (A combat boost is thrown from your right too.)
+  const flick = (left = false) => {
+    const to = left ? handL : hand, from = left ? hand : handL;
+    if (!to) return;
+    to.throwHeld();
+    showHands();
+    if (ammo < inHands()) return; // (no throw left for this hand: a reload's next)
+    const a = from.anchor('top'), b = to.anchor('held'), ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(), rw = wrap.getBoundingClientRect();
+    if (wrap.classList.contains('zoomed') || !rb.width || matchMedia('(prefers-reduced-motion: reduce)').matches) { to.show(true); return; }
+    const k = klass(), card = to.heldCopy(), w = b.offsetWidth, hgt = b.offsetHeight;
+    card.className = 'cs-fly';
+    Object.assign(card.style, { width: `${w}px`, height: `${hgt}px` });
+    flyLayer.append(card);
+    const x0 = ra.left + ra.width / 2 - rw.left - w / 2, y0 = ra.top + ra.height / 2 - rw.top - hgt / 2;
+    const x1 = rb.left + rb.width / 2 - rw.left - w / 2, y1 = rb.top + rb.height / 2 - rw.top - hgt / 2;
+    const lift = Math.min(70, Math.hypot(x1 - x0, y1 - y0) * 0.3), spin = (x1 > x0 ? 1 : -1) * 20;
+    const ms = Math.max(70, Math.min(260, k.interval * 1000 * (k.look === 'twin' ? 1.6 : 0.85))); // (in before the next throw from that hand)
+    card.animate([
+      { transform: `translate(${x0}px, ${y0}px) rotate(${left ? -8 : 8}deg) scale(0.92)` },
+      { transform: `translate(${(x0 + x1) / 2}px, ${(y0 + y1) / 2 - lift}px) rotate(${spin}deg) scale(1)`, offset: 0.5 },
+      { transform: `translate(${x1}px, ${y1}px) rotate(${left ? 8 : -8}deg) scale(1)` },
+    ], { duration: ms, easing: 'ease-in-out' }).onfinish = () => { card.remove(); if (reloadT === 0) to.show(true); };
   };
   const view = () => {
     const pitch = d.pitch;
@@ -2788,7 +2905,7 @@ function csRender(box, api) {
       : CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, (left ? -1 : 1) * (ads ? 0.1 : 0.28)), up, ads ? -0.2 : -0.26), f, 0.45);
     addCard(from, at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED * (k.scope ? 2 : 1), d.yaw, null, k.look);
     noise(p, k.scope ? 32 : 24, 4); // enemies nearby hear the throw
-    flick(left ? handL : hand);
+    flick(left);
     if (ammo === 0) setTimeout(startReload, Math.min(250, k.interval * 1000)); // out: reload on its own
   };
   // Does a card along `dir` from `eye` go through the head of `foe` (null: the dummy)?
@@ -2926,7 +3043,7 @@ function csRender(box, api) {
   // ('player': you and your teammates; 'enemy') hurts only the other.
   const thrown = [];      // boosts in the air (or stuck, waiting to go off): { id, pos, vel, grav, team, by, color, age, life, ... }
   const clouds = solids.clouds = []; // Smoke Shuffle: { x, y, z, r, left, bits } (csStepEnemy can't see through them)
-  const storms = [];      // Card Hurricanes: { x, y, z, left, tick, spin, team, by, color }
+  const storms = solids.storms = []; // Card Hurricanes (and Healing Whirls): { x, y, z, left, tick, spin, team, by, color, heal } (csStepEnemy looks for Healing Whirls)
   const walls = [];       // Card Walls: boxes in `solids` while they stand ({ left, ... })
   const colorOf = by => by === 'me' || (by && by.team === 'player') ? accent : enemyColor;
   // Who a side's boosts can hurt: { ref, kind ('me', 'foe' or 'dummy'), center, boxes }.
@@ -3161,7 +3278,7 @@ function csRender(box, api) {
       launch('glare', team, e, u.from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(u.chest, u.from, -1)), G.speed), Math.max(0.25, Math.min(1.2, (dist - 1.5) / G.speed)));
     } else {
       const toYou = CS_VEC.norm([u.feet[0] - e.x, 0, u.feet[2] - e.z]), dist = Math.hypot(u.feet[0] - e.x, u.feet[2] - e.z);
-      const to = u.id === 'heal' ? [e.x + toYou[0] * 1.5, e.y + 0.1, e.z + toYou[2] * 1.5] // (just in front of itself)
+      const to = u.id === 'heal' ? (u.onto ? [u.feet[0], u.feet[1] + 0.1, u.feet[2]] : [e.x + toYou[0] * 1.5, e.y + 0.1, e.z + toYou[2] * 1.5]) // (onto a teammate, or just in front of itself)
         : u.id === 'smoke' ? [e.x + toYou[0] * dist * 0.35, e.y, e.z + toYou[2] * dist * 0.35] // (between, nearer itself)
         : u.id === 'wall' ? [e.x + toYou[0] * 3.5, e.y + 0.2, e.z + toYou[2] * 3.5] // (cover in front of it)
           : [u.feet[0], u.feet[1] + 0.1, u.feet[2]];
@@ -3189,9 +3306,9 @@ function csRender(box, api) {
       if ((st.left -= dt) <= 0) { storms.splice(i, 1); continue; }
       if ((st.tick -= dt) > 0) continue;
       st.tick += H.every;
-      if (st.heal) { // Healing Whirl: its own side inside heals
-        for (const t of targetsOf(st.team === 'player' ? 'enemy' : 'player')) {
-          if (t.kind === 'dummy' || Math.hypot(t.center[0] - st.x, t.center[2] - st.z) > H.radius || Math.abs(t.center[1] - 1 - st.y) >= 3) continue;
+      if (st.heal) { // Healing Whirl: everyone inside heals, on either side
+        for (const t of [...targetsOf('player'), ...targetsOf('enemy')]) {
+          if (Math.hypot(t.center[0] - st.x, t.center[2] - st.z) > H.radius || Math.abs(t.center[1] - 1 - st.y) >= 3) continue;
           if (t.kind === 'me') {
             if (d.downT > 0 || d.myHp >= maxHp()) continue;
             d.myHp = Math.min(maxHp(), d.myHp + H.amount);
@@ -3468,14 +3585,16 @@ function csRender(box, api) {
     const want = capture ? (d.stacks.some(st => st.owner !== 'enemy') ? Math.ceil(up.length * 0.6) : 0) : 0;
     const guards = tdm ? 0 : capture ? (want ? 0 : Math.ceil(up.length * 0.4)) : Math.ceil(up.length * 0.5); // (Team Deathmatch: all hunt)
     const first = capture && want ? 'capture' : 'guard', n = capture && want ? want : guards;
-    const keep = up.filter(e => e.role === first).slice(0, n);
-    const rest = up.filter(e => !keep.includes(e));
+    // (By tag: objective bots take it first, then safe ones and flankers; aggressive ones always
+    // hunt, and lurkers and supports do their own thing: see tagGoal.)
+    const fit = { objective: 0, safe: 1, flanker: 1 }, can = up.filter(e => e.tag in fit || !e.tag);
+    const keep = can.filter(e => e.role === first).sort((a, b) => (fit[a.tag] ?? 1) - (fit[b.tag] ?? 1)).slice(0, n);
     // (the nearest to an objective take the role first)
-    const near = e => Math.min(...d.stacks.map(st => flatDist(e, st) + 3 * Math.abs(e.y - st.y)));
-    rest.sort((a, b) => near(a) - near(b));
-    while (keep.length < n && rest.length) keep.push(rest.shift());
+    const near = e => Math.min(...d.stacks.map(st => flatDist(e, st) + 3 * Math.abs(e.y - st.y))) + 1000 * (fit[e.tag] ?? 1);
+    const pool = can.filter(e => !keep.includes(e)).sort((a, b) => near(a) - near(b));
+    while (keep.length < n && pool.length) keep.push(pool.shift());
     for (const e of keep) if (e.role !== first) { e.role = first; e.mode = null; e.goal = null; }
-    for (const e of rest) if (e.role !== 'hunt') { e.role = 'hunt'; e.mode = null; e.goal = null; }
+    for (const e of up.filter(e => !keep.includes(e))) if (e.role !== 'hunt') { e.role = 'hunt'; e.mode = null; e.goal = null; }
   };
   // Hunters sweep the castle area by area (8 m squares on each level), heading for ones nobody
   // has looked at for a while, more so near what you hold and toward your side of the castle.
@@ -3508,8 +3627,16 @@ function csRender(box, api) {
   };
   const goalFor = e => {
     e.goalT -= 1 / 60;
+    // Its tag first (see tagGoal). Aggressive: a rough idea of where its target is every 10 s or
+    // so when it hasn't seen it for a while (it hunts you down), and a longer search. Objective
+    // (but in Team Deathmatch): its role (guard, capture) is its objective.
+    const tgt = e.team === 'player' || tdm ? e.tgt || null : d.downT > 0 ? null : p;
+    if (e.tag === 'aggressive' && tgt && e.clock - (e.trackAt ?? -99) > 10 && (e.lastSeen === undefined || e.clock - e.lastSeen > 8)) { e.trackAt = e.clock; hint(e, bodyOf(tgt), 6, true); }
+    const tg = e.tag !== 'aggressive' && (e.tag !== 'objective' || tdm) ? tagGoal(e, tgt) : null;
+    if (tg) { if (e.mode !== 'tag') { e.mode = 'tag'; e.goal = null; } return tg; }
+    if (e.mode === 'tag') e.mode = null;
     // Searching where it last saw (or heard) you: first where you were heading, if it saw that.
-    if (e.lastSeen !== undefined && e.clock - e.lastSeen < CS_STEALER.search &&
+    if (e.lastSeen !== undefined && e.clock - e.lastSeen < CS_STEALER.search * (e.tag === 'aggressive' ? 2 : 1) &&
         !(e.role === 'capture' && e.mode === 'take' && e.goal && e.goal.stack && flatDist(e, e.goal) < 3 && Math.hypot(e.lastX - e.x, e.lastZ - e.z) > 15)) {
       if (e.mode !== 'search' || e.searchFor !== e.lastSeen) {
         e.mode = 'search'; e.searchFor = e.lastSeen;
@@ -3604,6 +3731,93 @@ function csRender(box, api) {
   };
   const bodyOf = t => t === p ? p : { x: t.x, y: t.y, z: t.z, vx: t.mvx || 0, vz: t.mvz || 0 };
   const nearestOf = (e, list) => list.reduce((best, t) => !best || flatDist(e, t) < flatDist(e, best) ? t : best, null);
+
+  // ---- Bot tags (see CS_TAGS): where a bot goes when it can't see its target ----
+  // Its teammates still up (your teammates' include you), each with whom they're fighting (busy).
+  const matesOf = e => {
+    const side = e.team === 'player' ? allies : foes;
+    const list = side.filter(o => o !== e && o.state === 'up').map(o => ({ ref: o, x: o.x, y: o.y, z: o.z, hp: o.hp, max: o.max, busy: o.seen > 0.3 ? o.tgt || (d.downT > 0 ? null : p) : null }));
+    if (e.team === 'player' && !(d.downT > 0)) list.push({ ref: p, x: p.x, y: p.y, z: p.z, hp: d.myHp, max: maxHp(), busy: null });
+    return list;
+  };
+  const lurkSpots = fight ? csNavReach(nav, { x: CS_FIGHT_ENEMY.x, y: 0, z: CS_FIGHT_ENEMY.z }) : castle ? roam : [];
+  // Where its tag sends it (tgt: whom it's after: you or a bot; null: no one), or null to do what
+  // the mode has it do (in Duel: go at its target; on the castle: its role).
+  const tagGoal = (e, tgt) => {
+    const hurt = e.max ? 1 - e.hp / e.max : 0, t = tgt ? bodyOf(tgt) : null, mates = matesOf(e);
+    const ago = e.lastSeen === undefined ? Infinity : e.clock - e.lastSeen;
+    // Where it thinks its target is: Duel's bots always know; on the castle, where it last saw it.
+    const at = !t ? null : fight ? t : ago < 25 ? { x: e.lastX, y: e.lastY ?? t.y, z: e.lastZ } : null;
+    const tag = e.tag === 'objective' && !mates.length ? 'between' : e.tag; // (a team player with no team: in between)
+    if (tag === 'safe' || tag === 'between') {
+      if (hurt > (tag === 'safe' ? 0.5 : 0.65)) {
+        // Below half: healing (a health pack near, on the castle; Healing Whirls: csStepEnemy), or
+        // out of sight of its target, in cover away from it, for a while.
+        const pk = castle ? d.packs.filter(k => flatDist(k, e) < 40 && Math.abs(k.y - e.y) < 3).sort((a, b) => flatDist(a, e) - flatDist(b, e))[0] : null;
+        if (pk) return { x: pk.x, y: pk.y, z: pk.z };
+        if (at) {
+          if (!e.hide || e.clock > e.hide.until) {
+            const c = csFindCover(e, [at.x, at.y + 1.5, at.z], at, solids, true);
+            e.hide = { ...(c || { x: e.x, y: e.y, z: e.z }), hold: true, until: e.clock + (c ? 8 : 3) };
+          }
+          return e.hide;
+        }
+      }
+      // Hurt a bit: it waits where it is for its target to come (for a while) rather than going after it.
+      if (hurt > (tag === 'safe' ? 0.25 : 0.5) && ago < 15) return { x: e.x, y: e.y, z: e.z, hold: true };
+      return null;
+    }
+    if (tag === 'objective') { // (a team player: with whoever's fighting, or with the nearest teammate)
+      const fighting = mates.find(m => m.busy);
+      if (fighting) { const b = bodyOf(fighting.busy); return { x: b.x, y: b.y, z: b.z }; }
+      const m = nearestOf(e, mates);
+      return flatDist(e, m) > 7 ? { x: m.x, y: m.y, z: m.z } : null;
+    }
+    if (tag === 'support') { // (a few meters behind the teammate that needs it most: hurt, in a fight, near)
+      if (!mates.length) return null;
+      const need = m => (1 - m.hp / m.max) * 2 + (m.busy ? 1 : 0) - flatDist(e, m) / 30;
+      const m = mates.reduce((a, b) => need(b) > need(a) ? b : a);
+      const from = m.busy ? bodyOf(m.busy) : at;
+      if (!from) return flatDist(e, m) > 4 ? { x: m.x, y: m.y, z: m.z } : { x: e.x, y: e.y, z: e.z, hold: true };
+      const dx = m.x - from.x, dz = m.z - from.z, l = Math.hypot(dx, dz) || 1;
+      const spot = { x: m.x + dx / l * 3, y: m.y, z: m.z + dz / l * 3 };
+      return flatDist(e, spot) < 1.5 ? { ...spot, hold: true } : spot;
+    }
+    if (tag === 'flanker' && at) { // (round to its target's side, a little behind, before going in)
+      const fy = tgt === p ? d.yaw : tgt.yaw || 0, fx = Math.sin(fy), fz = -Math.cos(fy);
+      const ox = e.x - at.x, oz = e.z - at.z, ol = Math.hypot(ox, oz) || 1;
+      if ((ox * fx + oz * fz) / ol < 0.35 || ol < 7) return null; // (already off to its side or behind, or close: in it goes)
+      if (!e.flankSide) e.flankSide = Math.random() < 0.5 ? 1 : -1;
+      const A = (solids.size || CS_ARENA) - 1.5, cl = v => Math.max(-A, Math.min(A, v));
+      const spot = { x: cl(at.x - fz * e.flankSide * 11 - fx * 3), y: at.y, z: cl(at.z + fx * e.flankSide * 11 - fz * 3) };
+      return flatDist(e, spot) < 2.5 ? null : spot;
+    }
+    if (tag === 'lurker' && lurkSpots.length) { // (a spot with a view, 10 to 30 m from where its target is, or was)
+      if (!e.lurk || e.clock > e.lurk.until || (e.underFire > 0 && e.clock - e.lurk.at > 2)) {
+        const around = at || (castle && d.stacks.length ? anyOf(d.stacks) : e);
+        let best = null, bestScore = -Infinity;
+        for (let k = 0; k < 60; k++) {
+          const n = anyOf(lurkSpots), far = flatDist(n, around);
+          if (far < 10 || far > 30 || (castle && e.team !== 'player' && inYourBase(n))) continue;
+          const eye = [n.x, n.y + 1.7, n.z], to = [around.x, (around.y || 0) + 1.2, around.z], span = Math.hypot(...CS_VEC.add(to, eye, -1)) || 1;
+          const view = csRay(eye, CS_VEC.norm(CS_VEC.add(to, eye, -1)), solids).t >= span - 0.3;
+          const score = n.y * 1.5 + (view ? 8 : 0) - Math.abs(far - 18) * 0.2 + Math.random() * 2;
+          if (score > bestScore) { bestScore = score; best = n; }
+        }
+        e.lurk = { ...(best || { x: e.x, y: e.y, z: e.z }), hold: true, until: e.clock + (best ? 20 + Math.random() * 10 : 4), at: e.clock };
+      }
+      return e.lurk;
+    }
+    return null;
+  };
+  // Support: its Healing Whirl lobbed onto a hurt teammate near it.
+  const supportHeal = e => {
+    if (e.tag !== 'support' || e.combat !== 'heal' || e.cbCool > 0 || e.cbUse || e.clock < 2) return;
+    const m = matesOf(e).find(m => m.hp < m.max * 0.6 && flatDist(m, e) < 10 && Math.abs(m.y - e.y) < 2);
+    if (!m) return;
+    e.cbUse = { id: 'heal', eye: [e.x, e.y + 1.7, e.z], chest: [m.x, m.y + 1.2, m.z], feet: [m.x, m.y, m.z], vel: [0, 0, 0], from: csLocalToWorld(CS_ENEMY_HAND, e.x, e.y, e.z, e.yaw), onto: true };
+    e.cbCool = csCombat('heal').cooldown + Math.random() * 4;
+  };
 
   // A green "+35" where a health pack was picked up.
   const healNumber = (amount, at) => {
@@ -4038,9 +4252,10 @@ function csRender(box, api) {
           // (It always knows where its target is: when it can't see it, it goes there, around the
           // blocks and up the stairs.)
           const tb = bodyOf(e.tgt);
-          const shot = csStepEnemy(e, tb, solids, blockers, dt, { sight: Infinity, ignore: false, goal: () => ({ x: tb.x, y: tb.y, z: tb.z }), route: (o, to) => csNavSteer(nav, o, to) });
+          const shot = csStepEnemy(e, tb, solids, blockers, dt, { sight: Infinity, ignore: false, goal: o => tagGoal(o, o.tgt) || { x: tb.x, y: tb.y, z: tb.z }, route: (o, to) => csNavSteer(nav, o, to) }); // (its tag may send it elsewhere)
           if (dt > 0) { e.mvx = (e.x - x0) / dt; e.mvz = (e.z - z0) / dt; }
           if (shot) enemyThrow(shot, e);
+          supportHeal(e);
           if (e.cbUse) useBy(e);
         };
         upE.forEach(e => step(e, theirs));
@@ -4121,10 +4336,11 @@ function csRender(box, api) {
           }
           if (shot && !gone) { enemyThrow(shot, e); if (tdm) noise(e, 24, 4, allies); }
           if (e.magicAt) { burstFx(e.magicAt); e.magicAt = null; } // its magic jump (moves only it)
+          supportHeal(e);
           if (e.cbUse) { if (gone) e.cbUse = null; else useBy(e); } // its combat boost
         } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack) {
           const at = farthest(CS_STEALER.enemies, upFoes()); // back in their spawn room
-          Object.assign(e, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility())); // a new class and ability each time
+          Object.assign(e, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility(), undefined, undefined, e.tag)); // a new class and ability each time (the same tag)
         }
       });
       // Team Deathmatch: your teammates. They play like the enemies (seeing, hearing, sweeping the
@@ -4150,10 +4366,11 @@ function csRender(box, api) {
           }
           if (shot && a.tgt) { enemyThrow(shot, a); noise(a, 24, 4); }
           if (a.magicAt) { burstFx(a.magicAt); a.magicAt = null; }
-          if (a.cbUse) { if (a.tgt) useBy(a); else a.cbUse = null; }
+          supportHeal(a);
+          if (a.cbUse) { if (a.tgt || a.cbUse.onto) useBy(a); else a.cbUse = null; }
         } else if (a.state === 'down' && (a.downFor += dt) >= CS_STEALER.enemyBack) {
           const at = farthest(CS_TDM_ALLY_SPOTS, upFoes()); // back in your spawn room
-          Object.assign(a, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility()), { team: 'player', role: 'hunt' });
+          Object.assign(a, csNewEnemy({ ...at, yaw: Math.atan2(-at.x, at.z) }, csRandomEnemyClass(), csRandomEnemyAbility(), undefined, undefined, a.tag), { team: 'player', role: 'hunt' });
         }
       });
       // Team Deathmatch: every knockout costs its team a life; a team with none left loses.
@@ -4231,6 +4448,9 @@ function csRender(box, api) {
           healFlash.classList.remove('on'); void healFlash.offsetWidth; healFlash.classList.add('on');
           return false;
         }
+        // (bots pick them up too, when hurt: safe ones go looking for them)
+        const bot = foes.concat(allies).find(b => b.state === 'up' && b.hp < b.max && flatDist(b, pk) < 1.2 && Math.abs(b.y - pk.y) < 1.6);
+        if (bot) { bot.hp = Math.min(bot.max, bot.hp + CS_STEALER.heal); return false; }
         return true;
       });
       if (tdm && !d.over && (d.lives.player === 0 || d.lives.enemy === 0)) {
@@ -4259,7 +4479,9 @@ function csRender(box, api) {
     if (reloadT > 0 && !d.menu && (reloadT -= dt) <= 0) {
       ammo = k.ammo; reloadT = 0;
       handBox.classList.remove('reloading'); handBoxL.classList.remove('reloading');
+      hand.show(true); handL.show(true);
     }
+    if (reloadT > 0) showHands(); // (the new deck comes in while the hands are down)
     if (firing && cooldown === 0 && reloadT === 0 && ammo > 0 && !d.menu && !d.over && k.auto) throwCard();
     if (!firing || !k.auto) bloom = Math.max(0, bloom - dt * k.maxSpread * 4);
     // Under the crosshair: a reload filling up, or the slow throwers' next card coming ready.
@@ -4527,7 +4749,7 @@ function csRender(box, api) {
     bob += walking ? dt * 10 : 0;
     const amp = walking ? 1 : 0;
     handBox.style.transform = `translate(${Math.sin(bob) * 5 * amp}px, ${Math.abs(Math.cos(bob)) * 6 * amp + (p.ground ? 0 : -6)}px)`;
-    if (handL) handBoxL.style.transform = `translate(${-Math.sin(bob) * 5 * amp}px, ${Math.abs(Math.sin(bob)) * 6 * amp + (p.ground ? 0 : -6)}px)`;
+    handBoxL.style.transform = `translate(${-Math.sin(bob) * 5 * amp}px, ${Math.abs(Math.sin(bob)) * 6 * amp + (p.ground ? 0 : -6)}px)`;
 
     requestAnimationFrame(frame);
   };

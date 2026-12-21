@@ -3657,81 +3657,49 @@ button.td-close {
   cursor: pointer;
 }
 
-.cs-deck {
+/* The hands (see csHandArt): gloves, held low and partly below the edge, tilted in. */
+.cs-glove {
   position: relative;
   aspect-ratio: var(--deck-ratio);
-  margin-bottom: -18%; /* held low, partly below the edge */
+  margin-bottom: -16%;
   transform: rotate(-8deg);
   transform-origin: bottom right;
 }
-
-.cs-deck canvas {
-  display: block;
+.cs-glove canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
-
-.cs-deck-body {
-  width: 100%;
-  height: 100%;
-  filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.25));
-}
-
-.cs-flick {
+.cs-glove canvas:first-child { filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.25)); }
+.cs-glove .cs-anchor { position: absolute; }
+/* Cards flying from a deck into a hand (moved by script). */
+.cs-fly-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.cs-fly {
   position: absolute;
   left: 0;
   top: 0;
-  width: var(--flick-w);
-  opacity: 0;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 4px 0 rgba(0, 0, 0, 0.25));
 }
+.cs-wrap.zoomed .cs-fly-layer { visibility: hidden; }
 
-.cs-hand.throw .cs-flick {
-  animation: cs-flick 0.2s steps(4, end);
-}
-
-@keyframes cs-flick {
-  0% { opacity: 1; transform: translate(0, 0) rotate(0) scale(1); }
-  100% { opacity: 0; transform: translate(-90%, -120%) rotate(-30deg) scale(0.4); }
-}
-
-/* The SMG's half decks: a smaller deck in each hand (the left one mirrored). */
+/* The left hand (your deck; the SMG's other half deck): mirrored. Both a little smaller for the
+   SMG's half decks. */
 .cs-hand-box.half { width: calc(var(--hand-w) * 0.82); }
 .cs-hand-box.left {
   right: auto;
   left: max(4%, 250px);
-  width: calc(var(--hand-w) * 0.82);
 }
 .cs-hand-box.left.phone { left: 34%; }
 /* Aiming down sights: the hands come in toward the middle, a little lower. */
 .cs-hand-box, .cs-hand-box.left { transition: right 0.12s ease-out, left 0.12s ease-out, bottom 0.12s ease-out; }
 .cs-wrap.aiming .cs-hand-box:not(.left) { right: 30%; bottom: -4%; }
 .cs-wrap.aiming .cs-hand-box.left { left: 30%; bottom: -4%; }
-.cs-hand-box.left[hidden] { display: none; }
-.cs-hand-box.left .cs-deck { transform: scaleX(-1) rotate(-8deg); transform-origin: bottom center; }
-
-/* The sniper's brick: held lower and nearer the middle, pointing out toward the crosshair. */
-.cs-hand-box.brick { right: 7%; width: calc(var(--hand-w) * 0.85); }
-.cs-brick {
-  position: relative;
-  aspect-ratio: var(--deck-ratio);
-  margin-bottom: -6%;
-  transform: rotate(-14deg);
-  transform-origin: bottom center;
-}
-.cs-brick canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-  filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.25));
-}
-.cs-brick.throw { animation: cs-kick 0.35s ease-out; }
-@keyframes cs-kick {
-  0% { translate: 0 0; }
-  20% { translate: 4% 14%; }
-  100% { translate: 0 0; }
-}
+.cs-hand-box.left .cs-glove { transform: scaleX(-1) rotate(-8deg); transform-origin: bottom center; }
 
 /* Reloading: the hands drop out of view and come back up with a new deck. */
 .cs-hand-box.reloading .cs-hand { animation: cs-reloading var(--reload-s, 1.8s) ease-in-out; }
@@ -3976,8 +3944,7 @@ button.td-close {
 .cs-class-note { font-size: 0.85rem; opacity: 0.8; }
 
 @media (prefers-reduced-motion: reduce) {
-  .cs-hand.throw .cs-flick { animation: none; }
-  .cs-brick.throw, .cs-hand-box.reloading .cs-hand { animation: none; }
+  .cs-hand-box.reloading .cs-hand { animation: none; }
   .cs-hitmark.on { animation: none; opacity: 1; }
   .cs-kill-ring::before { animation: none; opacity: 0.6; }
 }
@@ -4773,7 +4740,7 @@ button.td-close {
 .cs-loadout .cs-ability-opt-name { font-size: 0.88rem; }
 .cs-loadout .cs-ability-opt-key { font-size: 0.72rem; }
 .cs-loadout-info {
-  margin: 0; min-height: 2.6em; padding: 0.45rem 0.8rem; border-radius: 10px;
+  margin: 0; min-height: 3.9em; padding: 0.45rem 0.8rem; border-radius: 10px; /* (room for the longest, 3 lines: a changing height would shift the panel under the mouse) */
   background: rgba(77, 70, 74, 0.7); font-size: 0.85rem; line-height: 1.3;
 }
 /* Narrow screens: fewer to a row (the menu scrolls if it must). */
@@ -4788,7 +4755,7 @@ button.td-close {
   #app .game .cs-loadout button.cs-ability-opt { padding: 0.3rem 0.45rem; }
   .cs-loadout .cs-ability-opt-name { font-size: 0.8rem; }
   .cs-loadout .cs-ability-opt-key { font-size: 0.68rem; }
-  .cs-loadout-info { font-size: 0.78rem; min-height: 3.9em; }
+  .cs-loadout-info { font-size: 0.78rem; min-height: 5.2em; } /* (4 lines: most of them, on a phone, where nothing hovers to shift it about) */
   .cs-lo-row { grid-template-columns: 1fr 1fr; }
   .cs-lo-wide { grid-column: 1 / -1; order: -1; }
   .cs-lo-head { grid-template-columns: 1fr auto; }
@@ -4806,4 +4773,6 @@ button.td-close {
   .cs-loadout .cs-stat:nth-of-type(4) > span::before { content: 'Head'; }
   .cs-loadout .cs-stat strong { font-size: 0.72rem; }
   .cs-loadout .cs-powers .cs-ability-opt-key { display: none; } /* (the info underneath says what it does) */
+  .cs-loadout { gap: 0.3rem; }
+  .cs-loadout-info { padding: 0.3rem 0.6rem; }
 }
