@@ -230,9 +230,9 @@ const CS_RADIUS = 0.35;   // how wide the player is
 const CS_STEP = 0.4;      // ledges this low are stepped up onto
 // Juggernaut: its body is CS_JUG.size times as big (to the eye and to cards), with CS_JUG.hp times
 // the health, moving at CS_JUG.speed of the usual pace. Bodies carry size (1 when not set).
-const CS_JUG = { size: 2, hp: 5, speed: 0.75, radius: 0.5 };
+const CS_JUG = { size: 3, hp: 15, speed: 0.75, radius: 0.6 };
 const csSize = b => (b && b.size) || 1;
-const csRad = b => (csSize(b) > 1 ? CS_JUG.radius : CS_RADIUS); // (narrower than twice a body, so it still fits between blocks)
+const csRad = b => (csSize(b) > 1 ? CS_JUG.radius : CS_RADIUS); // (narrower than its size would make it, so it still fits between blocks)
 const csEyeY = b => 1.7 * csSize(b); // a bot's eyes, above its feet
 // Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
 // snappy (a jump lasts about 0.65 s).
@@ -2608,7 +2608,7 @@ function csRender(box, api) {
           item('Card Stealer', 'Steal 3 card stacks from a castle (on the ground, in the tunnels and up on the walls) by answering your flash cards at them, past roaming enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' }),
           item('Capture the Card', 'Capture flags made of cards around the castle by answering your flash cards at them; enemies capture them too. A timed game: holding flags scores points, and the most points wins.', () => openMenu('capture-setup'), { 'data-mode': 'capture' }),
           item('Team Deathmatch', 'You and AI teammates against the enemies. Each team has the same number of lives and every knockout costs one: the last team with lives left wins.', () => openMenu('tdm-setup'), { 'data-mode': 'tdm' }),
-          item('Juggernaut', 'One giant with five times the health, slower but hard to bring down, against a regular team on the Duel arena. Be the juggernaut, or team up to take one down.', () => openMenu('jug-setup'), { 'data-mode': 'jug' })),
+          item('Juggernaut', 'One giant, three times as big with fifteen times the health, slower but hard to bring down, against a regular team on the Duel arena. Be the juggernaut, or team up to take one down.', () => openMenu('jug-setup'), { 'data-mode': 'jug' })),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('main') }, 'Back')),
       );
@@ -2753,7 +2753,7 @@ function csRender(box, api) {
       };
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Juggernaut'),
-        h('p', { className: 'cs-end-note' }, `The juggernaut is twice as big, with ${CS_JUG.hp} times the health, and slower; the regular team has to bring it down. A round ends when one side is all knocked out; the first side to win the set number of rounds wins.`),
+        h('p', { className: 'cs-end-note' }, `The juggernaut is ${CS_JUG.size} times as big, with ${CS_JUG.hp} times the health, and slower; the regular team has to bring it down. A round ends when one side is all knocked out; the first side to win the set number of rounds wins.`),
         h('div', { className: 'cs-stealer-set' },
           choice('Juggernaut', [['player', 'You'], ['bot', 'A bot']], () => sr.who, v => { sr.who = v; redraw(); }),
           teamRow,
