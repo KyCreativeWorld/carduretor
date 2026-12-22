@@ -4819,30 +4819,44 @@ button.td-close {
   position: absolute;
   left: 50%;
   top: 3%;
-  width: clamp(26px, 4.2%, 54px);
+  width: clamp(48px, 7.5%, 96px);
   aspect-ratio: 22 / 30;
-  margin-left: calc(clamp(26px, 4.2%, 54px) / -2);
+  margin-left: calc(clamp(48px, 7.5%, 96px) / -2);
 }
 .cs-kill-fan > div { position: absolute; inset: 0; transform-origin: 50% 100%; opacity: 0; filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.25)); }
 .cs-kill-flash {
   position: absolute;
   left: 50%;
-  top: 9%;
-  width: 46%;
+  top: 13%;
+  width: 85%;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 246, 210, 0.95) 0%, rgba(255, 210, 90, 0.75) 22%, rgba(255, 186, 50, 0.3) 45%, rgba(255, 180, 40, 0) 68%);
+  background: radial-gradient(circle, rgba(255, 250, 225, 1) 0%, rgba(255, 216, 100, 0.85) 18%, rgba(255, 186, 50, 0.4) 40%, rgba(255, 180, 40, 0) 66%);
   opacity: 0;
 }
 .cs-kill-spark {
   position: absolute;
   left: 50%;
-  top: 9%;
-  width: 7px;
-  height: 7px;
+  top: 13%;
+  width: 9px;
+  height: 9px;
   border-radius: 2px;
   background: #ffe39a;
-  box-shadow: 0 0 10px 3px rgba(255, 196, 64, 0.9);
+  box-shadow: 0 0 12px 4px rgba(255, 196, 64, 0.95);
+  opacity: 0;
+}
+.cs-kill-spark.big { width: 14px; height: 14px; }
+/* Royal Flush: the screen's edges glowing gold, and a gold wash over it all as the cards burst */
+.cs-kill-edge {
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 70px 18px rgba(255, 196, 60, 0.85), inset 0 0 0 4px rgba(255, 220, 120, 0.9);
+  opacity: 0;
+}
+.cs-kill-tint {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 15%, rgba(255, 230, 150, 0.45), rgba(255, 196, 60, 0.18) 60%, rgba(255, 196, 60, 0.08));
   opacity: 0;
 }
 @keyframes cs-kill-shine { /* bottom (18%) to top (82%) */
@@ -4917,4 +4931,38 @@ button.td-close {
   .cs-loadout .cs-powers .cs-ability-opt-key { display: none; } /* (the info underneath says what it does) */
   .cs-loadout { gap: 0.3rem; }
   .cs-loadout-info { padding: 0.3rem 0.6rem; }
+}
+
+/* Advanced bot settings (each game's setup: Advanced) */
+.cs-adv-tabs { justify-content: center; }
+#app .game .cs-adv-tabs button.cs-seg-btn { padding: 0.35rem 1rem; font-size: 0.95rem; }
+.cs-adv-panel { width: min(100%, 560px); }
+.cs-stealer-set .cs-set-row.cs-adv-row { grid-template-columns: 7.5rem 1fr; align-items: start; }
+.cs-adv-row > span { padding-top: 0.25rem; }
+#app .game .cs-adv-row button.cs-seg-btn:disabled { opacity: 0.55; cursor: default; }
+.cs-adv-note { margin: -0.2rem 0 0; font-size: 0.78rem; opacity: 0.75; }
+.cs-adv-bots {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: min(100%, 560px);
+}
+.cs-adv-bots h4 { margin: 0.2rem 0 0; font-size: 0.95rem; }
+#app .game button.cs-adv-bot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 0;
+  padding: 0.45rem 0.8rem;
+  background: #4d464a;
+  color: #FFFAFA;
+  border: 1px solid rgba(255, 250, 250, 0.2);
+  border-radius: 10px;
+  font-size: 0.9rem;
+  text-align: left;
+}
+.cs-adv-bot-tag { font-size: 0.78rem; opacity: 0.75; }
+@media (max-width: 460px) {
+  .cs-stealer-set .cs-set-row.cs-adv-row { grid-template-columns: 1fr; gap: 0.3rem; }
 }
