@@ -4966,3 +4966,6 @@ button.td-close {
 @media (max-width: 460px) {
   .cs-stealer-set .cs-set-row.cs-adv-row { grid-template-columns: 1fr; gap: 0.3rem; }
 }
+/* The class button while you can't change your loadout (mid-round, out of your spawn room) */
+#app .game button.cs-class-btn.locked { opacity: 0.5; }
+#app .game button.cs-adv-forget { align-self: center; font-size: 0.85rem; padding: 0.35rem 0.9rem; min-height: 0; }
