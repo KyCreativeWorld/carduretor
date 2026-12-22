@@ -1219,12 +1219,12 @@ function csFitBot(e, r) {
   e.diff = r.diff || 'simple';
 }
 // Difficulty (see CS_DIFFS), as a level: 0 simple (as bots always played), 1 skilled (aims a
-// little better, plays its tag smarter, reloads behind cover), 2 expert (all that, aims a bit
-// better still, and moves far better: slide jumps, its ability all the time, high ground).
+// little better, plays its tag smarter, reloads behind cover), 2 expert (all that, aims 40%
+// better, and moves far better: slide jumps, its ability all the time, high ground).
 const csLevel = e => (e.diff === 'expert' ? 2 : e.diff === 'skilled' ? 1 : 0);
 const CS_EXPERT_SLIDE = 7; // m/s an expert's slide jumps add to its walk (about a slide's speed in all)
 const CS_LEVEL = {
-  spread: [1, 0.85, 0.75],   // its throws' spread, times this
+  spread: [1, 0.8, 0.6],     // its throws' spread, times this (skilled 20% tighter, expert 40%)
   lead: [0.4, 0.5, 0.55],    // how far ahead of a moving target it aims (share of the card's flight)
 };
 // The powers' numbers: Sharp Eye (damage, and headshots' instead), Thick Deck (extra health), Fast
@@ -2915,7 +2915,7 @@ function csRender(box, api) {
             },
           }, text)))) : null,
           seg('Difficulty', CS_DIFFS, v => cfg.diff === v, v => edit(c => { c.diff = v; }), 'diff'),
-          h('p', { className: 'cs-adv-note' }, { simple: 'Simple: as bots have always played.', skilled: 'Skilled: aims a little better, plays its style smarter, and reloads behind cover.', expert: 'Expert: all that, aims a bit better still, and moves far better: slide jumps, its ability all the time, high ground.' }[cfg.diff] || ''),
+          h('p', { className: 'cs-adv-note' }, { simple: 'Simple: as bots have always played.', skilled: 'Skilled: aims 20% better, plays its style smarter, and reloads behind cover.', expert: 'Expert: all that, aims 40% better, and moves far better: slide jumps, its ability all the time, high ground.' }[cfg.diff] || ''),
           ...CS_BOT_PICKS.map(c => seg(c.label, c.opts, v => cfg[c.key].includes(v), v => edit(x => {
             const on = x[c.key].includes(v);
             if (on && x[c.key].length === 1) return; // (always one left)
