@@ -35,6 +35,7 @@
 //   double one deck, two cards at once in a thicker shot (26 throws = 52 cards)
 //   brick  one thick deck held pointing out like a barrel, firing 8 cards at once as a block
 const CS_ADS_TIGHT = 0.6; // aiming down sights takes this share off the spread
+const CS_SPREAD_K = 0.8;  // every weapon's spread (moving, jumping and the shotgun's cone too; the bots' too), times this
 const CS_CLASSES = [
   {
     id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 10, head: 12,
@@ -234,7 +235,11 @@ const CS_STEP = 0.4;      // ledges this low are stepped up onto
 const CS_JUG = { size: 3, hp: 30, speed: 0.75, radius: 0.6, aim: 0.45 }; // (aim: its spread is this share of the usual)
 const csSize = b => (b && b.size) || 1;
 const csRad = b => (csSize(b) > 1 ? CS_JUG.radius : CS_RADIUS); // (narrower than its size would make it, so it still fits between blocks)
-const csEyeY = b => 1.7 * csSize(b); // a bot's eyes, above its feet
+// A bot crouched (e.low, 0 standing to 1 down: Genius bots behind cover) is this much lower
+// (its body, head and eyes; its legs bend to fit).
+const CS_BOT_CROUCH = 0.5;
+const csLow = b => ((b && b.low) || 0) * CS_BOT_CROUCH * csSize(b);
+const csEyeY = b => 1.7 * csSize(b) - csLow(b); // a bot's eyes, above its feet
 // Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
 // snappy (a jump lasts about 0.65 s).
 const CS_WALK = 8, CS_JUMP = 8.6, CS_GRAVITY = 26; // (a jump, or a double jump's second, rises about 1.4 m: one block, CS_BLOCK, is an easy jump up)
@@ -1234,6 +1239,9 @@ function csPickStyle(w) {
 }
 const CS_GENIUS_KEY = 'carduretor_shooter_genius';
 const csLevel = e => (e.diff === 'genius' ? 3 : e.diff === 'expert' ? 2 : e.diff === 'skilled' ? 1 : 0);
+// Genius with Card Wall: puts one up at once between itself and your shots (`ahead` m toward
+// you), stays behind it `hold` s, and can again after `cool` s (+ up to 2).
+const CS_GENIUS_WALL = { ahead: 1.8, hold: 1.4, cool: 7 };
 const CS_EXPERT_SLIDE = 7; // m/s an expert's slide jumps add to its walk (about a slide's speed in all)
 const CS_LEVEL = {
   spread: [1, 0.8, 0.6, 0.5],     // its throws' spread, times this (skilled 20% tighter, expert 40%, genius 50%)
@@ -1309,7 +1317,8 @@ function csFoeHitboxes(e) {
   return CS_ENEMY_HITS.map(b => {
     const cs = [[b.x0, b.z0], [b.x1, b.z0], [b.x0, b.z1], [b.x1, b.z1]].map(([lx, lz]) => csLocalToWorld([lx * k, 0, lz * k], e.x, e.y, e.z, e.yaw));
     const xs = cs.map(c => c[0]), zs = cs.map(c => c[2]);
-    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: e.y + b.y0 * k, y1: e.y + b.y1 * k, z0: Math.min(...zs), z1: Math.max(...zs) };
+    const legs = b.y0 === 0, low = csLow(e); // (crouched: all of it lower, the legs shorter)
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: e.y + b.y0 * k - (legs ? 0 : low), y1: e.y + b.y1 * k - low, z0: Math.min(...zs), z1: Math.max(...zs) };
   });
 }
 // Its body for bumping into (walking, and walls of cards standing up): a box round all of it.
@@ -1319,10 +1328,10 @@ const CS_ENEMY_HEAD = { x0: -0.17, y0: 1.44, z0: -0.17, x1: 0.17, y1: 1.98, z1: 
 const CS_DUMMY_HEAD = { x0: -0.19, y0: 1.62, z0: -0.18, x1: 0.19, y1: 1.99, z1: 0.18 };
 // Those, sized to a body (a juggernaut's bigger): its box round all of it, and its head.
 const csScaleBox = (b, k) => ({ x0: b.x0 * k, y0: b.y0 * k, z0: b.z0 * k, x1: b.x1 * k, y1: b.y1 * k, z1: b.z1 * k });
-const csFoeBox = e => csPlace([csScaleBox(CS_ENEMY_HITBOX[0], csSize(e))], e.x, e.y, e.z);
-const csFoeHead = e => csPlace([csScaleBox(CS_ENEMY_HEAD, csSize(e))], e.x, e.y, e.z)[0];
+const csFoeBox = e => { const b = csPlace([csScaleBox(CS_ENEMY_HITBOX[0], csSize(e))], e.x, e.y, e.z); b[0].y1 -= csLow(e); return b; };
+const csFoeHead = e => { const h = csPlace([csScaleBox(CS_ENEMY_HEAD, csSize(e))], e.x, e.y - csLow(e), e.z)[0]; return h; };
 // Where a bot's cards leave from, in the world.
-const csHandAt = e => csLocalToWorld(CS_ENEMY_HAND.map(v => v * csSize(e)), e.x, e.y, e.z, e.yaw);
+const csHandAt = e => { const h = csLocalToWorld(CS_ENEMY_HAND.map(v => v * csSize(e)), e.x, e.y, e.z, e.yaw); h[1] -= csLow(e); return h; };
 // The player as a target, standing or low (crouched or sliding).
 const csPlayerBox = (p, low) => { const k = csSize(p); return csPlace([{ x0: -0.3 * k, y0: 0, z0: -0.3 * k, x1: 0.3 * k, y1: (low ? CS_CROUCH_H : CS_STAND_H) * k, z1: 0.3 * k }], p.x, p.y, p.z); };
 
@@ -1385,8 +1394,10 @@ function csLocalToWorld([lx, ly, lz], x, y, z, yaw) {
 // a spot near it (on its way to `target` if it can, so it moves up from cover to cover) that
 // the shooter's eye (`from`) can't see its chest or head at: free to stand in, with footing, and
 // a straight walk away. Null when there's none.
+// peek: only a spot with a peek spot beside it (`peek`, 1 to 2.2 m to its side, also free to
+// stand in and walk to) that does see the shooter: to hide behind and step out from to shoot.
 const CS_COVER = { reach: [2.5, 4, 6, 8.5], spots: 12, fire: 2.2, hold: [0.7, 1.6], again: [2.5, 4.5], chance: 0.8, near: 3 };
-function csFindCover(e, from, target, solids, back = false) { // (back: away from the target, to get out of the fight)
+function csFindCover(e, from, target, solids, back = false, peek = false) { // (back: away from the target, to get out of the fight)
   const A = (solids.size || CS_ARENA) - 0.6;
   const toT0 = Math.hypot(target.x - e.x, target.z - e.z);
   const hidden = (x, y, z) => { // (chest and head, across the body's width)
@@ -1411,7 +1422,23 @@ function csFindCover(e, from, target, solids, back = false) { // (back: away fro
     if (score >= bestScore) continue;
     if (!fits(x, y, z) || !footing(x, y, z) || !hidden(x, y, z)) continue;
     if (csRay([e.x, y + 0.6, e.z], [dx, 0, dz], solids).t < r - 0.3) continue; // (a wall in the way)
-    best = { x, y, z }; bestScore = score;
+    let out = null;
+    if (peek) { // (a step to its side, out of cover, with a clear shot at the shooter)
+      const fx = x - from[0], fz = z - from[2], fl = Math.hypot(fx, fz) || 1, sx = -fz / fl, sz = fx / fl;
+      for (const off of [1, -1, 1.6, -1.6, 2.2, -2.2]) {
+        const qx = x + sx * off, qz = z + sz * off;
+        if (Math.abs(qx) > A || Math.abs(qz) > A || !fits(qx, y, qz) || !footing(qx, y, qz)) continue;
+        if (csRay([x, y + 0.6, z], [sx * Math.sign(off), 0, sz * Math.sign(off)], solids).t < Math.abs(off) - 0.2) continue;
+        const sight = (ax, az) => { // (its eye to the shooter's chest: as it sees, in csStepEnemy)
+          const o = [ax, y + 1.7 * csSize(e), az], v = [from[0] - ax, from[1] - 0.4 - o[1], from[2] - az], span = Math.hypot(...v);
+          return csRay(o, CS_VEC.scale(v, 1 / span), solids).t >= span - 0.2;
+        };
+        const sh = Math.sign(off) * 0.35; // (and from a little short of it, where it may stop)
+        if (sight(qx, qz) && sight(qx - sx * sh, qz - sz * sh)) { out = { x: qx, y, z: qz }; break; }
+      }
+      if (!out) continue;
+    }
+    best = { x, y, z, ...(out ? { peek: out } : {}) }; bestScore = score;
   }
   return best;
 }
@@ -1432,7 +1459,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.dazzle > 0) { e.dazzle = Math.max(0, e.dazzle - dt); sees = false; } // (blinded by a Glare)
   let goal = null; // where it walks when it isn't fighting you
   if (brain) {
-    if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0)) { e.alert = 4; e.lastX = p.x; e.lastY = p.y; e.lastZ = p.z; e.lastSeen = e.clock; }
+    if (sees && (dist < 9 || Math.abs(toPlayer) < 1.2 || e.alert > 0 || (e.cover && e.cover.peek))) { e.alert = 4; e.lastX = p.x; e.lastY = p.y; e.lastZ = p.z; e.lastSeen = e.clock; }
     else { sees = false; e.alert = Math.max(0, e.alert - dt); }
     if (brain.ignore) e.alert = 0;
     if (!sees) goal = brain.goal(e); // (which searches where it last saw you: e.lastX/Y/Z, e.lastSeen)
@@ -1446,6 +1473,10 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   let near = tag === 'aggressive' ? K.near * (lvl ? 0.5 : 0.6) : careful ? K.far * 0.85 : K.near;
   let far = tag === 'aggressive' ? K.far * (lvl ? 0.65 : 0.75) : careful ? K.far + 4 : tag === 'lurker' ? Infinity : K.far; // (lurker: doesn't push in; skilled aggressive: closer still)
   if (lvl === 3 && e.gRange && !careful) { near = Math.max(2, e.gRange - 3); far = e.gRange + 4; } // (genius: keeps to the range that suits it against you)
+  // Genius timing (e.gTiming, set by the screen): in close while its target is weak (reloading,
+  // hurt, just used its ability), and back while it's the weak one (reloading, losing).
+  if (lvl === 3 && e.gTiming === 'push' && !fleeing) { near = 2; far = Math.min(far, 8); }
+  else if (lvl === 3 && e.gTiming === 'back') { near = Math.max(near, K.far * 0.85); far = Math.max(far, K.far + 4); }
   // Under fire: off to cover (see csFindCover), staying there a moment after the shots stop, then
   // back to the fight (and, being nearer, on to the next cover when shot at again).
   if (e.underFire) e.underFire = e.underFire > 0 ? Math.max(0, e.underFire - dt) : Math.min(0, e.underFire + dt); // (below 0: chose to stand and fight, for that long)
@@ -1453,19 +1484,35 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.cover) {
     const c = e.cover, there = Math.hypot(c.x - e.x, c.z - e.z) < 0.45;
     c.t += dt; if (there) c.held += dt;
-    if ((e.underFire <= 0 && c.held >= c.stay && !(fleeing && sees)) || c.t > (fleeing ? 10 : 6)) { e.cover = null; e.coverIn = CS_COVER.again[0] + Math.random() * (CS_COVER.again[1] - CS_COVER.again[0]); }
-  } else if (((e.underFire > 0 && e.fireFrom && (lvl === 3 && e.gCover != null ? e.gCover > 0.5 || hurt > 0.7 : !(tag === 'aggressive' && hurt < 0.7))) || (fleeing && sees)) && !(e.coverIn > 0)) {
-    // (genius: takes cover when shot at if cover suits it against you, and fights in the open if not)
+    // With a peek spot: hidden a moment (longer the more hurt), then a step out to shoot (long
+    // enough to see you and throw), and back.
+    if (c.peek && (there || c.ph === 'peek')) {
+      c.phT = (c.phT ?? 0.6 + Math.random() * 0.6) - dt;
+      if (c.phT <= 0) { c.ph = c.ph === 'peek' ? 'hide' : 'peek'; c.phT = c.ph === 'peek' ? K.react + 0.8 + Math.random() * 0.5 : 0.8 + hurt * 1.2 + Math.random() * 0.8; }
+    }
+    if ((e.underFire <= 0 && c.held >= c.stay && !(fleeing && sees)) || c.t > (c.peek ? 18 : fleeing ? 10 : 6)) { e.cover = null; e.coverIn = CS_COVER.again[0] + Math.random() * (CS_COVER.again[1] - CS_COVER.again[0]); }
+  } else if (((e.underFire > 0 && e.fireFrom && (lvl === 3 && e.gTiming === 'push' ? false : lvl === 3 && e.gTiming === 'back' ? true : lvl === 3 && e.gCover != null ? e.gCover > 0.5 || hurt > 0.7 : !(tag === 'aggressive' && hurt < 0.7))) || (fleeing && sees)) && !(e.coverIn > 0)) {
+    // (genius: takes cover when shot at if cover suits it against you, and fights in the open if
+    // not; never while pushing a weak target, always while backing off)
     // (aggressive: only when badly hurt; safe below half: whenever it's seen, back out of the fight)
     const from = e.underFire > 0 && e.fireFrom ? e.fireFrom : [p.x, p.y + 1.5, p.z];
-    const c = csFindCover(e, from, p, solids, fleeing);
-    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: (CS_COVER.hold[0] + Math.random() * (CS_COVER.hold[1] - CS_COVER.hold[0])) * (fleeing ? 4 : 1) }; // (hold: stand still there)
+    // (Hurt: cover it can peek out of to shoot back, if there's any near; else any cover.)
+    const c = (hurt > 0.4 && csFindCover(e, from, p, solids, fleeing, true)) || csFindCover(e, from, p, solids, fleeing);
+    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: c.peek ? 8 : (CS_COVER.hold[0] + Math.random() * (CS_COVER.hold[1] - CS_COVER.hold[0])) * (fleeing ? 4 : 1) }; // (hold: stand still there)
     else e.coverIn = 1; // (none near: fight on, and look again soon)
   }
+  // Genius: at its cover spot (not stepping out to peek), it crouches down behind it; it stands
+  // to move, and to peek out and throw.
+  {
+    const c = e.cover, down = lvl === 3 && c && c.ph !== 'peek' && Math.hypot(c.x - e.x, c.z - e.z) < 0.45 && e.ground !== false;
+    e.low = Math.max(0, Math.min(1, (e.low || 0) + (down ? 6 : -6) * dt));
+  }
   // Skilled and up: reloading where it can be seen, it steps behind cover until it's done.
-  if (lvl && !e.cover && sees && e.reloadUntil > e.clock + 0.5 && !(e.coverIn > 0)) {
-    const c = csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, false);
-    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: e.reloadUntil - e.clock };
+  // (Genius: backing off, it does so too.)
+  const backing = lvl === 3 && e.gTiming === 'back';
+  if (lvl && !e.cover && sees && (e.reloadUntil > e.clock + 0.5 || backing) && !(e.coverIn > 0)) {
+    const c = (backing && hurt > 0.4 && csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, hurt > 0.5, true)) || csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, backing && hurt > 0.5);
+    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: Math.max(e.reloadUntil - e.clock, backing ? 2 : 0) };
     else e.coverIn = 1;
   }
   // Expert: in a fight, now and then it heads for a higher spot near it with a view of its target.
@@ -1478,7 +1525,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     }
     if (e.perch && !e.perch.held) goal = e.perch;
   }
-  if (e.cover) goal = e.cover;
+  if (e.cover) goal = e.cover.ph === 'peek' ? { ...e.cover.peek, hold: true, cover: true } : e.cover;
   // Healing Whirls (everyone in one heals, either side): it would rather be in one than not, and
   // the more hurt it is, the farther it goes for one (up to 28 m, if the whirl lasts till it gets
   // there), and from half health down, before taking cover. In one, it stays in (nearer the
@@ -1505,7 +1552,8 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   const sDist = Math.hypot(via.x - e.x, via.z - e.z) || 1e-6;
   const tx = (via.x - e.x) / sDist, tz = (via.z - e.z) / sDist; // the way it walks to get there
   // Point: at you when it sees you, else the way it's walking.
-  const diff = csAngle(Math.atan2(sees ? px : tx, -(sees ? pz : tz)) - e.yaw);
+  const aimOut = sees || (e.cover && e.cover.peek && !(e.detour > 0)); // (in cover it peeks out of: facing you, ready to step out and throw)
+  const diff = csAngle(Math.atan2(aimOut ? px : tx, -(aimOut ? pz : tz)) - e.yaw);
   e.yaw = csAngle(e.yaw + Math.max(-CS_ENEMY.turn * dt, Math.min(CS_ENEMY.turn * dt, diff)));
 
   // Walk: in when far or out of sight, back when close, side to side in between. When stuck
@@ -1519,7 +1567,10 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (there) { mx = 0; mz = 0; } else { mx = tx; mz = tz; }
   } else if (!sees || chase || dist > far) { mx = tx; mz = tz; }
   else if (dist < near) { mx = -px * 0.7; mz = -pz * 0.7; }
-  else { const side = Math.sin(e.clock * 0.9) * (tag === 'lurker' ? 0.25 : 0.6); mx = -pz * side; mz = px * side; }
+  else if (lvl === 3 && e.gFlank && Math.hypot(e.gFlank.x - e.x, e.gFlank.z - e.z) > 2.5) { // (genius with teammates: round to its own side of the target, still strafing a little)
+    const fx = e.gFlank.x - e.x, fz = e.gFlank.z - e.z, fl = Math.hypot(fx, fz), side = Math.sin(e.clock * 0.9) * 0.35;
+    mx = fx / fl * 0.85 - pz * side; mz = fz / fl * 0.85 + px * side;
+  } else { const side = Math.sin(e.clock * 0.9) * (tag === 'lurker' ? 0.25 : 0.6); mx = -pz * side; mz = px * side; }
   // Dodge: now and then (sooner after being hit) it jumps and runs to one side.
   e.dodgeIn -= dt;
   const pace = CS_WALK * (csSize(e) > 1 ? CS_JUG.speed : 1); // (a juggernaut is slower)
@@ -1527,11 +1578,12 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   // jump, a quick walk the other way, a moment standing still, or its movement ability.
   let style = lvl === 3 ? csPickStyle(e.gStyle) : lvl === 2 ? 'slide' : 'jump';
   if (style === 'ability' && (!e.ability || e.abCool > 0 || e.ability === 'double')) style = e.ability === 'double' ? 'jump' : 'slide';
-  if (sees && e.ground && e.dodgeIn <= 0 && (style === 'walk' || style === 'still' || style === 'ability')) {
+  const peeking = !!(e.cover && e.cover.peek); // (fighting from cover: no dodging out of it)
+  if (sees && e.ground && e.dodgeIn <= 0 && !peeking && (style === 'walk' || style === 'still' || style === 'ability')) {
     e.dodgeSide = -(e.dodgeSide || 1);
     e.dodgeIn = 0.6 + Math.random() * 0.5;
     if (style === 'walk') e.walkT = 0.8; else if (style === 'still') e.stillT = 0.6; else e.wantAbility = true;
-  } else if (sees && e.ground && e.dodgeIn <= 0 && csJump(e)) {
+  } else if (sees && e.ground && e.dodgeIn <= 0 && !peeking && csJump(e)) {
     e.dodgeSide = lvl >= 2 ? -(e.dodgeSide || 1) : Math.random() < 0.5 ? 1 : -1; // (expert: side to side)
     e.dodgeT = 2 * CS_JUMP / CS_GRAVITY; // as long as the jump lasts
     e.dodgeIn = lvl === 3 ? 0.6 + Math.random() * 0.5 : lvl === 2 ? 0.9 + Math.random() * 0.8 : 3 + Math.random() * 3.5; // (genius: more still)
@@ -1579,18 +1631,20 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     const stuck = e.ground && e.stuckT > 0.25;
     if (e.ability === 'double') {
       if (stuck) { csJump(e); e.climb = true; }
-      if (!e.ground && !e.usedDouble && e.vy < 1 && (e.dodgeT > 0 || e.climb || (lvl >= 2 && goal && (goal.y ?? e.y) > e.y + 0.8))) {
+      if (!e.ground && !e.usedDouble && (e.vy < 1 || (lvl === 3 && e.shotT > 0 && e.vy < 4)) && (e.dodgeT > 0 || e.climb || (lvl === 3 && e.shotT > 0 && sees) || (lvl >= 2 && goal && (goal.y ?? e.y) > e.y + 0.8))) {
         e.vy = CS_JUMP; e.usedDouble = true;
         if (e.dodgeT > 0) {
           e.dodgeSide = -e.dodgeSide; e.dodgeT = 2 * CS_JUMP / CS_GRAVITY;
           if (lvl >= 2 && e.boost) { const sp = Math.hypot(e.boost.vx, e.boost.vz); e.boost = { vx: -pz * e.dodgeSide * sp, vz: px * e.dodgeSide * sp, t: 0, dur: 1.1, hold: 0.35 }; } // (expert: the slide jump's speed, turned the other way)
         }
       }
-    } else if (e.abCool === 0 && !e.dash && (stuck || e.wantAbility || (sees && (e.flinch || dist > far + 3 || Math.random() < dt * (lvl === 3 ? 1.8 : lvl === 2 ? 1.2 : 0.25))) || (lvl >= 2 && !sees && e.ground && Math.hypot(via.x - e.x, via.z - e.z) > 6 && Math.random() < dt * 0.8))) {
+    } else if (e.abCool === 0 && !e.dash && (stuck || e.wantAbility || (lvl === 3 && sees && e.shotT > 0) || (sees && (e.flinch || dist > far + 3 || Math.random() < dt * (lvl === 3 ? 1.8 : lvl === 2 ? 1.2 : 0.25))) || (lvl >= 2 && !sees && e.ground && Math.hypot(via.x - e.x, via.z - e.z) > 6 && Math.random() < dt * 0.8))) {
       // (expert: far more often in a fight, and to get places faster)
       const side = Math.random() < 0.5 ? 1 : -1;
       const toward = stuck || !sees || (sees && dist > far + 3 && !e.flinch);
-      const dx1 = toward ? tx : -pz * side, dz1 = toward ? tz : px * side;
+      let dx1 = toward ? tx : -pz * side, dz1 = toward ? tz : px * side;
+      // (Genius, shots coming: across their line, away from the shooter's aim.)
+      if (lvl === 3 && e.shotT > 0 && e.shotFrom && !stuck) { const sx = e.x - e.shotFrom[0], sz = e.z - e.shotFrom[2], sl = Math.hypot(sx, sz) || 1; dx1 = -sz / sl * side; dz1 = sx / sl * side; }
       const quick = lvl === 3 ? 0.5 : lvl === 2 ? 0.6 : 1; // (expert, genius: its ability back sooner)
       e.wantAbility = false; e.abAt = e.clock; // (when it last used it: Genius notes how you do against it then)
       if (e.ability === 'dash' && !stuck) {
@@ -1634,7 +1688,42 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   // screen carries it out (e.cbUse); cbT is a gold flash as it does.
   if (e.cbT > 0) e.cbT = Math.max(0, e.cbT - dt);
   e.cbCool -= dt;
-  if (e.combat && sees && e.seen >= K.react + 0.4 && e.cbCool <= 0 && Math.abs(toPlayer) < 0.35) {
+  if (e.shotT > 0) e.shotT -= dt;
+  // Genius with Card Wall: shots coming its way (e.shotFrom, set by the screen), it blocks them.
+  if (lvl === 3 && e.combat === 'wall' && e.cbCool <= 0 && e.shotT > 0 && e.shotFrom && e.clock > 1) {
+    e.cbUse = { id: 'wall', eye, chest, feet: [p.x, p.y, p.z], vel: [0, 0, 0], from: csHandAt(e), block: e.shotFrom.slice() };
+    e.cbCool = CS_GENIUS_WALL.cool + Math.random() * 2;
+    e.cbT = 0.5; e.shotT = 0;
+    e.cover = { x: e.x, y: e.y, z: e.z, t: 0, held: 0, hold: true, cover: true, stay: CS_GENIUS_WALL.hold }; // (behind it, a moment)
+  }
+  // Genius: each boost when it does the most (e.gSense, from the screen: whether its target is
+  // reloading, standing still, aiming at it):
+  //   Smoke Shuffle to break your aim when it's hurt and shot at, or reloading in view;
+  //   Glare as you peek out (just seen) or line up on it; Healing Whirl in cover, or when badly
+  //   hurt; Spread Hand up close while you reload; Card Burst, Card Hurricane and Sticky Ace where
+  //   you'll be (or onto you behind cover, or standing still); Card Radar soon after losing you.
+  //   (Card Wall: above.)
+  if (lvl === 3 && e.combat && e.combat !== 'wall' && e.cbCool <= 0 && e.clock > 1 && !e.cbUse) {
+    const G = e.gSense || {}, facing = Math.abs(toPlayer) < 0.35, inCover = e.cover && Math.hypot(e.cover.x - e.x, e.cover.z - e.z) < 0.6;
+    const lob = dist > 5 && dist < 26 && (sees ? facing && (G.still || G.reload || dist < 12) : !(brain && brain.ignore) && dist < 20 && e.clock - (e.lastSeen ?? -99) < 3); // (unseen: behind cover, just now)
+    const use = {
+      smoke: hurt > 0.4 && (e.shotT > 0 || (sees && e.reloadUntil > e.clock + 0.8)),
+      glare: sees && facing && dist > 4 && dist < 22 && (e.seen < 0.6 || G.aimed),
+      heal: (hurt > 0.4 && (inCover || !sees)) || hurt > 0.7,
+      spread: sees && facing && dist < 10 && (G.reload || dist < 6),
+      burst: lob, hurricane: lob,
+      sticky: sees && facing && dist < 22 && (G.still || dist < 10),
+      radar: !sees && !(brain && brain.ignore) && e.clock - (e.lastSeen ?? -99) > 2 && e.clock > 3,
+    }[e.combat];
+    if (use) {
+      const lead = G.still ? 0 : 0.7; // (lobbed: where you'll be)
+      const feet = e.combat === 'heal' ? [e.x, e.y, e.z] : [p.x + (p.vx || 0) * lead, p.y, p.z + (p.vz || 0) * lead];
+      e.cbUse = { id: e.combat, eye, chest, feet, vel: [p.vx || 0, 0, p.vz || 0], from: e.combat === 'radar' ? eye : csHandAt(e) };
+      e.cbCool = csCombat(e.combat).cooldown + Math.random() * 2;
+      e.cbT = 0.5;
+    }
+  }
+  if (lvl !== 3 && e.combat && sees && e.seen >= K.react + 0.4 && e.cbCool <= 0 && Math.abs(toPlayer) < 0.35) {
     const suits = {
       spread: dist < 12, burst: dist > 5 && dist < 26, hurricane: dist > 5 && dist < 26, smoke: e.hp < e.max * 0.7,
       wall: dist > 7, glare: dist > 4 && dist < 22, sticky: dist < 24, radar: false, heal: false, // (Card Radar and Healing Whirl: see below)
@@ -1647,13 +1736,13 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   }
 
   // Healing Whirl: at its own feet when it's hurt (seeing you or not).
-  if (e.combat === 'heal' && e.hp < e.max * 0.6 && e.cbCool <= 0 && e.clock > 2) {
+  if (lvl !== 3 && e.combat === 'heal' && e.hp < e.max * 0.6 && e.cbCool <= 0 && e.clock > 2) {
     e.cbUse = { id: 'heal', eye, chest, feet: [e.x, e.y, e.z], vel: [0, 0, 0], from: csHandAt(e) };
     e.cbCool = csCombat('heal').cooldown + Math.random() * 4;
     e.cbT = 0.5;
   }
   // Card Radar: used the other way round, when it has lost track of you for a while (to find you).
-  if (e.combat === 'radar' && !sees && !(brain && brain.ignore) && e.cbCool <= 0 && e.clock - (e.lastSeen ?? -99) > 4 && e.clock > 3) {
+  if (lvl !== 3 && e.combat === 'radar' && !sees && !(brain && brain.ignore) && e.cbCool <= 0 && e.clock - (e.lastSeen ?? -99) > 4 && e.clock > 3) {
     e.cbUse = { id: 'radar', eye, chest, feet: [p.x, p.y, p.z], vel: [0, 0, 0], from: eye };
     e.cbCool = csCombat('radar').cooldown + Math.random() * 4;
     e.cbT = 0.5;
@@ -1669,10 +1758,20 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   // the card flies), so a card isn't dodged just by walking.
   const big = csSize(e) > 1; // (a juggernaut aims better: tighter, and leading you more)
   const fly = Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]) / (K.speed || 70) * (big ? 0.75 : CS_LEVEL.lead[lvl]); // (better the higher its difficulty)
-  const aim = [chest[0] + (p.vx || 0) * fly, chest[1], chest[2] + (p.vz || 0) * fly];
+  let aim = [chest[0] + (p.vx || 0) * fly, chest[1], chest[2] + (p.vz || 0) * fly];
+  // Genius, at you: where you'll be, from your habits (e.gLead: how long you keep strafing one
+  // way before turning back, and how often you jump when shot at), the whole flight ahead.
+  const L = lvl === 3 && !big ? e.gLead : null;
+  if (L) {
+    const T = fly / CS_LEVEL.lead[lvl], turn = Math.max(0, L.run - L.since), t1 = Math.min(T, turn), t2 = T - t1; // (t2: after you turn back)
+    aim = [chest[0] + (p.vx || 0) * (t1 - t2 * 0.8), chest[1], chest[2] + (p.vz || 0) * (t1 - t2 * 0.8)];
+    const rise = t => Math.max(0, CS_JUMP * t - 0.5 * CS_GRAVITY * t * t);
+    if (!p.ground) aim[1] = Math.max(L.floor + (chest[1] - p.y), chest[1] + (p.vy || 0) * T - 0.5 * CS_GRAVITY * T * T); // (in the air: where the arc takes you)
+    else if (L.jump > 0.45) aim[1] += rise(T) * L.jump;                                                              // (you jump when shot at)
+  }
   const f = CS_VEC.norm(CS_VEC.add(aim, eye, -1));
   const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
-  const a = Math.random() * Math.PI * 2, r = K.spread * (big ? CS_JUG.aim : 1) * CS_LEVEL.spread[lvl] * Math.sqrt(Math.random());
+  const a = Math.random() * Math.PI * 2, r = K.spread * CS_SPREAD_K * (big ? CS_JUG.aim : 1) * CS_LEVEL.spread[lvl] * Math.sqrt(Math.random()); // (CS_SPREAD_K: every weapon, theirs too)
   const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
   return { eye, dir, damage: K.damage, sharp: e.power === 'sharp', look: K.look, speed: K.speed, from: csHandAt(e) };
 }
@@ -2651,7 +2750,7 @@ function csRender(box, api) {
     let s = k.scope && zoom > 0.95 ? 0 : (k.spread + bloom) * (1 - CS_ADS_TIGHT * zoom); // (aiming down sights tightens it)
     if (!p.ground) s += CS_AIR_SPREAD;
     else if (moving()) s += zoom > 0.95 ? CS_MOVE_SPREAD * 0.5 : CS_MOVE_SPREAD;
-    return s * (csSize(p) > 1 ? CS_JUG.aim : 1); // (Juggernaut: tighter)
+    return s * CS_SPREAD_K * (csSize(p) > 1 ? CS_JUG.aim : 1); // (Juggernaut: tighter)
   };
   const zoomOf = k => k.scope || k.ads || 1; // how far in aiming down sights (or the scope) zooms
   const fov = () => CS_FOV / (1 + (zoomOf(klass()) - 1) * zoom);
@@ -3529,7 +3628,7 @@ function csRender(box, api) {
     if (k.pellets) { // the shotgun: its cards all at once, one down the middle and the rest fanned round it in the cone
       const right = CS_VEC.norm(CS_VEC.cross(dir, [0, 1, 0])), up = CS_VEC.cross(right, dir);
       for (let i = 0; i < k.pellets; i++) {
-        const a = i / (k.pellets - 1) * Math.PI * 2 + Math.random() * 0.5, r = i ? k.cone * (0.4 + 0.6 * Math.random()) : Math.random() * k.cone * 0.15;
+        const a = i / (k.pellets - 1) * Math.PI * 2 + Math.random() * 0.5, r = (i ? k.cone * (0.4 + 0.6 * Math.random()) : Math.random() * k.cone * 0.15) * CS_SPREAD_K;
         cast(k, CS_VEC.norm(CS_VEC.add(CS_VEC.add(dir, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a)))), false, v);
       }
     } else cast(k, dir, left, v);
@@ -3586,12 +3685,14 @@ function csRender(box, api) {
       if (t < 0 || t > len + 2.5 || t > 45) continue;
       const off = Math.hypot(v[0] - dir[0] * t, v[1] - dir[1] * t, v[2] - dir[2] * t);
       if (off > 2.5) continue;
+      b.shotFrom = eye.slice(); b.shotT = 0.5; // (for a genius's Card Wall: shots coming its way)
       if (!(b.underFire > 0) && Math.random() > CS_COVER.chance) { b.underFire = -0.6; continue; } // (this one stands and fights, for a moment)
       if (b.underFire < 0) continue;
       b.underFire = CS_COVER.fire; b.fireFrom = eye.slice();
     }
   };
   const enemyThrow = (shot, e) => {
+    gShotNear(e, shot); // (Genius: do you jump when shot at?)
     if (now - (e.sfxAt || -1) > 0.03) { // (heard: quieter with distance, from its side; nothing past 50 m; a spread of cards once)
       e.sfxAt = now;
       const dx = e.x - p.x, dz = e.z - p.z, far = Math.hypot(dx, dz, e.y - p.y);
@@ -3929,6 +4030,14 @@ function csRender(box, api) {
     if (!u || e.state !== 'up') return;
     const team = e.team === 'player' ? 'player' : 'enemy';
     if (u.id === 'radar') { radarPulse(e, team); return; }
+    if (u.id === 'wall' && u.block) { // (genius: up at once, between it and the shots)
+      const [ax, ay, az] = u.at || [e.x, e.y, e.z]; // (in front of itself, or of a teammate)
+      const toShots = CS_VEC.norm([u.block[0] - ax, 0, u.block[2] - az]);
+      dropWalls(e);
+      raiseWall([ax + toShots[0] * CS_GENIUS_WALL.ahead, ay + 0.2, az + toShots[2] * CS_GENIUS_WALL.ahead], toShots, team, e);
+      noise(e, 24, 4, team === 'player' ? foes : allies);
+      return;
+    }
     const aim = CS_VEC.add(u.chest, u.vel, Math.hypot(...CS_VEC.add(u.chest, u.eye, -1)) / CS_CB.fly * 0.5);
     const f = CS_VEC.norm(CS_VEC.add(aim, u.eye, -1));
     if (u.id === 'spread') {
@@ -4313,16 +4422,20 @@ function csRender(box, api) {
         const v = Math.hypot(e.lastVX || 0, e.lastVZ || 0) || 1;
         const ahead = lead > 1 && snap({ x: e.lastX + (e.lastVX || 0) / v * lead, z: e.lastZ + (e.lastVZ || 0) / v * lead }, e.lastY + 0.3);
         const at = ahead && levelOf(ahead.y) === levelOf(e.lastY) ? { x: ahead.x, y: ahead.y, z: ahead.z } : { x: e.lastX, y: e.lastY, z: e.lastZ };
-        e.searchSpots = roam.filter(n => flatDist(n, at) < 8 && Math.abs(n.y - at.y) < 1.5);
+        e.searchSpots = roam.filter(n => flatDist(n, at) < (genius(e) ? 14 : 8) && Math.abs(n.y - at.y) < 1.5); // (Genius: wider, but see below)
         e.goal = at; e.goalT = 10; // straight there first
       } else if (!e.goal || (e.goal.hold ? e.clock >= e.waitUntil : (there(e, e.goal) || e.goalT <= 0))) {
         if (e.goal && !e.goal.hold) return (e.goal = rest(e, e.goal));
-        const spot = anyOf(e.searchSpots);
+        // (Genius: the spots you use most, more often: where it has seen or found you before)
+        const heat = genius(e) ? gHeatOf(e) : null;
+        const spot = heat ? e.searchSpots.reduce((b, n) => { const r = Math.random() * (1 + gScore(heat[gKey(n.x, n.y, n.z)] || [0, 0])); return r > b.r ? { n, r } : b; }, { n: null, r: -1 }).n : anyOf(e.searchSpots);
         e.goal = spot ? { x: spot.x, y: spot.y, z: spot.z } : { x: e.lastX, y: e.lastY, z: e.lastZ };
         e.goalT = 8;
       }
       return e.goal;
     }
+    // Genius, not having seen you for a while (not off capturing): your usual spots (see gHunt).
+    if (genius(e) && e.role !== 'capture') { const g = gHunt(e); if (g) return g; }
     // Capture the Card: off to capture a flag they don't hold (the one fewest others are after,
     // the nearer of those), standing at it till it's theirs; when they hold them all, patrolling.
     if (capture) {
@@ -4392,11 +4505,16 @@ function csRender(box, api) {
   //   vs[your weapon][its weapon]: the same, by weapons.
   // Past games' (all Genius bots', older ones counting for less) are saved on this device and
   // start each one off; what it sees itself this game counts double.
+  //   habit.flip: [seconds you strafed one way before turning back, how many times], and
+  //     habit.jumpShot: [its cards thrown close by you, how many times you jumped just after];
+  //   heat[map][cell]: [seconds it saw you in that 4 m cell, times it found you there after
+  //     losing you for a while] (where you go, and where you hide).
   const G_MOVES = ['slide', 'walk', 'jump', 'ability', 'still'];
-  const gBlank = () => ({ move: Object.fromEntries(G_MOVES.map(k => [k, [0, 0]])), range: { close: [0, 0], mid: [0, 0], far: [0, 0] }, height: { above: [0, 0], level: [0, 0] }, cover: { cover: [0, 0], open: [0, 0] }, vs: {} });
+  const gBlank = () => ({ move: Object.fromEntries(G_MOVES.map(k => [k, [0, 0]])), range: { close: [0, 0], mid: [0, 0], far: [0, 0] }, height: { above: [0, 0], level: [0, 0] }, cover: { cover: [0, 0], open: [0, 0] }, habit: { flip: [0, 0], jumpShot: [0, 0] }, vs: {}, heat: {} });
   const gAdd = (a, b, k = 1) => { // (b's numbers into a, times k)
-    for (const g of ['move', 'range', 'height', 'cover']) for (const key in b[g]) { a[g][key] = a[g][key] || [0, 0]; a[g][key][0] += b[g][key][0] * k; a[g][key][1] += b[g][key][1] * k; }
+    for (const g of ['move', 'range', 'height', 'cover', 'habit']) for (const key in b[g]) { a[g][key] = a[g][key] || [0, 0]; a[g][key][0] += b[g][key][0] * k; a[g][key][1] += b[g][key][1] * k; }
     for (const mine in b.vs) for (const its in b.vs[mine]) { const t = ((a.vs[mine] = a.vs[mine] || {})[its] = a.vs[mine][its] || [0, 0]); t[0] += b.vs[mine][its][0] * k; t[1] += b.vs[mine][its][1] * k; }
+    for (const m in b.heat || {}) { const am = (a.heat[m] = a.heat[m] || {}); for (const c in b.heat[m]) { const t = (am[c] = am[c] || [0, 0]); t[0] += b.heat[m][c][0] * k; t[1] += b.heat[m][c][1] * k; } }
     return a;
   };
   const gBase = (() => { // (past games', counting for a little less each new game)
@@ -4436,7 +4554,7 @@ function csRender(box, api) {
   const gGood = ([took, dealt]) => (dealt + 25) / (took + 25); // (how well it does that way: above 1, better than you)
   // Every couple of seconds: how it should move and fight, from what it's seen.
   const gThink = e => {
-    const S = gSeen(e);
+    const S = (e.gS = gSeen(e)); // (kept, for its aim, timing and routes till it next thinks)
     // You hit it least in some styles: it moves those ways more (and never quite stops the others).
     e.gStyle = Object.fromEntries(G_MOVES.map(k => { const [n, hits] = S.move[k]; const miss = 1 - (hits + 1) / (n + 3); return [k, 0.15 + miss ** 4 * (k === 'still' ? 0.6 : 1)]; }));
     if (!e.ability || e.ability === 'double') e.gStyle.ability = 0;
@@ -4472,7 +4590,8 @@ function csRender(box, api) {
     e.power = newPower; e.ammo = null;
   };
   // Each step: a Genius enemy that has just (re)appeared picks its loadout; every 2 s it thinks again.
-  const gStep = () => {
+  const gStep = (dt, out) => {
+    gFrame(dt, out);
     let knocked = false;
     foes.forEach((e, i) => {
       if (!genius(e)) return;
@@ -4490,7 +4609,171 @@ function csRender(box, api) {
     if (!mine.length) return;
     const all = gAdd(gBlank(), gBase, 1);
     for (const e of mine) gAdd(all, gMine(e), 1);
+    for (const m in all.heat) { // (the 300 cells that say most, per map, so it stays small)
+      const cells = Object.entries(all.heat[m]).sort((a, b) => gScore(b[1]) - gScore(a[1])).slice(0, 300);
+      all.heat[m] = Object.fromEntries(cells.map(([c, v]) => [c, [Math.round(v[0] * 10) / 10, Math.round(v[1] * 100) / 100]]));
+    }
     try { localStorage.setItem(CS_GENIUS_KEY, JSON.stringify(all)); } catch {}
+  };
+  // ---- Genius, smarter: your habits (for its aim), timing, teamwork and your routes ----
+  const G_CELL = 4;
+  const gMap = fight ? 'duel' : castle ? 'castle' : null; // (the maps are the same every game)
+  const gKey = (x, y, z) => `${Math.round(x / G_CELL)},${Math.round(y / 2)},${Math.round(z / G_CELL)}`;
+  const gCell = k => { const [i, j, l] = k.split(',').map(Number); return { x: i * G_CELL, y: j * 2, z: l * G_CELL }; };
+  const gScore = ([seen, found]) => seen * 0.15 + found * 3; // (a hiding spot it found you in says more)
+  const gHeatOf = e => (gMap && e.gS && e.gS.heat[gMap]) || {};
+  // The cells it knows you use near `at` (within r m), best first: { x, y, z, key, score }.
+  const gHot = (e, at, r) => Object.entries(gHeatOf(e)).map(([key, v]) => ({ ...gCell(key), key, score: gScore(v) }))
+    .filter(c => c.score >= 1 && flatDist(c, at) < r).sort((a, b) => b.score - a.score);
+  const g3 = e => e && e.state === 'up' && csLevel(e) === 3; // (teamwork: Genius bots on either side)
+  const hpShare = t => (t === p ? d.myHp / maxHp() : t.max ? t.hp / t.max : 1);
+  // Your strafing (which way, for how long) and when its cards last flew by you.
+  const gYou = { dir: null, run: 0, still: 0, ground: true, shotAt: -9, shotBy: null };
+  // One of its cards going close by you (see enemyThrow).
+  const gShotNear = (e, shot) => {
+    if (!genius(e) || now - gYou.shotAt < 0.6) return;
+    const v = [p.x - shot.eye[0], p.y + 1.2 - shot.eye[1], p.z - shot.eye[2]], t = CS_VEC.dot(v, shot.dir);
+    if (t < 0 || Math.hypot(...CS_VEC.add(v, shot.dir, -t)) > 2.5) return;
+    gYou.shotAt = now; gYou.shotBy = e; gMine(e).habit.jumpShot[0]++;
+  };
+  // Genius, Duel: when it can't see you, to where you usually go next (a cell you use, ahead of
+  // the way you're going), cutting you off; null to go straight at you.
+  const gCutoff = e => {
+    if (e.gCutAt !== undefined && e.clock - e.gCutAt < 1) return e.gCut;
+    e.gCutAt = e.clock; e.gCut = null;
+    const sp = Math.hypot(p.vx || 0, p.vz || 0);
+    if (sp < 2 || !genius(e)) return null;
+    const ux = p.vx / sp, uz = p.vz / sp;
+    let best = null, bestS = 1;
+    for (const c of gHot(e, p, 15)) {
+      const off = flatDist(c, p), ahead = off > 4 ? ((c.x - p.x) * ux + (c.z - p.z) * uz) / off : 0;
+      const sc = c.score * ahead / (1 + off / 10);
+      if (ahead > 0.5 && sc > bestS) { best = c; bestS = sc; }
+    }
+    return (e.gCut = best && { x: best.x, y: best.y, z: best.z });
+  };
+  // Genius, on the castle, not having seen you for a while: off to check a spot you use (most of
+  // all, where it has found you hiding), or to wait with a view of one, to ambush you there.
+  const gHunt = e => {
+    const h = e.gHunt;
+    if (h && e.clock < h.until && !(h.check && there(e, h))) return h;
+    if (h && h.check && there(e, h)) { (e.gChecked = e.gChecked || {})[h.key] = e.clock; e.gHunt = { ...h, check: false, hold: true, until: e.clock + 1.5 }; return e.gHunt; }
+    e.gHunt = null;
+    if (e.clock < (e.gHuntNext || 0)) return null;
+    e.gHuntNext = e.clock + 2;
+    const hot = gHot(e, e, 1e9).filter(c => !(e.gChecked && e.clock - (e.gChecked[c.key] ?? -99) < 40) && !(e.team !== 'player' && inYourBase(c)) && (e.role !== 'guard' || flatDist(c, e) < 25)) // (guards: only near their stacks)
+      .sort((a, b) => b.score / (1 + flatDist(b, e) / 40) - a.score / (1 + flatDist(a, e) / 40)).slice(0, 4); // (nearer ones first)
+    const k0 = Math.floor(Math.random() * hot.length);
+    let cell = null, node = null;
+    for (let k = 0; k < hot.length && !node; k++) { cell = hot[(k0 + k) % hot.length]; node = snap(cell, cell.y); } // (one it can get to)
+    if (!node) return null;
+    if (Math.random() < 0.5) { // (an ambush: a spot 8 to 20 m off with a view of it)
+      for (let k = 0; k < 40; k++) {
+        const n = anyOf(roam), far = flatDist(n, node);
+        if (far < 8 || far > 20 || inYourBase(n)) continue;
+        const eye = [n.x, n.y + 1.7, n.z], to = [node.x, node.y + 1.2, node.z], span = Math.hypot(...CS_VEC.add(to, eye, -1)) || 1;
+        if (csRay(eye, CS_VEC.norm(CS_VEC.add(to, eye, -1)), solids).t < span - 0.3) continue;
+        (e.gChecked = e.gChecked || {})[cell.key] = e.clock;
+        return (e.gHunt = { x: n.x, y: n.y, z: n.z, hold: true, key: cell.key, until: e.clock + flatDist(e, n) / 5 + 7 });
+      }
+    }
+    return (e.gHunt = { x: node.x, y: node.y, z: node.z, check: true, key: cell.key, until: e.clock + flatDist(e, node) / 4 + 6 });
+  };
+  // Genius: whom to go after, of `list`: one it can see that its Genius teammates are already on
+  // (focusing it down), or the most hurt; null when it sees none.
+  const gFocus = (e, list) => {
+    const eye = [e.x, e.y + csEyeY(e), e.z], side = e.team === 'player' ? allies : foes;
+    let best = null, bestS = -Infinity;
+    for (const t of list) {
+      const far = Math.hypot(t.x - e.x, (t.y - e.y) * 1.5, t.z - e.z);
+      if (far >= CS_STEALER.sight) continue;
+      const to = [t.x, t.y + 1.3, t.z], span = Math.hypot(...CS_VEC.add(to, eye, -1)) || 1;
+      if (csRay(eye, CS_VEC.norm(CS_VEC.add(to, eye, -1)), solids).t < span - 0.3) continue;
+      const on = side.filter(o => o !== e && g3(o) && o.tgt === t).length;
+      const sc = on * 10 + (1 - hpShare(t)) * 8 - far / 10;
+      if (sc > bestS) { best = t; bestS = sc; }
+    }
+    return best;
+  };
+  // Each step, for the Genius bots: your habits and routes (what each one sees of you), and how
+  // each should aim, time its fights and work with its Genius teammates.
+  const gFrame = (dt, out) => {
+    const sp = Math.hypot(p.vx || 0, p.vz || 0);
+    const watching = out ? [] : foes.filter(e => genius(e) && e.state === 'up' && e.seen > 0 && (!e.tgt || e.tgt === p));
+    if (!out && sp > 2) { // (a strafe: you moving one way, till you turn back)
+      const ux = p.vx / sp, uz = p.vz / sp, dot = gYou.dir ? ux * gYou.dir[0] + uz * gYou.dir[1] : 0;
+      if (gYou.dir && dot < -0.3) {
+        if (gYou.run > 0.15 && gYou.run < 4) for (const e of watching) { const f = gMine(e).habit.flip; f[0] += gYou.run; f[1]++; }
+        gYou.dir = [ux, uz]; gYou.run = 0;
+      } else if (!gYou.dir || dot < 0.5) { gYou.dir = [ux, uz]; gYou.run = 0; }
+      else gYou.run += dt;
+      gYou.still = 0;
+    } else if ((gYou.still += dt) > 0.3) { gYou.dir = null; gYou.run = 0; }
+    if (!out && gYou.ground && !p.ground && (p.vy || 0) > 4 && now - gYou.shotAt < 0.6 && genius(gYou.shotBy)) { gMine(gYou.shotBy).habit.jumpShot[1]++; gYou.shotAt = -9; }
+    gYou.ground = !!p.ground;
+    // Routes: where it sees you, and where it finds you again.
+    if (gMap && !out) {
+      const key = gKey(p.x, p.y, p.z);
+      for (const e of foes) {
+        if (!genius(e) || e.state !== 'up') continue;
+        const heat = (gMine(e).heat[gMap] = gMine(e).heat[gMap] || {}), c = (heat[key] = heat[key] || [0, 0]);
+        if (e.seen > 0 && (!e.tgt || e.tgt === p)) { c[0] += dt; if ((e.gUnseen || 0) > 4) c[1]++; e.gUnseen = 0; }
+        else e.gUnseen = (e.gUnseen || 0) + dt;
+      }
+    }
+    // Aim (at you), timing, and what it can tell about its target.
+    const floor = groundBelow([p.x, p.y + 0.05, p.z]);
+    const abCd = (CS_ABILITIES.find(a => a.id === d.ability) || {}).cooldown || 0;
+    const youWeak = reloadT > 0.25 || hpShare(p) < 0.35 || (abCd > 0 && abilityCool > abCd - 1.5);
+    const look = [Math.sin(d.yaw) * Math.cos(d.pitch), Math.sin(d.pitch), -Math.cos(d.yaw) * Math.cos(d.pitch)], eyeY = p.y + (p.eyeH || CS_EYE);
+    const bots = foes.concat(allies).filter(g3);
+    for (const e of bots) {
+      const t = e.team === 'player' ? e.tgt : (e.tgt || (out ? null : p));
+      const atYou = t === p && !out;
+      const S = e.gS;
+      if (atYou && S && genius(e)) {
+        const f = S.habit.flip, j = S.habit.jumpShot;
+        e.gLead = { run: f[1] >= 3 ? f[0] / f[1] : 2, since: gYou.run, jump: j[0] >= 4 ? j[1] / j[0] : 0, floor };
+      } else e.gLead = null;
+      const to = atYou ? [p.x - e.x, eyeY - (e.y + 1.1), p.z - e.z] : null, toL = to && Math.hypot(...to);
+      e.gSense = !t ? null : atYou
+        ? { reload: reloadT > 0.25, still: sp < 1.5 && p.ground, aimed: toL > 0 && CS_VEC.dot(look, to) / toL < -Math.cos(0.08) }
+        : { reload: t.reloadUntil > t.clock, still: Math.hypot(t.mvx || 0, t.mvz || 0) < 1.5 };
+      const hurt = 1 - hpShare(e), tHurt = t ? 1 - hpShare(t) : 0;
+      e.gTiming = e.reloadUntil > e.clock || (hurt > 0.6 && hurt > tHurt + 0.15) ? 'back'
+        : t && hurt < 0.6 && (atYou ? youWeak : t.reloadUntil > t.clock || hpShare(t) < 0.35) ? 'push' : null;
+    }
+    // Teamwork: one pushes while a Genius teammate backs off (drawing the fire); two or more on
+    // one target come at it from different sides; a Card Wall goes up for a hurt teammate under
+    // fire.
+    for (const e of bots) {
+      const mates = bots.filter(o => o !== e && o.team === e.team);
+      if (!e.gTiming && 1 - hpShare(e) < 0.5 && mates.some(m => m.tgt === e.tgt && (m.gTiming === 'back' || m.cover))) e.gTiming = 'push';
+      if (e.combat === 'wall' && e.cbCool <= 0 && !e.cbUse) {
+        const m = mates.find(o => o.shotT > 0 && o.shotFrom && hpShare(o) < 0.6 && flatDist(o, e) < 10);
+        if (m) {
+          e.cbUse = { id: 'wall', eye: [e.x, e.y + csEyeY(e), e.z], chest: [m.x, m.y + 1.2, m.z], feet: [m.x, m.y, m.z], vel: [0, 0, 0], from: csHandAt(e), block: m.shotFrom.slice(), at: [m.x, m.y, m.z] };
+          e.cbCool = CS_GENIUS_WALL.cool + Math.random() * 2; e.cbT = 0.5;
+        }
+      }
+    }
+    if ((gFrame.flankIn = (gFrame.flankIn || 0) - dt) <= 0) {
+      gFrame.flankIn = 0.5;
+      for (const e of bots) e.gFlank = null;
+      const groups = new Map();
+      for (const e of bots) { const t = e.team === 'player' ? e.tgt : e.tgt || p; if (t && e.seen > 0) { if (!groups.has(t)) groups.set(t, []); groups.get(t).push(e); } }
+      const A = (solids.size || CS_ARENA) - 1.5, cl = v => Math.max(-A, Math.min(A, v));
+      for (const [t, list] of groups) for (const team of ['enemy', 'player']) {
+        const g = list.filter(e => e.team === team);
+        if (g.length < 2) continue;
+        const ang = e => Math.atan2(e.x - t.x, e.z - t.z), mid = Math.atan2(g.reduce((a, e) => a + Math.sin(ang(e)), 0), g.reduce((a, e) => a + Math.cos(ang(e)), 0));
+        g.sort((a, b) => csAngle(ang(a) - mid) - csAngle(ang(b) - mid));
+        g.forEach((e, i) => {
+          const a = mid + (i - (g.length - 1) / 2) * 1.2, r = Math.max(6, Math.min(16, e.gRange || flatDist(e, t)));
+          e.gFlank = { x: cl(t.x + Math.sin(a) * r), z: cl(t.z + Math.cos(a) * r) };
+        });
+      }
+    }
   };
   const upFoes = () => foes.filter(e => e.state === 'up');
   // Team Deathmatch: whom each fighter goes after: the nearest of `list` it can see (within
@@ -4556,10 +4839,13 @@ function csRender(box, api) {
         if (pk) return { x: pk.x, y: pk.y, z: pk.z };
         if (at) {
           if (!e.hide || e.clock > e.hide.until) {
+            // (Cover it can peek out of to shoot back: it fights on from there, see csStepEnemy.)
+            const pc = csFindCover(e, [at.x, at.y + 1.5, at.z], at, solids, true, true);
+            if (pc) { e.cover = { ...pc, t: 0, held: 0, hold: true, cover: true, stay: 8 }; e.hide = { ...pc, hold: true, until: e.clock + 8 }; return e.cover; }
             const c = csFindCover(e, [at.x, at.y + 1.5, at.z], at, solids, true);
             e.hide = { ...(c || { x: e.x, y: e.y, z: e.z }), hold: true, until: e.clock + (c ? 8 : 3) };
           }
-          return e.hide;
+          return e.cover && e.cover.peek ? e.cover : e.hide;
         }
       }
       // Hurt a bit: it waits where it is for its target to come (for a while) rather than going after it.
@@ -4612,7 +4898,7 @@ function csRender(box, api) {
   };
   // Support: its Healing Whirl lobbed onto a hurt teammate near it.
   const supportHeal = e => {
-    if (e.tag !== 'support' || e.combat !== 'heal' || e.cbCool > 0 || e.cbUse || e.clock < 2) return;
+    if ((e.tag !== 'support' && csLevel(e) !== 3) || e.combat !== 'heal' || e.cbCool > 0 || e.cbUse || e.clock < 2) return; // (Genius bots heal their teammates too)
     const m = matesOf(e).find(m => m.hp < m.max * 0.6 && flatDist(m, e) < 10 && Math.abs(m.y - e.y) < 2);
     if (!m) return;
     e.cbUse = { id: 'heal', eye: [e.x, e.y + csEyeY(e), e.z], chest: [m.x, m.y + 1.2, m.z], feet: [m.x, m.y, m.z], vel: [0, 0, 0], from: csHandAt(e), onto: true };
@@ -5101,7 +5387,7 @@ function csRender(box, api) {
     }
     const foeBoxes = csFoeBox;
     if (d.botRules) { foes.forEach((e, i) => csFitBot(e, csBotRules(d.botRules, 'enemy', i))); allies.forEach((a, i) => csFitBot(a, csBotRules(d.botRules, 'ally', i))); } // (what a bot comes back with fits too)
-    if (d.botRules && d.started && !d.over) { gStep(); if (now - gSavedAt > 10) { gSavedAt = now; gSave(); } } // (Genius: see gStep)
+    if (d.botRules && d.started && !d.over) { gStep(dt, out); if (now - gSavedAt > 10) { gSavedAt = now; gSave(); } } // (Genius: see gStep)
     if (d.over && gSavedAt >= 0) { gSave(); gSavedAt = -1; }
     const upNow = upFoes();
     const upAllies = allies.filter(a => a.state === 'up');
@@ -5135,14 +5421,14 @@ function csRender(box, api) {
         const upE = foes.filter(e => e.state === 'up'), upA = allies.filter(a => a.state === 'up');
         const theirs = (meUp ? [p] : []).concat(upA); // (whom the enemies go after)
         const step = (e, list) => {
-          if ((e.pickIn = (e.pickIn || 0) - dt) <= 0 || !e.tgt || !list.includes(e.tgt)) { e.pickIn = 0.3; e.tgt = pickTarget(e, list) || nearestOf(e, list); }
+          if ((e.pickIn = (e.pickIn || 0) - dt) <= 0 || !e.tgt || !list.includes(e.tgt)) { e.pickIn = 0.3; e.tgt = (csLevel(e) === 3 && gFocus(e, list)) || pickTarget(e, list) || nearestOf(e, list); } // (Genius: focusing with its teammates)
           if (!e.tgt) return;
           const blockers = solids.concat(meUp ? csPlayerBox(p, false) : [], ...upE.filter(o => o !== e).map(foeBoxes), ...upA.filter(o => o !== e).map(foeBoxes));
           const x0 = e.x, z0 = e.z;
           // (It always knows where its target is: when it can't see it, it goes there, around the
           // blocks and up the stairs.)
           const tb = bodyOf(e.tgt);
-          const shot = csStepEnemy(e, tb, solids, blockers, dt, { sight: Infinity, ignore: false, goal: o => tagGoal(o, o.tgt) || { x: tb.x, y: tb.y, z: tb.z }, route: (o, to) => csNavSteer(navOf(o), o, to), perch: perchFor }); // (its tag may send it elsewhere)
+          const shot = csStepEnemy(e, tb, solids, blockers, dt, { sight: Infinity, ignore: false, goal: o => tagGoal(o, o.tgt) || (o.tgt === p && gCutoff(o)) || { x: tb.x, y: tb.y, z: tb.z }, route: (o, to) => csNavSteer(navOf(o), o, to), perch: perchFor }); // (its tag may send it elsewhere)
           if (dt > 0) { e.mvx = (e.x - x0) / dt; e.mvz = (e.z - z0) / dt; }
           if (shot) enemyThrow(shot, e);
           supportHeal(e);
@@ -5200,7 +5486,7 @@ function csRender(box, api) {
           if (tdm) {
             if ((e.pickIn = (e.pickIn || 0) - dt) <= 0 || !e.tgt || (e.tgt !== p && e.tgt.state !== 'up') || (e.tgt === p && out)) {
               e.pickIn = 0.3;
-              e.tgt = pickTarget(e, theirTargets) || (out ? nearestOf(e, upAllies) : p) || p;
+              e.tgt = (csLevel(e) === 3 && gFocus(e, theirTargets)) || pickTarget(e, theirTargets) || (out ? nearestOf(e, upAllies) : p) || p;
             }
             tgt = e.tgt;
           }
@@ -5239,7 +5525,7 @@ function csRender(box, api) {
         if (a.state === 'up') {
           if ((a.pickIn = (a.pickIn || 0) - dt) <= 0 || !a.tgt || a.tgt.state !== 'up') {
             a.pickIn = 0.3;
-            a.tgt = pickTarget(a, upNow) || nearestOf(a, upNow);
+            a.tgt = (csLevel(a) === 3 && gFocus(a, upNow)) || pickTarget(a, upNow) || nearestOf(a, upNow);
           }
           const tb = a.tgt ? bodyOf(a.tgt) : { x: CS_STEALER.enemies[0].x, y: CS_STEALER.enemies[0].y, z: CS_STEALER.enemies[0].z };
           const blockers = solids.concat(out ? [] : csPlayerBox(p, false), ...upAllies.filter(o => o !== a).map(foeBoxes), ...upNow.map(foeBoxes));
@@ -5407,10 +5693,12 @@ function csRender(box, api) {
       const lean = d.menu ? csStepDummy(e, 0) : csStepDummy(e, dt), ax = e.axis;
       const base = CS_MAT.chain(CS_MAT.translate(e.x, e.y, e.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean), CS_MAT.rotate(0, 1, 0, Math.PI - e.yaw), ...(csSize(e) > 1 ? [CS_MAT.scale(csSize(e), csSize(e), csSize(e))] : []));
       const swing = Math.sin(e.stride) * 0.6 * e.legs;
-      items.push(['enemy', base, enemyColor_]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-CS_HIP_X, CS_HIP_Y, 0), CS_MAT.rotate(1, 0, 0, swing)), enemyColor_]);
-      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(CS_HIP_X, CS_HIP_Y, 0), CS_MAT.rotate(1, 0, 0, -swing)), enemyColor_]);
-      items.push(['arm', CS_MAT.chain(base, CS_MAT.translate(CS_ARM_AT[0], CS_ARM_AT[1], 0), CS_MAT.rotate(1, 0, 0, -swing * 0.8)), enemyColor_]); // (against its legs)
+      // (Crouched: the body lower, the legs squashed to fit under it.)
+      const low = (e.low || 0) * CS_BOT_CROUCH, up = CS_MAT.chain(base, CS_MAT.translate(0, -low, 0)), shin = (CS_HIP_Y - low) / CS_HIP_Y;
+      items.push(['enemy', up, enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(-CS_HIP_X, CS_HIP_Y - low, 0), CS_MAT.rotate(1, 0, 0, swing), CS_MAT.scale(1, shin, 1)), enemyColor_]);
+      items.push(['leg', CS_MAT.chain(base, CS_MAT.translate(CS_HIP_X, CS_HIP_Y - low, 0), CS_MAT.rotate(1, 0, 0, -swing), CS_MAT.scale(1, shin, 1)), enemyColor_]);
+      items.push(['arm', CS_MAT.chain(up, CS_MAT.translate(CS_ARM_AT[0], CS_ARM_AT[1], 0), CS_MAT.rotate(1, 0, 0, -swing * 0.8)), enemyColor_]); // (against its legs)
     }
     if (castle) for (const pk of d.packs) {
       const age = d.fightTime - pk.born;
@@ -5439,7 +5727,7 @@ function csRender(box, api) {
           if (hit.what !== null && hit.t <= s1 - f.s) {
             // Sharp Eye: a card does 20% more (30% on the head). Card Shark: the thrower heals 15% of it.
             const hy = f.eye[1] + f.dir[1] * (f.s + hit.t);
-            const head = hit.what === 'player' ? hy > p.y + ((p.crouch || p.slide ? CS_CROUCH_H : CS_STAND_H) - 0.35) * csSize(p) : hy > hit.what.y + CS_ENEMY_HEAD.y0 * csSize(hit.what);
+            const head = hit.what === 'player' ? hy > p.y + ((p.crouch || p.slide ? CS_CROUCH_H : CS_STAND_H) - 0.35) * csSize(p) : hy > hit.what.y + CS_ENEMY_HEAD.y0 * csSize(hit.what) - csLow(hit.what);
             const dmg = f.sharp ? csSharp(f.damage, head) : f.damage;
             const landed = hit.what === 'player' ? hurtMe(dmg, f.by) : !guarded(hit.what, f.by); // (the hurt window)
             if (landed && f.by.power === 'shark' && f.by.state === 'up') f.by.hp = Math.min(f.by.max, f.by.hp + Math.max(1, Math.round(dmg * 0.15)));
@@ -5503,7 +5791,7 @@ function csRender(box, api) {
       return csRay(eye, CS_VEC.norm(CS_VEC.add(pt, eye, -1)), solids).t >= span - 0.3 && !csSmokeBlocks(eye, pt, clouds);
     };
     (foes.length ? foes : [d.dummy]).forEach((target, i) => {
-      const head = foes.length ? [target.x, target.y + 2.25 * csSize(target), target.z] : [D.x, 2.2, D.z];
+      const head = foes.length ? [target.x, target.y + 2.25 * csSize(target) - csLow(target), target.z] : [D.x, 2.2, D.z];
       let top = target.state === 'up' ? csProject(vp, head, cw, ch) : null;
       if (top && foes.length) {
         const far = Math.hypot(target.x - eye[0], target.y - eye[1], target.z - eye[2]) > 45;
@@ -5519,7 +5807,7 @@ function csRender(box, api) {
       }
     });
     allies.forEach((a, i) => { // your teammates' health, in your color
-      let top = a.state === 'up' ? csProject(vp, [a.x, a.y + 2.25 * csSize(a), a.z], cw, ch) : null;
+      let top = a.state === 'up' ? csProject(vp, [a.x, a.y + 2.25 * csSize(a) - csLow(a), a.z], cw, ch) : null;
       if (top && (Math.hypot(a.x - eye[0], a.y - eye[1], a.z - eye[2]) > 45 || ![0.5, 1.2, 1.75].some(hgt => canSee([a.x, a.y + hgt * csSize(a), a.z])))) top = null;
       const bar = allyBars[i];
       bar.hidden = !top;
