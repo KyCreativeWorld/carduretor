@@ -5,7 +5,7 @@
 // path like "Spring 2027/Biology" (names can't contain "/"). Set folders belong to one class.
 
 // Shown in the footer. Bump this when you release a change.
-const APP_VERSION = '1.12.27';
+const APP_VERSION = '1.12.28';
 
 const app = document.getElementById('app');
 document.getElementById('version').textContent = `v${APP_VERSION}`;
@@ -155,7 +155,7 @@ async function render() {
   if (state.view === 'classes') renderClasses(cards);
   else if (state.view === 'sets') renderSets(cards);
   else if (state.view === 'set') renderSet(cards);
-  else if (state.view === 'study') renderStudy();
+  else if (state.view === 'study') renderStudy(cards);
   else if (state.view === 'game') renderGame();
   else if (state.view === 'cosmetics') renderCosmetics(cards);
 }
@@ -1299,6 +1299,12 @@ document.addEventListener('keydown', e => {
   } else if (key === 'd' && !e.repeat && studyKeys.right) {
     e.preventDefault();
     studyKeys.right();
+  } else if (key === 'enter' && studyKeys.enter) {
+    e.preventDefault();
+    if (!e.repeat) studyKeys.enter();
+  } else if (/^[1-9]$/.test(key) && !e.repeat && studyKeys.choose) {
+    e.preventDefault();
+    studyKeys.choose(+key - 1);
   } else if (key === 'arrowleft' && studyKeys.prev) {
     e.preventDefault();
     studyKeys.prev();
@@ -1313,6 +1319,40 @@ document.addEventListener('keyup', e => {
 });
 const FLASH_MS = 450; // how long the card flashes green/red after Right/Wrong
 
+// How cards are answered: 'flip' (flip it, then say Right or Wrong yourself) or 'choice'
+// (pick the back from 4). Chosen at the top of each study session; the last choice is kept.
+const STUDY_MODE_KEY = 'carduretor_study_mode';
+const STUDY_CHOICES = 4;
+function loadStudyMode() {
+  try { return localStorage.getItem(STUDY_MODE_KEY) === 'choice' ? 'choice' : 'flip'; } catch { return 'flip'; }
+}
+function saveStudyMode(mode) {
+  try { localStorage.setItem(STUDY_MODE_KEY, mode); } catch {}
+}
+
+// The choices for a multiple choice card: its back and up to 3 other backs, from the same set
+// first, then the rest of its class. Backs with the same text count once. Fewer than 2 means
+// there's nothing to choose between (the card is flipped instead).
+function studyChoices(card, all) {
+  const norm = t => String(t ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const right = norm(card.back);
+  const taken = new Set([right]);
+  const wrong = [];
+  const take = pool => {
+    for (const c of shuffle(pool)) {
+      if (wrong.length >= STUDY_CHOICES - 1) return;
+      const k = norm(c.back);
+      if (!k || taken.has(k)) continue;
+      taken.add(k);
+      wrong.push(c.back);
+    }
+  };
+  const inClass = all.filter(c => c.class === card.class && c.id !== card.id);
+  take(inClass.filter(c => c.set === card.set));
+  take(inClass.filter(c => c.set !== card.set));
+  return wrong.length ? shuffle([card.back, ...wrong]) : [card.back];
+}
+
 function startStudy(cards, shuffled) {
   study = {
     source: cards,
@@ -1320,6 +1360,8 @@ function startStudy(cards, shuffled) {
     index: 0,
     flipped: false,
     results: {}, // card id -> 1 (Right) or 0 (Wrong) this round; changing your mind overwrites
+    choices: {}, // card id -> the backs offered (multiple choice), kept so going back shows the same ones
+    picked: {}, // card id -> which choice was picked (multiple choice; one pick per card)
     paid: {}, // card id -> Cardency paid for it this round (going back to change an answer pays only the difference)
     earned: 0,
     shuffled,
@@ -1355,7 +1397,7 @@ function stepStudy(delta) {
   render();
 }
 
-function renderStudy() {
+function renderStudy(allCards) {
   const { queue, index } = study;
 
   if (index >= queue.length) {
@@ -1382,21 +1424,16 @@ function renderStudy() {
   }
 
   const card = queue[index];
-  const flip = () => { study.flipped = !study.flipped; render(); };
-  studyKeys = {
-    flip,
-    wrong: () => study.flipped && mark(0)(),
-    right: () => study.flipped && mark(1)(),
-    prev: () => !answered && stepStudy(-1),
-    next: () => !answered && stepStudy(1),
-  };
-  // Right/Wrong: the card flashes green or red, then the next card comes up.
-  let answered = false;
-  const mark = status => async () => {
-    if (answered) return; // ignore a double tap during the flash
-    answered = true;
-    cardEl.classList.add(status === 1 ? 'flash-right' : 'flash-wrong');
-    app.querySelectorAll('.answer button').forEach(b => { b.disabled = true; });
+  const mode = loadStudyMode();
+  if (mode === 'choice' && !study.choices[card.id]) study.choices[card.id] = studyChoices(card, allCards || []);
+  const choices = mode === 'choice' ? study.choices[card.id] : null;
+  const choice = !!choices && choices.length > 1; // (a card with nothing to choose between is flipped)
+  const picked = choice ? study.picked[card.id] : undefined;
+  const pickedDone = picked !== undefined;
+  const advance = () => { study.index++; study.flipped = false; render(); };
+
+  // A mark's Cardency (going back to change an answer pays only the difference) and its save.
+  const record = status => {
     const worth = status === 1 ? CARDENCY.studyRight : CARDENCY.studyWrong;
     const paid = study.paid[card.id] || 0;
     if (worth > paid) {
@@ -1404,22 +1441,93 @@ function renderStudy() {
       study.earned += Cardency.earn(card.class, worth - paid);
       Cardency.float(worth - paid, cardEl);
     }
-    await Promise.all([DB.setStatus(card.id, status), new Promise(r => setTimeout(r, FLASH_MS))]);
     study.results[card.id] = status;
-    study.index++;
-    study.flipped = false;
+    return DB.setStatus(card.id, status);
+  };
+
+  const flip = () => { study.flipped = !study.flipped; render(); };
+  let answered = false;
+  // Right/Wrong: the card flashes green or red, then the next card comes up.
+  const mark = status => async () => {
+    if (answered) return; // ignore a double tap during the flash
+    answered = true;
+    cardEl.classList.add(status === 1 ? 'flash-right' : 'flash-wrong');
+    app.querySelectorAll('.answer button').forEach(b => { b.disabled = true; });
+    await Promise.all([record(status), new Promise(r => setTimeout(r, FLASH_MS))]);
+    advance();
+  };
+  // Multiple choice: the pick is marked at once; the right choice shows green (and yours red if
+  // it wasn't), the card shows its back, and Next moves on.
+  const choose = async i => {
+    if (pickedDone || answered || !choices[i]) return;
+    answered = true;
+    study.picked[card.id] = i;
+    const status = choices[i] === card.back ? 1 : 0;
+    await record(status);
     render();
   };
-  const cardEl = h('button', { className: 'flashcard', onclick: flip, 'aria-label': 'Flip card' },
-    h('span', { className: 'side' }, study.flipped ? 'Back' : 'Front'),
-    h('span', { className: 'face' }, richText(study.flipped ? card.back : card.front)),
-    h('span', { className: 'hint' }, study.flipped ? '' : 'Tap to flip', study.flipped ? null : h('span', { className: 'kbd-hint' }, ' (or press Space)')),
-  );
+  studyKeys = choice
+    ? {
+        choose: i => choose(i),
+        flip: () => pickedDone && advance(),
+        enter: () => pickedDone && advance(),
+        prev: () => !answered && stepStudy(-1),
+        next: () => !answered && stepStudy(1),
+      }
+    : {
+        flip,
+        wrong: () => study.flipped && mark(0)(),
+        right: () => study.flipped && mark(1)(),
+        prev: () => !answered && stepStudy(-1),
+        next: () => !answered && stepStudy(1),
+      };
+
+  const showBack = choice ? pickedDone : study.flipped;
+  const gotIt = pickedDone && choices[picked] === card.back;
+  const cardEl = choice
+    ? h('div', { className: `flashcard${pickedDone ? (gotIt ? ' flash-right' : ' flash-wrong') : ''}`, role: 'group', 'aria-label': 'Card' },
+        h('span', { className: 'side' }, showBack ? 'Back' : 'Front'),
+        h('span', { className: 'face' }, richText(showBack ? card.back : card.front)),
+        h('span', { className: 'hint' }, pickedDone ? (gotIt ? 'Right' : 'Wrong') : 'Pick the back'),
+      )
+    : h('button', { className: 'flashcard', onclick: flip, 'aria-label': 'Flip card' },
+        h('span', { className: 'side' }, study.flipped ? 'Back' : 'Front'),
+        h('span', { className: 'face' }, richText(study.flipped ? card.back : card.front)),
+        h('span', { className: 'hint' }, study.flipped ? '' : 'Tap to flip', study.flipped ? null : h('span', { className: 'kbd-hint' }, ' (or press Space)')),
+      );
+
+  const modeBtn = (value, label) => h('button', {
+    type: 'button', className: 'seg', 'aria-pressed': String(mode === value),
+    onclick: () => { if (mode !== value) { saveStudyMode(value); render(); } },
+  }, label);
+
+  let answerRow;
+  if (choice) {
+    answerRow = h('div', { className: `answer choices${pickedDone ? ' done' : ''}` },
+      choices.map((text, i) => h('button', {
+        className: 'choice' + (pickedDone && text === card.back ? ' is-right' : '') + (pickedDone && i === picked && text !== card.back ? ' is-wrong' : ''),
+        disabled: pickedDone,
+        onclick: () => choose(i),
+      },
+      pickedDone && text === card.back ? icon('check') : pickedDone && i === picked ? icon('x') : h('kbd', {}, String(i + 1)),
+      h('span', { className: 'choice-text' }, richText(text)))),
+      pickedDone ? h('button', { className: 'choice-next', onclick: advance }, index === queue.length - 1 ? 'Finish' : 'Next card', h('kbd', {}, 'Space')) : null,
+    );
+  } else if (study.flipped) {
+    answerRow = h('div', { className: 'answer' },
+      h('button', { className: 'wrong', onclick: mark(0) }, icon('x'), 'Wrong', h('kbd', {}, 'A')),
+      h('button', { className: 'right', onclick: mark(1) }, icon('check'), 'Right', h('kbd', {}, 'D')),
+    );
+  } else {
+    answerRow = h('div', { className: 'answer one' }, h('button', { onclick: flip }, 'Flip', h('kbd', {}, 'Space')));
+  }
 
   show(
     h('div', { className: 'study-top' },
       h('span', { className: 'count' }, `${index + 1} / ${queue.length}`),
       h('div', { className: 'toolbar' },
+        h('div', { className: 'segmented study-mode', role: 'group', 'aria-label': 'How to answer' },
+          modeBtn('flip', 'Card flip'), modeBtn('choice', 'Multiple choice')),
         h('button', { className: 'small', onclick: () => startStudy(study.source, !study.shuffled) }, study.shuffled ? 'Unshuffle' : 'Shuffle'),
         h('button', { className: 'small', onclick: () => go({ view: 'set' }) }, 'Exit'),
       ),
@@ -1428,12 +1536,8 @@ function renderStudy() {
       h('div', { className: 'bar', style: `width:${(index / queue.length) * 100}%` }),
     ),
     cardEl,
-    study.flipped
-      ? h('div', { className: 'answer' },
-          h('button', { className: 'wrong', onclick: mark(0) }, icon('x'), 'Wrong', h('kbd', {}, 'A')),
-          h('button', { className: 'right', onclick: mark(1) }, icon('check'), 'Right', h('kbd', {}, 'D')),
-        )
-      : h('div', { className: 'answer one' }, h('button', { onclick: flip }, 'Flip', h('kbd', {}, 'Space'))),
+    mode === 'choice' && !choice ? h('p', { className: 'hint study-note' }, 'No other answers in this class to choose from, so flip this one.') : null,
+    answerRow,
     h('div', { className: 'step' },
       h('button', { className: 'small secondary', disabled: index === 0, onclick: () => stepStudy(-1) },
         icon('back'), 'Previous', h('kbd', {}, '←')),

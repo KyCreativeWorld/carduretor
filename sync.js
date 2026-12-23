@@ -161,10 +161,13 @@ const Sync = (() => {
     return 'Sync failed: ' + e.message;
   }
 
-  // Re-draw the screen after a sync, unless that would wipe text being typed.
+  // Re-draw the screen after a sync, unless that would wipe text being typed, or a game is
+  // being played (its cards were fixed when it started, and redrawing pulls the game out of the
+  // page and back: Card Shooter would lose the mouse).
   function refreshView() {
     const a = document.activeElement;
     if (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT')) return;
+    if (state.view === 'game' && game && !game.results) return;
     render();
   }
 

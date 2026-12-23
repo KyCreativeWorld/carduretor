@@ -1353,6 +1353,145 @@ button.flashcard.flash-wrong {
   }
 }
 
+/* Study: Card flip / Multiple choice, at the top of the session. */
+.segmented.study-mode {
+  margin: 0;
+  min-width: 15rem;
+}
+
+.study-mode button.seg {
+  min-height: 34px;
+  white-space: nowrap;
+}
+
+/* On a phone: the count, Shuffle and Exit on one line, the switch full width under them. */
+@media (max-width: 560px) {
+  .study-top {
+    flex-wrap: wrap;
+  }
+
+  .study-top .toolbar {
+    display: contents;
+  }
+
+  .study-top .toolbar > .small:first-of-type {
+    margin-left: auto;
+  }
+
+  .segmented.study-mode {
+    order: 5;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}
+
+/* Multiple choice: the card (not a button) and its choices under it. */
+div.flashcard {
+  width: 100%;
+  min-height: 34vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 2rem 1.5rem;
+  background: var(--primary);
+  color: var(--text);
+  border-radius: 22px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  font-size: 1.45rem;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+div.flashcard.flash-right {
+  animation: flash-right 0.45s ease;
+}
+
+div.flashcard.flash-wrong {
+  animation: flash-wrong 0.45s ease;
+}
+
+div.flashcard.flash-right .hint {
+  color: var(--good);
+}
+
+div.flashcard.flash-wrong .hint {
+  color: var(--bad);
+}
+
+.answer.choices {
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 640px) {
+  .answer.choices {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.answer button.choice {
+  justify-content: flex-start;
+  text-align: left;
+  padding: 0.6rem 0.9rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+.answer button.choice kbd {
+  margin: 0 0.15rem 0 0;
+  flex: none;
+}
+
+.answer button.choice .icon {
+  flex: none;
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.answer.choices.done button.choice {
+  opacity: 0.55;
+}
+
+.answer.choices.done button.choice.is-right,
+.answer.choices.done button.choice.is-wrong {
+  opacity: 1;
+}
+
+.answer button.choice.is-right {
+  background: color-mix(in srgb, var(--good) 30%, var(--primary));
+  box-shadow: 0 0 0 2px var(--good);
+}
+
+.answer button.choice.is-right .icon {
+  color: var(--good);
+}
+
+.answer button.choice.is-wrong {
+  background: color-mix(in srgb, var(--bad) 30%, var(--primary));
+  box-shadow: 0 0 0 2px var(--bad);
+}
+
+.answer button.choice.is-wrong .icon {
+  color: var(--bad);
+}
+
+.answer button.choice-next {
+  grid-column: 1 / -1;
+}
+
+.study-note {
+  margin: 0.6rem 0 0;
+  text-align: center;
+}
+
 /* Done screen: Repeat buttons stacked full width, Back to set underneath. */
 .done-actions {
   display: flex;
@@ -4969,3 +5108,66 @@ button.td-close {
 /* The class button while you can't change your loadout (mid-round, out of your spawn room) */
 #app .game button.cs-class-btn.locked { opacity: 0.5; }
 #app .game button.cs-adv-forget { align-self: center; font-size: 0.85rem; padding: 0.35rem 0.9rem; min-height: 0; }
+
+/* The player list (hold Tab): top middle, your team first (green), then the enemies (red). */
+.cs-roster {
+  position: absolute;
+  left: 50%;
+  top: calc(3.6rem + env(safe-area-inset-top)); /* (under the buttons and readouts along the top) */
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 1.5rem));
+  max-height: calc(100% - 6rem);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0.5rem;
+  border-radius: 14px;
+  background: rgba(30, 27, 29, 0.82);
+  color: #FFFAFA;
+  font-size: 0.85rem;
+  pointer-events: none;
+  z-index: 4;
+}
+.cs-roster[hidden] { display: none; }
+.cs-ro-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) 5.2rem minmax(0, 1.6fr) 2.6rem 2.8rem;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.32rem 0.6rem;
+  border-radius: 9px;
+}
+.cs-ro-row.mine { background: rgba(111, 207, 106, 0.16); box-shadow: inset 3px 0 0 #6fcf6a; }
+.cs-ro-row.theirs { background: rgba(239, 68, 68, 0.16); box-shadow: inset 3px 0 0 #ef4444; }
+.cs-ro-row.you { background: rgba(111, 207, 106, 0.28); }
+.cs-ro-row.down { opacity: 0.6; }
+.cs-ro-head {
+  padding-top: 0.1rem;
+  padding-bottom: 0.15rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 250, 250, 0.6);
+}
+.cs-ro-name { display: flex; align-items: baseline; gap: 0.4rem; min-width: 0; white-space: nowrap; overflow: hidden; }
+.cs-ro-name b { font-weight: 700; }
+.cs-ro-name small { font-size: 0.7rem; color: rgba(255, 250, 250, 0.65); }
+.cs-ro-name small.cs-ro-jug { color: #facc15; }
+.cs-ro-team { font-size: 0.78rem; color: rgba(255, 250, 250, 0.8); }
+.mine .cs-ro-team { color: #8fe08a; }
+.theirs .cs-ro-team { color: #ff8a8a; }
+.cs-ro-hp { display: flex; align-items: center; gap: 0.45rem; }
+.cs-ro-bar { flex: 1; height: 7px; border-radius: 4px; background: rgba(255, 250, 250, 0.15); overflow: hidden; }
+.cs-ro-bar i { display: block; height: 100%; border-radius: 4px; background: #6fcf6a; }
+.theirs .cs-ro-bar i { background: #ef4444; }
+.cs-ro-num { min-width: 2.2rem; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.cs-ro-out { font-size: 0.78rem; font-style: italic; color: rgba(255, 250, 250, 0.75); }
+.cs-ro-n { text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
+@media (max-width: 520px) {
+  .cs-ro-row { grid-template-columns: minmax(0, 1.3fr) 4.2rem minmax(0, 1.2fr) 2rem 2.3rem; gap: 0.4rem; padding: 0.3rem 0.45rem; }
+  .cs-ro-team { font-size: 0.7rem; }
+}
+/* Juggernaut setup: the two team sliders sit in the rows like the others. */
+.cs-jug-teams { display: contents; }

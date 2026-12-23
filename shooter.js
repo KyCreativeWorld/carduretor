@@ -35,7 +35,7 @@
 //   double one deck, two cards at once in a thicker shot (26 throws = 52 cards)
 //   brick  one thick deck held pointing out like a barrel, firing 8 cards at once as a block
 const CS_ADS_TIGHT = 0.6; // aiming down sights takes this share off the spread
-const CS_SPREAD_K = 0.8;  // every weapon's spread (moving, jumping and the shotgun's cone too; the bots' too), times this
+const CS_SPREAD_K = 0.4;  // every weapon's spread (moving, jumping and the shotgun's cone too; the bots' too), times this
 const CS_CLASSES = [
   {
     id: 'speed', name: 'Speed Dealer', kind: 'SMG', damage: 10, head: 12,
@@ -238,6 +238,8 @@ const csRad = b => (csSize(b) > 1 ? CS_JUG.radius : CS_RADIUS); // (narrower tha
 // A bot crouched (e.low, 0 standing to 1 down: Genius bots behind cover) is this much lower
 // (its body, head and eyes; its legs bend to fit).
 const CS_BOT_CROUCH = 0.5;
+// A Genius bot's map of you (and of itself): 4 m cells, 2 m a level.
+const csGKey = (x, y, z) => `${Math.round(x / 4)},${Math.round(y / 2)},${Math.round(z / 4)}`;
 const csLow = b => ((b && b.low) || 0) * CS_BOT_CROUCH * csSize(b);
 const csEyeY = b => 1.7 * csSize(b) - csLow(b); // a bot's eyes, above its feet
 // Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
@@ -1397,12 +1399,15 @@ function csLocalToWorld([lx, ly, lz], x, y, z, yaw) {
 // peek: only a spot with a peek spot beside it (`peek`, 1 to 2.2 m to its side, also free to
 // stand in and walk to) that does see the shooter: to hide behind and step out from to shoot.
 const CS_COVER = { reach: [2.5, 4, 6, 8.5], spots: 12, fire: 2.2, hold: [0.7, 1.6], again: [2.5, 4.5], chance: 0.8, near: 3 };
-function csFindCover(e, from, target, solids, back = false, peek = false) { // (back: away from the target, to get out of the fight)
+// (Genius, low: also cover that hides it only crouched (see CS_BOT_CROUCH), which it peeks over
+// by standing up; and it keeps away from where it has been knocked out (e.gDown, by csGKey).)
+const CS_COVER_STAND = [[0, 1.15], [0, 1.7], [1, 1.4], [-1, 1.4]], CS_COVER_LOW = [[0, 0.7], [0, 1.35], [1, 0.95], [-1, 0.95]];
+function csFindCover(e, from, target, solids, back = false, peek = false, low = false) { // (back: away from the target, to get out of the fight)
   const A = (solids.size || CS_ARENA) - 0.6;
   const toT0 = Math.hypot(target.x - e.x, target.z - e.z);
-  const hidden = (x, y, z) => { // (chest and head, across the body's width)
+  const hidden = (x, y, z, pts = CS_COVER_STAND) => { // (chest and head, across the body's width)
     const fx = x - from[0], fz = z - from[2], fl = Math.hypot(fx, fz) || 1, sx = -fz / fl * 0.45, sz = fx / fl * 0.45;
-    return [[0, 1.15], [0, 1.7], [1, 1.4], [-1, 1.4]].every(([w, hh]) => {
+    return pts.every(([w, hh]) => {
       const v = [x + sx * w - from[0], y + hh - from[1], z + sz * w - from[2]], span = Math.hypot(...v);
       return span > 1 && csRay(from, CS_VEC.scale(v, 1 / span), solids).t < span - 0.4;
     });
@@ -1418,27 +1423,33 @@ function csFindCover(e, from, target, solids, back = false, peek = false) { // (
     if (Math.abs(x) > A || Math.abs(z) > A) continue;
     const toT = Math.hypot(target.x - x, target.z - z);
     if (toT < CS_COVER.near) continue;
-    const score = r + (toT - toT0) * (back ? -1.2 : 1.2); // (nearer and further forward is better; or back)
+    const died = e.gDown ? Math.min(3, e.gDown[csGKey(x, y, z)] || 0) * 3 : 0; // (genius: not where it keeps getting knocked out)
+    const score = r + (toT - toT0) * (back ? -1.2 : 1.2) + died; // (nearer and further forward is better; or back)
     if (score >= bestScore) continue;
-    if (!fits(x, y, z) || !footing(x, y, z) || !hidden(x, y, z)) continue;
+    if (!fits(x, y, z) || !footing(x, y, z)) continue;
+    const stand = hidden(x, y, z), crouch = !stand && low && hidden(x, y, z, CS_COVER_LOW);
+    if (!stand && !crouch) continue;
     if (csRay([e.x, y + 0.6, e.z], [dx, 0, dz], solids).t < r - 0.3) continue; // (a wall in the way)
-    let out = null;
-    if (peek) { // (a step to its side, out of cover, with a clear shot at the shooter)
+    const sight = (ax, az) => { // (its eye, standing, to the shooter's chest: as it sees, in csStepEnemy)
+      const o = [ax, y + 1.7 * csSize(e), az], v = [from[0] - ax, from[1] - 0.4 - o[1], from[2] - az], span = Math.hypot(...v);
+      return csRay(o, CS_VEC.scale(v, 1 / span), solids).t >= span - 0.2;
+    };
+    const peeks = [];
+    if (peek && crouch && sight(x, z)) peeks.push({ x, y, z, up: true }); // (over it: standing up, right there)
+    if (peek) { // (a step to its side, out of cover, with a clear shot at the shooter: the nearest each side)
       const fx = x - from[0], fz = z - from[2], fl = Math.hypot(fx, fz) || 1, sx = -fz / fl, sz = fx / fl;
+      const sides = new Set();
       for (const off of [1, -1, 1.6, -1.6, 2.2, -2.2]) {
+        if (sides.has(Math.sign(off))) continue;
         const qx = x + sx * off, qz = z + sz * off;
         if (Math.abs(qx) > A || Math.abs(qz) > A || !fits(qx, y, qz) || !footing(qx, y, qz)) continue;
         if (csRay([x, y + 0.6, z], [sx * Math.sign(off), 0, sz * Math.sign(off)], solids).t < Math.abs(off) - 0.2) continue;
-        const sight = (ax, az) => { // (its eye to the shooter's chest: as it sees, in csStepEnemy)
-          const o = [ax, y + 1.7 * csSize(e), az], v = [from[0] - ax, from[1] - 0.4 - o[1], from[2] - az], span = Math.hypot(...v);
-          return csRay(o, CS_VEC.scale(v, 1 / span), solids).t >= span - 0.2;
-        };
         const sh = Math.sign(off) * 0.35; // (and from a little short of it, where it may stop)
-        if (sight(qx, qz) && sight(qx - sx * sh, qz - sz * sh)) { out = { x: qx, y, z: qz }; break; }
+        if (sight(qx, qz) && sight(qx - sx * sh, qz - sz * sh)) { peeks.push({ x: qx, y, z: qz }); sides.add(Math.sign(off)); }
       }
-      if (!out) continue;
     }
-    best = { x, y, z, ...(out ? { peek: out } : {}) }; bestScore = score;
+    if (peek && !peeks.length) continue;
+    best = { x, y, z, ...(peeks.length ? { peek: peeks[0], peeks } : {}), ...(crouch ? { low: true } : {}) }; bestScore = score;
   }
   return best;
 }
@@ -1447,11 +1458,12 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.state !== 'up') return null;
   e.clock += dt;
   const K = CS_ENEMY_CLASSES[e.klass] || CS_ENEMY; // how it throws
-  const dx = p.x - e.x, dz = p.z - e.z, dist = Math.hypot(dx, dz) || 1e-6;
-  const toPlayer = csAngle(Math.atan2(dx, -dz) - e.yaw);
+  let dx = p.x - e.x, dz = p.z - e.z, dist = Math.hypot(dx, dz) || 1e-6;
+  let toPlayer = csAngle(Math.atan2(dx, -dz) - e.yaw);
 
   // Can it see the player's chest?
-  const eye = [e.x, e.y + csEyeY(e), e.z], chest = [p.x, p.y + (p.eyeH || CS_EYE) - 0.4, p.z];
+  const eye = [e.x, e.y + csEyeY(e), e.z];
+  let chest = [p.x, p.y + (p.eyeH || CS_EYE) - 0.4, p.z];
   const span = Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]);
   const look = [(chest[0] - eye[0]) / span, (chest[1] - eye[1]) / span, (chest[2] - eye[2]) / span];
   let sees = !(brain && brain.ignore) && (!brain || dist < brain.sight) && csRay(eye, look, solids).t >= span - 0.2;
@@ -1463,6 +1475,12 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     else { sees = false; e.alert = Math.max(0, e.alert - dt); }
     if (brain.ignore) e.alert = 0;
     if (!sees) goal = brain.goal(e); // (which searches where it last saw you: e.lastX/Y/Z, e.lastSeen)
+  }
+  // Genius, not seeing you: it goes by where it thinks you are (brain.know: where it last saw or
+  // heard you, or was told), never where you really are. (Others in Duel just know.)
+  if (!sees && csLevel(e) === 3 && brain && brain.know) {
+    const k = brain.know(e);
+    if (k) { p = k; dx = p.x - e.x; dz = p.z - e.z; dist = Math.hypot(dx, dz) || 1e-6; toPlayer = csAngle(Math.atan2(dx, -dz) - e.yaw); chest = [p.x, p.y + (p.eyeH || CS_EYE) - 0.4, p.z]; }
   }
   e.seen = sees ? e.seen + dt : 0;
   // Its tag (see CS_TAGS) and how hurt it is change how close it fights and when it takes cover.
@@ -1477,6 +1495,8 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   // hurt, just used its ability), and back while it's the weak one (reloading, losing).
   if (lvl === 3 && e.gTiming === 'push' && !fleeing) { near = 2; far = Math.min(far, 8); }
   else if (lvl === 3 && e.gTiming === 'back') { near = Math.max(near, K.far * 0.85); far = Math.max(far, K.far + 4); }
+  if (lvl === 3 && e.gSneak && sees) { near = 2; far = 5; } // (genius, unnoticed, your back turned: creeping in close before it throws)
+  const quiet = lvl === 3 && !!(e.gSneak || e.gQuiet); // (sneaking up, or getting round to flank: no throws, no dodges, nothing to give it away)
   // Under fire: off to cover (see csFindCover), staying there a moment after the shots stop, then
   // back to the fight (and, being nearer, on to the next cover when shot at again).
   if (e.underFire) e.underFire = e.underFire > 0 ? Math.max(0, e.underFire - dt) : Math.min(0, e.underFire + dt); // (below 0: chose to stand and fight, for that long)
@@ -1488,7 +1508,20 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     // enough to see you and throw), and back.
     if (c.peek && (there || c.ph === 'peek')) {
       c.phT = (c.phT ?? 0.6 + Math.random() * 0.6) - dt;
-      if (c.phT <= 0) { c.ph = c.ph === 'peek' ? 'hide' : 'peek'; c.phT = c.ph === 'peek' ? K.react + 0.8 + Math.random() * 0.5 : 0.8 + hurt * 1.2 + Math.random() * 0.8; }
+      if (lvl === 3 && c.ph === 'peek' && e.shotT > 0.3) c.shotOut = true; // (shot at as it peeked: you're watching that spot)
+      if (c.phT <= 0) {
+        c.ph = c.ph === 'peek' ? 'hide' : 'peek';
+        if (lvl !== 3) c.phT = c.ph === 'peek' ? K.react + 0.8 + Math.random() * 0.5 : 0.8 + hurt * 1.2 + Math.random() * 0.8;
+        else if (c.ph === 'hide') c.phT = 0.5 + hurt * 1.2 + Math.random() * 1.8 + (c.shotOut ? 0.8 : 0); // (genius: never the same wait twice)
+        else {
+          // Genius: out the other side now and then (always, if it was shot at last time), and
+          // sometimes only a quick look, back before you can line up on it (a fake: no throw).
+          const other = (c.peeks || []).filter(q => q !== c.peek);
+          if (other.length && (c.shotOut || Math.random() < 0.55)) c.peek = other[Math.floor(Math.random() * other.length)];
+          c.fake = !c.shotOut && Math.random() < 0.25; c.shotOut = false;
+          c.phT = c.fake ? 0.3 + Math.random() * 0.15 : K.react + 0.6 + Math.random() * 0.9;
+        }
+      }
     }
     if ((e.underFire <= 0 && c.held >= c.stay && !(fleeing && sees)) || c.t > (c.peek ? 18 : fleeing ? 10 : 6)) { e.cover = null; e.coverIn = CS_COVER.again[0] + Math.random() * (CS_COVER.again[1] - CS_COVER.again[0]); }
   } else if (((e.underFire > 0 && e.fireFrom && (lvl === 3 && e.gTiming === 'push' ? false : lvl === 3 && e.gTiming === 'back' ? true : lvl === 3 && e.gCover != null ? e.gCover > 0.5 || hurt > 0.7 : !(tag === 'aggressive' && hurt < 0.7))) || (fleeing && sees)) && !(e.coverIn > 0)) {
@@ -1497,7 +1530,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     // (aggressive: only when badly hurt; safe below half: whenever it's seen, back out of the fight)
     const from = e.underFire > 0 && e.fireFrom ? e.fireFrom : [p.x, p.y + 1.5, p.z];
     // (Hurt: cover it can peek out of to shoot back, if there's any near; else any cover.)
-    const c = (hurt > 0.4 && csFindCover(e, from, p, solids, fleeing, true)) || csFindCover(e, from, p, solids, fleeing);
+    const c = (hurt > 0.4 && csFindCover(e, from, p, solids, fleeing, true, lvl === 3)) || csFindCover(e, from, p, solids, fleeing, false, lvl === 3);
     if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: c.peek ? 8 : (CS_COVER.hold[0] + Math.random() * (CS_COVER.hold[1] - CS_COVER.hold[0])) * (fleeing ? 4 : 1) }; // (hold: stand still there)
     else e.coverIn = 1; // (none near: fight on, and look again soon)
   }
@@ -1511,9 +1544,16 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   // (Genius: backing off, it does so too.)
   const backing = lvl === 3 && e.gTiming === 'back';
   if (lvl && !e.cover && sees && (e.reloadUntil > e.clock + 0.5 || backing) && !(e.coverIn > 0)) {
-    const c = (backing && hurt > 0.4 && csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, hurt > 0.5, true)) || csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, backing && hurt > 0.5);
+    const c = (backing && hurt > 0.4 && csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, hurt > 0.5, true, true)) || csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, backing && hurt > 0.5, false, lvl === 3);
     if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: Math.max(e.reloadUntil - e.clock, backing ? 2 : 0) };
     else e.coverIn = 1;
+  }
+  // Genius: you turned its way before it was close (e.gDuck, from the screen): into cover a
+  // moment, to wait for you to look away again.
+  if (lvl === 3 && e.gDuck) {
+    e.gDuck = false;
+    const c = !e.cover && csFindCover(e, [p.x, p.y + 1.5, p.z], p, solids, false, true, true);
+    if (c) e.cover = { ...c, t: 0, held: 0, hold: true, cover: true, stay: 1.5 + Math.random() };
   }
   // Expert: in a fight, now and then it heads for a higher spot near it with a view of its target.
   if (lvl >= 2 && brain && brain.perch && sees && !e.cover && !goal && !(lvl === 3 && e.gHigh != null && e.gHigh < 0.35)) { // (genius: only if high ground suits it)
@@ -1526,6 +1566,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (e.perch && !e.perch.held) goal = e.perch;
   }
   if (e.cover) goal = e.cover.ph === 'peek' ? { ...e.cover.peek, hold: true, cover: true } : e.cover;
+  else if (lvl === 3 && e.gQuiet && e.gFlank) goal = { x: e.gFlank.x, y: e.gFlank.y ?? e.y, z: e.gFlank.z }; // (round to its side, unseen, before the crossfire)
   // Healing Whirls (everyone in one heals, either side): it would rather be in one than not, and
   // the more hurt it is, the farther it goes for one (up to 28 m, if the whirl lasts till it gets
   // there), and from half health down, before taking cover. In one, it stays in (nearer the
@@ -1552,7 +1593,9 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   const sDist = Math.hypot(via.x - e.x, via.z - e.z) || 1e-6;
   const tx = (via.x - e.x) / sDist, tz = (via.z - e.z) / sDist; // the way it walks to get there
   // Point: at you when it sees you, else the way it's walking.
-  const aimOut = sees || (e.cover && e.cover.peek && !(e.detour > 0)); // (in cover it peeks out of: facing you, ready to step out and throw)
+  // (Genius, having lost you: facing where you'll show up again, as it waits or closes in.)
+  const preAim = lvl === 3 && !sees && !!(brain && brain.know) && e.lastSeen !== undefined && e.clock - e.lastSeen < 10 && !(e.detour > 0) && (!!e.cover || !!(goal && goal.hold) || dist < 16);
+  const aimOut = sees || preAim || (e.cover && e.cover.peek && !(e.detour > 0)); // (in cover it peeks out of: facing you, ready to step out and throw)
   const diff = csAngle(Math.atan2(aimOut ? px : tx, -(aimOut ? pz : tz)) - e.yaw);
   e.yaw = csAngle(e.yaw + Math.max(-CS_ENEMY.turn * dt, Math.min(CS_ENEMY.turn * dt, diff)));
 
@@ -1579,11 +1622,11 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   let style = lvl === 3 ? csPickStyle(e.gStyle) : lvl === 2 ? 'slide' : 'jump';
   if (style === 'ability' && (!e.ability || e.abCool > 0 || e.ability === 'double')) style = e.ability === 'double' ? 'jump' : 'slide';
   const peeking = !!(e.cover && e.cover.peek); // (fighting from cover: no dodging out of it)
-  if (sees && e.ground && e.dodgeIn <= 0 && !peeking && (style === 'walk' || style === 'still' || style === 'ability')) {
+  if (sees && !quiet && e.ground && e.dodgeIn <= 0 && !peeking && (style === 'walk' || style === 'still' || style === 'ability')) {
     e.dodgeSide = -(e.dodgeSide || 1);
     e.dodgeIn = 0.6 + Math.random() * 0.5;
     if (style === 'walk') e.walkT = 0.8; else if (style === 'still') e.stillT = 0.6; else e.wantAbility = true;
-  } else if (sees && e.ground && e.dodgeIn <= 0 && !peeking && csJump(e)) {
+  } else if (sees && !quiet && e.ground && e.dodgeIn <= 0 && !peeking && csJump(e)) {
     e.dodgeSide = lvl >= 2 ? -(e.dodgeSide || 1) : Math.random() < 0.5 ? 1 : -1; // (expert: side to side)
     e.dodgeT = 2 * CS_JUMP / CS_GRAVITY; // as long as the jump lasts
     e.dodgeIn = lvl === 3 ? 0.6 + Math.random() * 0.5 : lvl === 2 ? 0.9 + Math.random() * 0.8 : 3 + Math.random() * 3.5; // (genius: more still)
@@ -1606,6 +1649,13 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.dodgeT > 0) {
     e.dodgeT -= dt;
     mx = -pz * e.dodgeSide; mz = px * e.dodgeSide;
+  }
+  // Genius: out of where your Card Burst or Card Hurricane is coming down (e.gEvade, from the
+  // screen: one it saw you throw), or is.
+  if (lvl === 3 && e.gEvade) {
+    const v = e.gEvade, ox = e.x - v.x, oz = e.z - v.z, o = Math.hypot(ox, oz);
+    if ((v.t -= dt) <= 0 || o > v.r) e.gEvade = o > v.r && v.t > 0 ? v : null;
+    else { const ux = o > 0.1 ? ox / o : -pz, uz = o > 0.1 ? oz / o : px; mx = ux; mz = uz; if (o < v.r * 0.6 && v.t < 0.9) e.wantAbility = true; }
   }
   // In a Healing Whirl and hurt: it keeps within it (strafing, backing off, dodging), pulled back
   // toward the middle when near its edge; the more hurt, the nearer the middle.
@@ -1638,11 +1688,12 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
           if (lvl >= 2 && e.boost) { const sp = Math.hypot(e.boost.vx, e.boost.vz); e.boost = { vx: -pz * e.dodgeSide * sp, vz: px * e.dodgeSide * sp, t: 0, dur: 1.1, hold: 0.35 }; } // (expert: the slide jump's speed, turned the other way)
         }
       }
-    } else if (e.abCool === 0 && !e.dash && (stuck || e.wantAbility || (lvl === 3 && sees && e.shotT > 0) || (sees && (e.flinch || dist > far + 3 || Math.random() < dt * (lvl === 3 ? 1.8 : lvl === 2 ? 1.2 : 0.25))) || (lvl >= 2 && !sees && e.ground && Math.hypot(via.x - e.x, via.z - e.z) > 6 && Math.random() < dt * 0.8))) {
+    } else if (e.abCool === 0 && !e.dash && (stuck || e.wantAbility || (lvl === 3 && sees && e.shotT > 0) || (sees && !quiet && (e.flinch || dist > far + 3 || Math.random() < dt * (lvl === 3 ? 1.8 : lvl === 2 ? 1.2 : 0.25))) || (lvl >= 2 && !sees && e.ground && Math.hypot(via.x - e.x, via.z - e.z) > 6 && Math.random() < dt * 0.8))) {
       // (expert: far more often in a fight, and to get places faster)
       const side = Math.random() < 0.5 ? 1 : -1;
-      const toward = stuck || !sees || (sees && dist > far + 3 && !e.flinch);
+      const toward = stuck || (!sees && !e.gEvade) || (sees && dist > far + 3 && !e.flinch && !e.gEvade);
       let dx1 = toward ? tx : -pz * side, dz1 = toward ? tz : px * side;
+      if (lvl === 3 && e.gEvade && !stuck) { const ox = e.x - e.gEvade.x, oz = e.z - e.gEvade.z, ol = Math.hypot(ox, oz) || 1; dx1 = ox / ol; dz1 = oz / ol; } // (out of the blast)
       // (Genius, shots coming: across their line, away from the shooter's aim.)
       if (lvl === 3 && e.shotT > 0 && e.shotFrom && !stuck) { const sx = e.x - e.shotFrom[0], sz = e.z - e.shotFrom[2], sl = Math.hypot(sx, sz) || 1; dx1 = -sz / sl * side; dz1 = sx / sl * side; }
       const quick = lvl === 3 ? 0.5 : lvl === 2 ? 0.6 : 1; // (expert, genius: its ability back sooner)
@@ -1703,7 +1754,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   //   hurt; Spread Hand up close while you reload; Card Burst, Card Hurricane and Sticky Ace where
   //   you'll be (or onto you behind cover, or standing still); Card Radar soon after losing you.
   //   (Card Wall: above.)
-  if (lvl === 3 && e.combat && e.combat !== 'wall' && e.cbCool <= 0 && e.clock > 1 && !e.cbUse) {
+  if (lvl === 3 && !quiet && e.combat && e.combat !== 'wall' && e.cbCool <= 0 && e.clock > 1 && !e.cbUse) {
     const G = e.gSense || {}, facing = Math.abs(toPlayer) < 0.35, inCover = e.cover && Math.hypot(e.cover.x - e.x, e.cover.z - e.z) < 0.6;
     const lob = dist > 5 && dist < 26 && (sees ? facing && (G.still || G.reload || dist < 12) : !(brain && brain.ignore) && dist < 20 && e.clock - (e.lastSeen ?? -99) < 3); // (unseen: behind cover, just now)
     const use = {
@@ -1750,6 +1801,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
 
   // Throw: once it has seen you for a moment and is facing you.
   e.cool -= dt;
+  if (quiet || (lvl === 3 && e.cover && e.cover.fake && e.cover.ph === 'peek')) return null; // (genius: holding fire, or only a quick look)
   if (!sees || e.seen < K.react || Math.abs(toPlayer) > 0.2 || e.cool > 0) return null;
   e.cool = K.interval * (1 + Math.random() * 0.25) / (e.power === 'hands' ? CS_PW.fire : 1); // (Fast Hands: faster)
   e.ammo = (e.ammo ?? K.ammo) - 1;
@@ -2386,6 +2438,7 @@ const CS_BINDS = [
   { id: 'reload', name: 'Reload', keys: ['KeyR', ''] },
   { id: 'steal', name: 'Take a card (at a stack or flag)', keys: ['KeyE', ''] },
   { id: 'loadout', name: 'Loadout', keys: ['KeyM', ''] },
+  { id: 'players', name: 'Player list (hold)', keys: ['Tab', ''] },
 ];
 const csDefaultKeys = () => Object.fromEntries(CS_BINDS.map(b => [b.id, [...b.keys]]));
 // The keys in use: the saved ones, with any action missing from them at its default.
@@ -2565,7 +2618,8 @@ function csRender(box, api) {
 
   // ---- the view and its overlays ----
   const canvas = h('canvas', { className: 'cs-canvas', tabIndex: 0, 'aria-label': 'Card Shooter arena' });
-  const help = h('div', { className: 'cs-help' }, coarse
+  // (On a computer it's never shown: the game just takes the mouse when play starts.)
+  const help = h('div', { className: 'cs-help', hidden: !coarse }, coarse
     ? [h('strong', {}, 'Tap to start'), h('span', {}, 'Drag on the left to move, drag on the right to look, tap the deck to throw, Aim to aim down sights, Jump to jump, Slide to slide, Ability for your movement ability, Boost for your combat boost, Reload to reload.' + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag, tap Capture' : 'card stack, tap Steal'}.`) : ''))]
     : [h('strong', {}, 'Click to play'), h('span', {}, `Click to throw, hold right click or ${keyName('aim')} to aim down sights (Heavy Handed: its scope). ${moveKeys()} to move, mouse to look, ${keyName('jump')} to jump, ${keyName('crouch')} to slide (or crouch), ${keyName('ability')} for your movement ability, ${keyName('combat')} for your combat boost, ${keyName('reload')} to reload, ${keyName('loadout')} for your loadout, Esc for the menu. (Change keys in Settings.)` + (castle ? ' Walk into a ladder to climb it.' + (tdm ? '' : ` At a ${capture ? 'flag' : 'card stack'}, ${keyName('steal')} takes a card; answer with 1–4 (flip with F).`) : ''))]);
   const stickBase = h('div', { className: 'cs-stick', hidden: true }, h('div', { className: 'cs-knob' }));
@@ -2628,12 +2682,48 @@ function csRender(box, api) {
   // readout, in its color (see csStreakColor); and its number, big, at 3 and every 5th.
   const streakHud = h('div', { className: 'cs-streak', hidden: !fight && !castle }, h('span', {}, 'Streak'), h('strong', {}, '0'));
   const streakBig = h('div', { className: 'cs-streak-pop', 'aria-live': 'polite' });
+  // (Once shown it's put away: an animation still on the page plays again whenever the game is
+  // moved into a redrawn screen, which showed old streaks at the start of rounds.)
+  streakBig.addEventListener('animationend', () => { streakBig.classList.remove('on'); streakBig.replaceChildren(); });
   const streakPop = () => {
     const n = d.streak;
     if (n < 3 || (n !== 3 && n % 5)) return;
     streakBig.replaceChildren(h('strong', {}, String(n)), h('span', {}, 'kill streak'));
     streakBig.style.setProperty('--streak-c', csStreakColor(n));
     streakBig.classList.remove('on'); void streakBig.offsetWidth; streakBig.classList.add('on');
+  };
+  // The player list (hold Tab): everyone in the game, your team first, with their team, health
+  // (or how long until they're back), knockouts and times knocked out, and each bot's level.
+  const roster = h('div', { className: 'cs-roster', hidden: true, role: 'status', 'aria-label': 'Players' });
+  let rosterHeld = false;
+  const drawRoster = () => {
+    const level = e => (CS_DIFFS.find(x => x[0] === e.diff) || CS_DIFFS[0])[1];
+    const downText = left => (left > 1e8 || fight ? 'Out this round' : `Back in ${Math.max(1, Math.ceil(left))} s`);
+    const botRow = (e, i, mine) => ({
+      name: `Bot ${i + 1}`, level: level(e), mine, jug: !!e.jug, hp: e.hp, max: e.max,
+      down: e.state === 'up' ? null : downText(CS_STEALER.enemyBack - (e.downFor || 0)), kills: e.kills || 0, outs: e.outs || 0,
+    });
+    const rows = [
+      { name: 'You', you: true, mine: true, jug: csSize(p) > 1, hp: Math.max(0, Math.round(d.myHp)), max: maxHp(), down: d.downT > 0 ? downText(d.downT) : null, kills: d.kills || 0, outs: d.knockouts || 0 },
+      ...allies.map((a, i) => botRow(a, i, true)),
+      ...foes.map((e, i) => botRow(e, allies.length + i, false)),
+    ];
+    const key = JSON.stringify(rows);
+    if (roster.dataset.v === key) return;
+    roster.dataset.v = key;
+    const cell = (cls, ...kids) => h('span', { className: cls }, ...kids);
+    roster.replaceChildren(
+      h('div', { className: 'cs-ro-row cs-ro-head' }, cell('cs-ro-name', 'Player'), cell('cs-ro-team', 'Team'), cell('cs-ro-hp', 'Health'),
+        h('span', { className: 'cs-ro-n', title: 'Knockouts' }, 'KOs'), h('span', { className: 'cs-ro-n', title: 'Times knocked out' }, 'Downs')),
+      ...rows.map(r => {
+        const pct = r.down ? 0 : Math.max(0, Math.min(1, r.hp / (r.max || 1)));
+        return h('div', { className: `cs-ro-row ${r.mine ? 'mine' : 'theirs'}${r.you ? ' you' : ''}${r.down ? ' down' : ''}` },
+          cell('cs-ro-name', h('b', {}, r.name), r.level ? h('small', {}, r.level) : null, r.jug ? h('small', { className: 'cs-ro-jug' }, 'Juggernaut') : null),
+          cell('cs-ro-team', r.mine ? 'Your team' : 'Enemy'),
+          r.down ? cell('cs-ro-hp cs-ro-out', r.down)
+            : cell('cs-ro-hp', h('span', { className: 'cs-ro-bar' }, h('i', { style: `width:${(pct * 100).toFixed(1)}%` })), h('span', { className: 'cs-ro-num' }, String(Math.round(r.hp)))),
+          cell('cs-ro-n', String(r.kills)), cell('cs-ro-n', String(r.outs)));
+      }));
   };
   const prompt = h('div', { className: 'cs-prompt', hidden: true });
   // In your spawn room (the safe area, where you come back): a reminder you can change your
@@ -2651,7 +2741,7 @@ function csRender(box, api) {
   const wrap = h('div', { className: 'cs-wrap' },
     canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
     reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, flyLayer, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
-    h('div', { className: 'cs-top-right' }, stealHud, streakHud), streakBig, prompt, loadoutHint, banner, downBox, spectBox, quizBox,
+    h('div', { className: 'cs-top-right' }, stealHud, streakHud), streakBig, roster, prompt, loadoutHint, banner, downBox, spectBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
   box.append(wrap);
@@ -2723,6 +2813,11 @@ function csRender(box, api) {
   let firing = false, cooldown = 0, bob = 0;
   let spare = 0; // how far past the end of the last wait this frame went: taken off the next, so held-down throws keep their rate at any frame rate
   let ammo = 0, reloadT = 0, leftNext = false; // throws left; seconds of reloading left; the SMG's next hand
+  // What the Genius enemies know of you, as a team (see gFrame): your cards they've counted since
+  // your last reload, a reload they heard or saw (or worked out), your ability they saw you use,
+  // your health as far as they can tell, you knocked out, you at one of their stacks or flags.
+  // (by: the ones who saw or heard it themselves; the rest know a callout later, G_CALL.)
+  const gI = { shots: 0, lastShot: -99, reload: null, ab: null, hp: null, hpWas: null, down: null, atStack: null, step: 0 };
   let reloadTotal = 1, reloadSwapped = false; // (how long this reload is; whether the new deck is in hand yet)
   const pv = { x: 0, z: 0, px: 0, pz: 0, step: 0 }; // your speed (smoothed), for the enemies' guesses
   let rolesIn = 0; // seconds till the enemies' roles are looked at again
@@ -2775,6 +2870,7 @@ function csRender(box, api) {
     const at = csDuelSpot('player', 0);
     Object.assign(p, { x: at.x, y: 0, z: at.z, vx: 0, vz: 0, vy: 0, ground: true, slide: null, crouch: false, boost: null, dash: null });
     d.yaw = at.yaw; d.pitch = 0; d.myHp = maxHp();
+    gI.hp = null; gI.hpWas = null; gI.down = null; gI.ab = null; // (everyone back, full)
     foes.forEach((e, i) => { Object.assign(e, csNewEnemy(csDuelSpot('enemy', i), e.klass, e.ability, e.combat, e.power, e.tag)); if (e.jug) csMakeJug(e); });
     allies.forEach((a, i) => Object.assign(a, csNewEnemy(csDuelSpot('player', i + 1), a.klass, a.ability, a.combat, a.power, a.tag), { team: 'player' }));
     thrown.length = 0; storms.length = 0; clouds.length = 0;
@@ -2817,7 +2913,7 @@ function csRender(box, api) {
     else if (!which && !d.started) which = 'class'; // the round starts with Fight
     d.menu = which || null;
     menu.hidden = !which;
-    help.hidden = !!which || document.pointerLockElement === canvas;
+    help.hidden = !coarse || !!which || document.pointerLockElement === canvas; // (a computer never shows it)
     if (which) {
       firing = false;
       scoped = false;
@@ -2980,7 +3076,6 @@ function csRender(box, api) {
           type: 'button', className: 'cs-seg-btn', 'aria-pressed': String(get() === v),
           onclick: e => { set(v); csSaveSettings(settings); e.currentTarget.parentElement.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(opts[i][0] === v))); },
         }, text))));
-      const teamShow = v => (sr.who === 'player' ? String(v) : v > 1 ? `You + ${v - 1}` : 'Just you');
       const slider = (label, key, min, max, show = v => String(v)) => {
         const out = h('output', {}, show(sr[key]));
         const input = h('input', {
@@ -2989,19 +3084,20 @@ function csRender(box, api) {
         });
         return h('label', { className: 'cs-set-row cs-count-row' }, h('span', {}, label), input, out);
       };
-      const teamRow = slider(sr.who === 'player' ? 'Regular team' : 'Your team', 'team', 1, 6, teamShow);
-      const redraw = () => { // (the regular team's label and count read differently when you're on it)
-        teamRow.firstChild.textContent = sr.who === 'player' ? 'Regular team' : 'Your team';
-        teamRow.querySelector('input').setAttribute('aria-label', teamRow.firstChild.textContent);
-        teamRow.querySelector('output').textContent = teamShow(sr.team);
-      };
+      // The two team sliders: yours on top, the bots' team under it. You as the juggernaut: your
+      // team is the juggernaut's teammates and the opponents are the regular team; a bot as it: the
+      // other way round.
+      const teams = h('div', { className: 'cs-jug-teams' });
+      const redraw = () => teams.replaceChildren(...(sr.who === 'player'
+        ? [slider('Your team', 'mates', 0, 5, v => (v ? `You + ${v}` : 'Just you')), slider('Opponent’s team', 'team', 1, 6)]
+        : [slider('Your team', 'team', 1, 6, v => (v > 1 ? `You + ${v - 1}` : 'Just you')), slider('Juggernaut’s teammates', 'mates', 0, 5, v => (v ? String(v) : 'None'))]));
+      redraw();
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Juggernaut'),
         h('p', { className: 'cs-end-note' }, `The juggernaut is ${CS_JUG.size} times as big, with ${CS_JUG.hp} times the health and better aim, but slower; the regular team has to bring it down. A round ends when one side is all knocked out; the first side to win the set number of rounds wins.`),
         h('div', { className: 'cs-stealer-set' },
           choice('Juggernaut', [['player', 'You'], ['bot', 'A bot']], () => sr.who, v => { sr.who = v; redraw(); }),
-          teamRow,
-          slider('Juggernaut’s teammates', 'mates', 0, 5, v => (v ? String(v) : 'None')),
+          teams,
           choice('First to', [[1, '1'], [2, '2'], [3, '3'], [5, '5']], () => sr.wins, v => { sr.wins = v; })),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('play') }, 'Back'),
@@ -3047,7 +3143,7 @@ function csRender(box, api) {
             },
           }, text)))) : null,
           seg('Difficulty', CS_DIFFS, v => cfg.diff === v, v => edit(c => { c.diff = v; }), 'diff'),
-          h('p', { className: 'cs-adv-note' }, { simple: 'Simple: as bots have always played.', skilled: 'Skilled: aims 20% better, plays its style smarter, and reloads behind cover.', expert: 'Expert: all that, aims 40% better, and moves far better: slide jumps, its ability all the time, high ground.', genius: 'Genius: an expert that aims 50% better and moves even more, and learns how you play: it moves the ways you miss it most, keeps to the range, height and cover you do worst against, and comes back with the loadout that counters yours. It remembers between games.' }[cfg.diff] || ''),
+          h('p', { className: 'cs-adv-note' }, { simple: 'Simple: as bots have always played.', skilled: 'Skilled: aims 20% better, plays its style smarter, and reloads behind cover.', expert: 'Expert: all that, aims 40% better, and moves far better: slide jumps, its ability all the time, high ground.', genius: 'Genius: an expert that aims 50% better and moves even more, and learns how you play: it moves the ways you miss it most, keeps to the range, height and cover you do worst against, and comes back with the loadout that counters yours. It remembers between games. It never cheats: it only knows what it sees, hears (your throws, footsteps and reloads) or its teammates call out.' }[cfg.diff] || ''),
           ...CS_BOT_PICKS.map(c => seg(c.label, c.opts, v => cfg[c.key].includes(v), v => edit(x => {
             const on = x[c.key].includes(v);
             if (on && x[c.key].length === 1) return; // (always one left)
@@ -3475,6 +3571,7 @@ function csRender(box, api) {
   // A full deck, right away (a new class, a new round, coming back after a knockout).
   function refill() {
     ammo = klass().ammo; reloadT = 0; leftNext = false; burstLeft = 0;
+    gI.shots = 0; gI.reload = null; // (a full deck: they know that much)
     handBox.classList.remove('reloading'); handBoxL.classList.remove('reloading');
     if (hand) { hand.show(true); handL.show(true); flyLayer.replaceChildren(); showHands(); }
   }
@@ -3483,6 +3580,7 @@ function csRender(box, api) {
     const k = klass();
     if (reloadT > 0 || ammo >= k.ammo || d.over || d.downT > 0) return;
     reloadT = reloadTotal = reloadTime(); reloadSwapped = false;
+    gReloaded(); // (heard, or seen)
     for (const b of [handBox, handBoxL]) {
       b.style.setProperty('--reload-s', `${reloadT}s`);
       b.classList.remove('reloading'); void b.offsetWidth; b.classList.add('reloading');
@@ -3603,7 +3701,7 @@ function csRender(box, api) {
     cast(k, aimDir(k, v), false, v);
     lastThrowAt = now;
     bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
-    noise(p, 24, 4);
+    noise(p, 24, 4); gThrown(24);
     hand.throwOne();
     throwSound(k, false);
     if (burstLeft <= 0) { burstLeft = 0; flick(false, true); if (ammo === 0) setTimeout(startReload, 250); }
@@ -3633,7 +3731,7 @@ function csRender(box, api) {
       }
     } else cast(k, dir, left, v);
     bloom = Math.min(k.maxSpread - k.spread, bloom + k.bloom);
-    noise(p, k.scope ? 32 : k.pellets ? 28 : 24, 4); // enemies nearby hear the throw
+    noise(p, k.scope ? 32 : k.pellets ? 28 : 24, 4); gThrown(k.scope ? 32 : k.pellets ? 28 : 24); // enemies nearby hear the throw (Genius: counting your cards)
     flick(left, true);
     throwSound(k, left);
     if (ammo === 0) setTimeout(startReload, Math.min(250, k.interval * 1000)); // out: reload on its own
@@ -3652,12 +3750,13 @@ function csRender(box, api) {
       if (foe.dodgeIn > 0.4 && Math.random() < 0.35) foe.dodgeIn = 0.15 + Math.random() * 0.25; // flinch into a dodge
       foe.alert = 4; foe.lastX = p.x; foe.lastY = p.y; foe.lastZ = p.z; foe.lastSeen = foe.clock; // now it's after you
       foe.flinch = true; // (a dash or magic jump away, if it has one ready)
+      foe.gEng = now; // (Genius: in a fight now: no sneaking up)
     }
     const dealt = foe ? csHitFoe(foe, dmg, dir) : csHitDummy(d.dummy, dmg, dir);
     if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); CS_SFX.hit(headshot); }
     if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
     const target = foe || d.dummy;
-    if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) { d.kills = (d.kills || 0) + 1; d.streak = (d.streak || 0) + 1; CS_SFX.kill((d.streak - 1) % 5 + 1); streakPop(); } } // (the streak's sound builds to the fifth, then starts over)
+    if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) { foe.outs = (foe.outs || 0) + 1; d.kills = (d.kills || 0) + 1; d.streak = (d.streak || 0) + 1; CS_SFX.kill((d.streak - 1) % 5 + 1); streakPop(); } } // (the streak's sound builds to the fifth, then starts over)
     return dealt;
   };
   // A card you can see, flying from `from` to `at` (where the ray along `dir` hit `what`).
@@ -3692,7 +3791,7 @@ function csRender(box, api) {
     }
   };
   const enemyThrow = (shot, e) => {
-    gShotNear(e, shot); // (Genius: do you jump when shot at?)
+    gShotNear(e, shot); e.gEng = now; // (Genius: do you jump when shot at? And it's in a fight now)
     if (now - (e.sfxAt || -1) > 0.03) { // (heard: quieter with distance, from its side; nothing past 50 m; a spread of cards once)
       e.sfxAt = now;
       const dx = e.x - p.x, dz = e.z - p.z, far = Math.hypot(dx, dz, e.y - p.y);
@@ -3714,8 +3813,16 @@ function csRender(box, api) {
     lastHurt.set(who, { at: now, by });
     return false;
   };
+  // The player list's counts: bot `who` knocked out by `by` (a bot; your own are counted in myHit).
+  const knockedBy = (who, by) => {
+    who.outs = (who.outs || 0) + 1;
+    if (by && typeof by === 'object') by.kills = (by.kills || 0) + 1;
+  };
+  let lastHitBy = null; // the last bot to hurt you (gets the knockout when you go down)
+  const myKnockout = () => { if (lastHitBy) lastHitBy.kills = (lastHitBy.kills || 0) + 1; lastHitBy = null; };
   const hurtMe = (damage, by = null) => {
     if (guarded('me', by)) return false;
+    if (by && typeof by === 'object') lastHitBy = by;
     if (by && typeof by === 'object') gHit(by, Math.min(damage, d.myHp), false);
     d.myHp = Math.max(0, d.myHp - damage);
     CS_SFX.hurt();
@@ -3810,6 +3917,7 @@ function csRender(box, api) {
     if (by === 'me') { myHit(t.kind === 'dummy' ? null : t.ref, dmg, dir, at); return; }
     if (guarded(t.ref, by)) return;
     const dealt = csHitFoe(t.ref, dmg, dir); // (a teammate's or an enemy's)
+    if (dealt && t.ref.hp === 0) knockedBy(t.ref, by);
     if (dealt && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dealt * 0.15)));
     Object.assign(t.ref, { alert: 4, lastX: by.x, lastY: by.y, lastZ: by.z, lastSeen: t.ref.clock, flinch: true });
   };
@@ -4216,7 +4324,7 @@ function csRender(box, api) {
     else {
       if (result) d.right++; else d.wrong++;
       if (result) quiz.stack.count++;
-      noise(quiz.stack, 16, 2); // (shuffling cards at a stack or flag can be heard)
+      noise(quiz.stack, 16, 2); gStackHeard(quiz.stack); // (shuffling cards at a stack or flag can be heard)
     }
     drawQuiz();
   };
@@ -4342,9 +4450,9 @@ function csRender(box, api) {
   // A sound at `at` heard `radius` m off (less through walls), placed within `err` m. Enemies busy
   // capturing a flag only answer sounds close by.
   const noise = (at, radius, err, who = foes) => { // (who hears: the enemies, or your teammates)
-    if (!castle || d.over) return;
+    if (!(castle || fight) || d.over) return;
     for (const e of who) {
-      if (e.state !== 'up') continue;
+      if (e.state !== 'up' || (!castle && !genius(e))) continue; // (Duel: only Genius bots go by what they hear; the others just know)
       const far = Math.hypot(e.x - at.x, (e.y - at.y) * 1.5, e.z - at.z);
       if (far > radius) continue;
       const eye = [e.x, e.y + csEyeY(e), e.z], to = [at.x, at.y + 1, at.z], span = Math.hypot(to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]) || 1;
@@ -4409,12 +4517,15 @@ function csRender(box, api) {
     // so when it hasn't seen it for a while (it hunts you down), and a longer search. Objective
     // (but in Team Deathmatch): its role (guard, capture) is its objective.
     const tgt = e.team === 'player' || tdm ? e.tgt || null : d.downT > 0 ? null : p;
-    if (e.tag === 'aggressive' && tgt && e.clock - (e.trackAt ?? -99) > 10 && (e.lastSeen === undefined || e.clock - e.lastSeen > 8)) { e.trackAt = e.clock; hint(e, bodyOf(tgt), 6, true); }
+    if (e.tag === 'aggressive' && tgt && !genius(e) && e.clock - (e.trackAt ?? -99) > 10 && (e.lastSeen === undefined || e.clock - e.lastSeen > 8)) { e.trackAt = e.clock; hint(e, bodyOf(tgt), 6, true); }
+    // Genius, healthy: defending a stack or flag you're at, or taking one while you can't stop it
+    // (see gObjective), before what its tag would have it do.
+    if (genius(e) && e.hp > e.max * 0.5) { const g = gObjective(e); if (g) return g; }
     const tg = e.tag !== 'aggressive' && (e.tag !== 'objective' || tdm) ? tagGoal(e, tgt) : null;
     if (tg) { if (e.mode !== 'tag') { e.mode = 'tag'; e.goal = null; } return tg; }
     if (e.mode === 'tag') e.mode = null;
     // Searching where it last saw (or heard) you: first where you were heading, if it saw that.
-    if (e.lastSeen !== undefined && e.clock - e.lastSeen < CS_STEALER.search * (e.tag === 'aggressive' ? 2 : 1) &&
+    if (e.lastSeen !== undefined && e.clock - e.lastSeen < CS_STEALER.search * (e.tag === 'aggressive' ? 2 : 1) && !(genius(e) && gKnows(gI.down, e)) &&
         !(e.role === 'capture' && e.mode === 'take' && e.goal && e.goal.stack && flatDist(e, e.goal) < 3 && Math.hypot(e.lastX - e.x, e.lastZ - e.z) > 15)) {
       if (e.mode !== 'search' || e.searchFor !== e.lastSeen) {
         e.mode = 'search'; e.searchFor = e.lastSeen;
@@ -4508,13 +4619,16 @@ function csRender(box, api) {
   //   habit.flip: [seconds you strafed one way before turning back, how many times], and
   //     habit.jumpShot: [its cards thrown close by you, how many times you jumped just after];
   //   heat[map][cell]: [seconds it saw you in that 4 m cell, times it found you there after
-  //     losing you for a while] (where you go, and where you hide).
+  //     losing you for a while] (where you go, and where you hide);
+  //   down[map][cell]: times it was knocked out there (it keeps away: see csFindCover, gHunt).
   const G_MOVES = ['slide', 'walk', 'jump', 'ability', 'still'];
-  const gBlank = () => ({ move: Object.fromEntries(G_MOVES.map(k => [k, [0, 0]])), range: { close: [0, 0], mid: [0, 0], far: [0, 0] }, height: { above: [0, 0], level: [0, 0] }, cover: { cover: [0, 0], open: [0, 0] }, habit: { flip: [0, 0], jumpShot: [0, 0] }, vs: {}, heat: {} });
+  const gBlank = () => ({ move: Object.fromEntries(G_MOVES.map(k => [k, [0, 0]])), range: { close: [0, 0], mid: [0, 0], far: [0, 0] }, height: { above: [0, 0], level: [0, 0] }, cover: { cover: [0, 0], open: [0, 0] }, habit: { flip: [0, 0], jumpShot: [0, 0] }, vs: {}, heat: {}, down: {} });
   const gAdd = (a, b, k = 1) => { // (b's numbers into a, times k)
     for (const g of ['move', 'range', 'height', 'cover', 'habit']) for (const key in b[g]) { a[g][key] = a[g][key] || [0, 0]; a[g][key][0] += b[g][key][0] * k; a[g][key][1] += b[g][key][1] * k; }
     for (const mine in b.vs) for (const its in b.vs[mine]) { const t = ((a.vs[mine] = a.vs[mine] || {})[its] = a.vs[mine][its] || [0, 0]); t[0] += b.vs[mine][its][0] * k; t[1] += b.vs[mine][its][1] * k; }
     for (const m in b.heat || {}) { const am = (a.heat[m] = a.heat[m] || {}); for (const c in b.heat[m]) { const t = (am[c] = am[c] || [0, 0]); t[0] += b.heat[m][c][0] * k; t[1] += b.heat[m][c][1] * k; } }
+    a.down = a.down || {};
+    for (const m in b.down || {}) { const am = (a.down[m] = a.down[m] || {}); for (const c in b.down[m]) am[c] = (am[c] || 0) + b.down[m][c] * k; }
     return a;
   };
   const gBase = (() => { // (past games', counting for a little less each new game)
@@ -4564,6 +4678,7 @@ function csRender(box, api) {
     const pref = (a, b) => (a[0] + a[1] + b[0] + b[1] > 40 ? Math.max(0, Math.min(1, 0.5 + (gGood(a) - gGood(b)) * 0.8)) : null);
     e.gHigh = pref(S.height.above, S.height.level);
     e.gCover = pref(S.cover.cover, S.cover.open);
+    e.gDown = (gMap && S.down && S.down[gMap]) || null;
   };
   // When it comes back (or a game or round starts): the loadout that's hardest for you, of what
   // its rules allow.
@@ -4597,7 +4712,10 @@ function csRender(box, api) {
       if (!genius(e)) return;
       if (e.state === 'up' && e.gWas !== 'up') gLoadout(e, csBotRules(d.botRules, 'enemy', i));
       else if (e.state === 'up' && (e.gThinkAt === undefined || e.clock - e.gThinkAt > 2)) { gThink(e); e.gThinkAt = e.clock; }
-      if (e.gWas === 'up' && e.state !== 'up') knocked = true; // (knocked out: saved now, so nothing's lost if you leave)
+      if (e.gWas === 'up' && e.state !== 'up') { // (knocked out: where, noted; and saved now, so nothing's lost if you leave)
+        knocked = true;
+        if (gMap) { const m = (gMine(e).down[gMap] = gMine(e).down[gMap] || {}), key = gKey(e.x, e.y, e.z); m[key] = (m[key] || 0) + 1; }
+      }
       e.gWas = e.state;
     });
     if (knocked) { gSave(); gSavedAt = now; }
@@ -4613,12 +4731,13 @@ function csRender(box, api) {
       const cells = Object.entries(all.heat[m]).sort((a, b) => gScore(b[1]) - gScore(a[1])).slice(0, 300);
       all.heat[m] = Object.fromEntries(cells.map(([c, v]) => [c, [Math.round(v[0] * 10) / 10, Math.round(v[1] * 100) / 100]]));
     }
+    for (const m in all.down) all.down[m] = Object.fromEntries(Object.entries(all.down[m]).filter(([, v]) => v >= 0.15).sort((a, b) => b[1] - a[1]).slice(0, 120).map(([c, v]) => [c, Math.round(v * 100) / 100]));
     try { localStorage.setItem(CS_GENIUS_KEY, JSON.stringify(all)); } catch {}
   };
   // ---- Genius, smarter: your habits (for its aim), timing, teamwork and your routes ----
   const G_CELL = 4;
   const gMap = fight ? 'duel' : castle ? 'castle' : null; // (the maps are the same every game)
-  const gKey = (x, y, z) => `${Math.round(x / G_CELL)},${Math.round(y / 2)},${Math.round(z / G_CELL)}`;
+  const gKey = csGKey; // (G_CELL m cells)
   const gCell = k => { const [i, j, l] = k.split(',').map(Number); return { x: i * G_CELL, y: j * 2, z: l * G_CELL }; };
   const gScore = ([seen, found]) => seen * 0.15 + found * 3; // (a hiding spot it found you in says more)
   const gHeatOf = e => (gMap && e.gS && e.gS.heat[gMap]) || {};
@@ -4626,7 +4745,7 @@ function csRender(box, api) {
   const gHot = (e, at, r) => Object.entries(gHeatOf(e)).map(([key, v]) => ({ ...gCell(key), key, score: gScore(v) }))
     .filter(c => c.score >= 1 && flatDist(c, at) < r).sort((a, b) => b.score - a.score);
   const g3 = e => e && e.state === 'up' && csLevel(e) === 3; // (teamwork: Genius bots on either side)
-  const hpShare = t => (t === p ? d.myHp / maxHp() : t.max ? t.hp / t.max : 1);
+  const hpShare = t => (t === p ? (gI.hp ?? maxHp()) / maxHp() : t.max ? t.hp / t.max : 1); // (yours: as far as they can tell)
   // Your strafing (which way, for how long) and when its cards last flew by you.
   const gYou = { dir: null, run: 0, still: 0, ground: true, shotAt: -9, shotBy: null };
   // One of its cards going close by you (see enemyThrow).
@@ -4636,17 +4755,148 @@ function csRender(box, api) {
     if (t < 0 || Math.hypot(...CS_VEC.add(v, shot.dir, -t)) > 2.5) return;
     gYou.shotAt = now; gYou.shotBy = e; gMine(e).habit.jumpShot[0]++;
   };
+  // ---- Genius, fair: it knows only what a smart player could ----
+  // It sees you (in front of it, nothing in the way), hears you (your throws, footsteps, reloads,
+  // cards at a stack: noise), counts your cards, and its Genius teammates call out what they see
+  // and hear, a moment later (G_CALL). It never just knows where you are or what you're doing.
+  // (What it learns of your playstyle, between fights, it may know more freely: see gFrame.)
+  const G_CALL = 0.8, G_RELOAD_HEARD = 14;
+  // Does Genius enemy o see you right now (facing your way, in sight, no wall or smoke between)?
+  const gLooks = o => {
+    if (!genius(o) || o.state !== 'up' || o.dazzle > 0 || d.downT > 0) return false;
+    const eye = [o.x, o.y + csEyeY(o), o.z], to = [p.x, p.y + (p.eyeH || CS_EYE) - 0.4, p.z], v = CS_VEC.add(to, eye, -1), l = Math.hypot(...v) || 1;
+    if (l > (castle ? CS_STEALER.sight : 80) || Math.abs(csAngle(Math.atan2(v[0], -v[2]) - o.yaw)) > 1.4) return false;
+    return csRay(eye, CS_VEC.scale(v, 1 / l), solids).t >= l - 0.2 && !csSmokeBlocks(eye, to, clouds);
+  };
+  // Could it hear something at `at` from r m (as noise: less through walls)?
+  const gHears = (o, at, r) => {
+    const far = Math.hypot(o.x - at.x, (o.y - at.y) * 1.5, o.z - at.z);
+    if (far > r) return false;
+    if (far <= r * 0.55) return true;
+    const eye = [o.x, o.y + csEyeY(o), o.z], to = [at.x, at.y + 1, at.z], v = CS_VEC.add(to, eye, -1), l = Math.hypot(...v) || 1;
+    return csRay(eye, CS_VEC.scale(v, 1 / l), solids).t >= l - 0.3;
+  };
+  // The Genius enemies who see you, or hear you from r m (0: seeing only).
+  const gWho = r => foes.filter(o => genius(o) && o.state === 'up' && (gLooks(o) || (r > 0 && !(d.downT > 0) && gHears(o, p, r))));
+  // Does e know of it (gI's entries): one who saw or heard it itself, or told a moment later.
+  const gKnows = (ev, e) => !!ev && (ev.by.includes(e) || now - ev.t >= G_CALL);
+  // A card of yours thrown (heard from r m): counted; out of cards, you must be reloading.
+  const gThrown = r => {
+    const by = gWho(r);
+    if (!by.length) return;
+    gI.shots++; gI.lastShot = now;
+    if (gI.shots >= klass().ammo) { gI.reload = { t: now, until: now + reloadTime(), by }; gI.shots = 0; }
+  };
+  const gReloaded = () => { const by = gWho(G_RELOAD_HEARD); if (by.length) { gI.reload = { t: now, until: now + reloadT, by }; gI.shots = 0; } };
+  const gAbility = () => { const by = gWho(0); if (by.length) gI.ab = { t: now, cd: csAbility(d.ability).cooldown, by }; };
+  // You at stack st (seen or heard there by `by`): when it was first known (for the callout), and last.
+  const gAtStack = (st, by) => {
+    const a = gI.atStack;
+    if (a && a.st === st && now - a.last < 3) { a.last = now; for (const o of by) if (!a.by.includes(o)) a.by.push(o); }
+    else gI.atStack = { st, t: now, last: now, by };
+  };
+  const gStackHeard = st => { const by = foes.filter(o => genius(o) && o.state === 'up' && (gLooks(o) || gHears(o, st, 16))); if (by.length) gAtStack(st, by); };
+  const gYouReload = e => !!gI.reload && now < gI.reload.until && gKnows(gI.reload, e);
+  const gYouLow = () => { const n = klass().ammo; return n > 2 && gI.shots >= n - Math.max(2, Math.round(n * 0.2)); }; // (nearly out, by its count)
+  const gYouAbility = e => !!gI.ab && now - gI.ab.t < gI.ab.cd && gKnows(gI.ab, e);
+  // A callout: o hears where you are (and which way you're going) a moment from now.
+  const gCalls = [];
+  const gTell = (o, at, vx = 0, vz = 0) => gCalls.push({ to: o, at: now + G_CALL, pos: { x: at.x, y: at.y, z: at.z }, vx, vz });
+  // Where e thinks you are: where it last saw or heard you, or was told (else where you start),
+  // which way you were going, and how long ago (s).
+  const gHome = () => (castle ? CS_STEALER.player[0] : fight ? csDuelSpot('player', 0) : { x: 0, z: 0 });
+  const gWhere = e => {
+    if (e.lastSeen === undefined || e.lastX === undefined) { const h = gHome(); return { x: h.x, y: h.y || 0, z: h.z, vx: 0, vz: 0, ago: Infinity }; }
+    return { x: e.lastX, y: e.lastY ?? 0, z: e.lastZ, vx: e.lastVX || 0, vz: e.lastVZ || 0, ago: e.clock - e.lastSeen };
+  };
+  // What csStepEnemy goes by when it can't see you (brain.know): you, where it thinks you are.
+  const gKnow = e => {
+    if (d.downT > 0) return null;
+    const k = gWhere(e), lead = k.ago < 2 ? Math.min(k.ago, 1) : 0; // (a moment on the way you were going)
+    return { x: k.x + k.vx * lead, y: k.y, z: k.z + k.vz * lead, vx: 0, vz: 0, vy: 0, ground: true };
+  };
+  // Genius, Duel, not seeing you: to where it last knew you were; there and you're gone, your
+  // usual spots near it (then anywhere you go), one after another.
+  const gSeek = e => {
+    const k = gWhere(e);
+    if (k.ago < 1.5 || (flatDist(e, k) > 2.5 && k.ago < 12)) { e.gLook = null; return { x: k.x, y: k.y, z: k.z }; }
+    if (!e.gLook || there(e, e.gLook) || e.clock > e.gLook.until) {
+      const hot = gHot(e, k, 25).filter(c => !(e.gChecked && e.clock - (e.gChecked[c.key] ?? -99) < 20));
+      const c = hot.length ? hot[Math.floor(Math.random() * Math.min(3, hot.length))] : null;
+      if (c) (e.gChecked = e.gChecked || {})[c.key] = e.clock;
+      const A = (solids.size || CS_ARENA) - 2, to = c || { x: Math.max(-A, Math.min(A, k.x + (Math.random() - 0.5) * 24)), y: k.y, z: Math.max(-A, Math.min(A, k.z + (Math.random() - 0.5) * 24)) };
+      const n = snap(to, to.y + 0.3);
+      e.gLook = { x: n ? n.x : to.x, y: n ? n.y : to.y, z: n ? n.z : to.z, until: e.clock + 8 };
+    }
+    return e.gLook;
+  };
+  // Genius, on the castle, its objectives: to a spot with a view of a stack or flag of theirs
+  // you're at (seen or heard there, or told), to stop you; or, while you're knocked out (or, as
+  // far as it knows, far off), to take one (Capture the Card: a flag; Card Stealer: one of
+  // yours back, if they may).
+  // (May it go for `st` now: you knocked out, or, as far as it knows, far from it (40 m), and
+  // no other Genius already going for one that way.)
+  const gTakeNow = (e, st) => {
+    if (gKnows(gI.down, e)) return true;
+    const k = gWhere(e);
+    return k.ago < 10 && flatDist(k, st) > 40 && !foes.some(o => o !== e && o.state === 'up' && o.mode === 'gtake'); // (one at a time, when you're only far off)
+  };
+  const gObjective = e => {
+    if (!castle || tdm) return null;
+    const mine = st => (capture ? st.owner !== 'enemy' : st.owner === 'player');
+    const a = gI.atStack;
+    if (a && gKnows(a, e) && now - a.last < 8 && e.role !== 'capture' && flatDist(e, a.st) < 70 && !gKnows(gI.down, e)) {
+      if (!e.gDef || e.gDef.st !== a.st) {
+        const list = (guardSpots[d.stacks.indexOf(a.st)] || []).filter(n => flatDist(n, a.st) > 3);
+        let pick = null;
+        for (let k = 0; k < 14 && !pick && list.length; k++) {
+          const n = anyOf(list);
+          if (e.gDown && (e.gDown[gKey(n.x, n.y, n.z)] || 0) >= 1.5) continue;
+          const eye = [n.x, n.y + 1.7, n.z], to = [a.st.x, a.st.y + 1.5, a.st.z], v = CS_VEC.add(to, eye, -1), l = Math.hypot(...v) || 1;
+          if (csRay(eye, CS_VEC.scale(v, 1 / l), solids).t >= l - 0.8) pick = n;
+        }
+        pick = pick || anyOf(list) || a.st;
+        e.gDef = { x: pick.x, y: pick.y, z: pick.z, hold: true, st: a.st };
+      }
+      e.mode = 'gdef'; return e.gDef;
+    }
+    e.gDef = null;
+    if (e.mode === 'gtake' && e.goal && e.goal.stack && mine(e.goal.stack) && (gKnows(gI.down, e) || gWhere(e).ago > 3 || flatDist(gWhere(e), e.goal.stack) > 25)) return e.goal; // (on with it, unless you're coming)
+    if ((e.role === 'hunt' || e.role === 'guard') && (capture || d.rules.retake)) {
+      const want = d.stacks.filter(st => mine(st) && gTakeNow(e, st));
+      if (want.length) {
+        const away = st => (flatDist(e, st) + 3 * Math.abs(e.y - st.y)) * (st.owner === 'player' ? 0.5 : 1);
+        const st = want.reduce((b, st) => !b || away(st) < away(b) ? st : b, null), spot = anyOf(nextTo[d.stacks.indexOf(st)]);
+        if (spot) { e.mode = 'gtake'; e.goal = { x: spot.x, y: spot.y, z: spot.z, hold: true, stack: st }; e.goalT = 30; return e.goal; }
+      }
+    }
+    if (e.mode === 'gtake' || e.mode === 'gdef') { e.mode = null; e.goal = null; }
+    return null;
+  };
+  // Where a lobbed boost comes down (flying on from where it is now): { x, y, z, t }.
+  const gLanding = o => {
+    const pos = o.pos.slice(), vel = o.vel.slice();
+    for (let t = 0; t < 3; t += 0.04) {
+      if (o.grav) vel[1] -= CS_CB.gravity * 0.04;
+      const sp = Math.hypot(...vel) || 1, dir = vel.map(v => v / sp), len = sp * 0.04, hit = csRay(pos, dir, solids);
+      if (hit.t <= len) { const at = CS_VEC.add(pos, dir, hit.t); return { x: at[0], y: at[1], z: at[2], t }; }
+      for (let i = 0; i < 3; i++) pos[i] += dir[i] * len;
+      if (o.age + t >= o.life) break;
+    }
+    return { x: pos[0], y: pos[1], z: pos[2], t: Math.max(0, o.life - o.age) };
+  };
   // Genius, Duel: when it can't see you, to where you usually go next (a cell you use, ahead of
-  // the way you're going), cutting you off; null to go straight at you.
+  // the way you were going when it last saw you), cutting you off; null to go by gSeek.
   const gCutoff = e => {
     if (e.gCutAt !== undefined && e.clock - e.gCutAt < 1) return e.gCut;
     e.gCutAt = e.clock; e.gCut = null;
-    const sp = Math.hypot(p.vx || 0, p.vz || 0);
-    if (sp < 2 || !genius(e)) return null;
-    const ux = p.vx / sp, uz = p.vz / sp;
+    if (!genius(e)) return null;
+    const k = gWhere(e), sp = Math.hypot(k.vx, k.vz);
+    if (k.ago > 4 || sp < 2) return null;
+    const ux = k.vx / sp, uz = k.vz / sp;
     let best = null, bestS = 1;
-    for (const c of gHot(e, p, 15)) {
-      const off = flatDist(c, p), ahead = off > 4 ? ((c.x - p.x) * ux + (c.z - p.z) * uz) / off : 0;
+    for (const c of gHot(e, k, 15)) {
+      const off = flatDist(c, k), ahead = off > 4 ? ((c.x - k.x) * ux + (c.z - k.z) * uz) / off : 0;
       const sc = c.score * ahead / (1 + off / 10);
       if (ahead > 0.5 && sc > bestS) { best = c; bestS = sc; }
     }
@@ -4670,7 +4920,7 @@ function csRender(box, api) {
     if (Math.random() < 0.5) { // (an ambush: a spot 8 to 20 m off with a view of it)
       for (let k = 0; k < 40; k++) {
         const n = anyOf(roam), far = flatDist(n, node);
-        if (far < 8 || far > 20 || inYourBase(n)) continue;
+        if (far < 8 || far > 20 || inYourBase(n) || (e.gDown && (e.gDown[gKey(n.x, n.y, n.z)] || 0) >= 1.5)) continue; // (not where it keeps getting knocked out)
         const eye = [n.x, n.y + 1.7, n.z], to = [node.x, node.y + 1.2, node.z], span = Math.hypot(...CS_VEC.add(to, eye, -1)) || 1;
         if (csRay(eye, CS_VEC.norm(CS_VEC.add(to, eye, -1)), solids).t < span - 0.3) continue;
         (e.gChecked = e.gChecked || {})[cell.key] = e.clock;
@@ -4721,10 +4971,53 @@ function csRender(box, api) {
         else e.gUnseen = (e.gUnseen || 0) + dt;
       }
     }
+    // What they know (see gI): callouts arriving, your health as far as they can tell (down by
+    // the hits they see land, up only by healing they see), you knocked out, at a stack, your
+    // footsteps (Duel; the castle's are below), and a reload they missed (quiet a while: you
+    // probably did).
+    for (let i = gCalls.length - 1; i >= 0; i--) {
+      const c = gCalls[i];
+      if (now < c.at) continue;
+      gCalls.splice(i, 1);
+      if (c.to.state !== 'up' || (c.to.lastSeen !== undefined && c.to.clock - c.to.lastSeen < G_CALL)) continue; // (it knows better already)
+      hint(c.to, c.pos, 2, true); c.to.lastVX = c.vx; c.to.lastVZ = c.vz;
+    }
+    const full = maxHp();
+    if (d.downT > 0) { gI.hp = full; if (!gI.down) gI.down = { t: now, by: [] }; }
+    else {
+      gI.down = null;
+      const was = gI.hpWas ?? d.myHp, dd = d.myHp - was;
+      gI.hp = gI.hp ?? full;
+      if (dd < 0) gI.hp += dd; else if (dd > 0 && foes.some(gLooks)) gI.hp += dd;
+      gI.hp = Math.max(1, Math.min(full, gI.hp));
+    }
+    gI.hpWas = d.myHp;
+    if (gI.shots > 0 && now - gI.lastShot > reloadTime() + 2) gI.shots = 0;
+    if (fight && !out && p.ground && !p.crouch && sp > 2.5 && (gI.step -= dt) <= 0) { gI.step = 0.5; noise(p, (p.slide ? 10 : 7) * (d.power === 'quiet' ? 0.5 : 1), 1.5); }
+    if (castle && !out && !tdm) for (const e of watching) { // (seen at one of their stacks or flags)
+      const st = d.stacks.find(st => st.owner !== 'player' && flatDist(st, p) < CS_STEALER.reach + 1 && Math.abs(st.y - p.y) < 3);
+      if (st) { gAtStack(st, [e]); break; }
+    }
+    // Your Card Bursts and Card Hurricanes: a Genius enemy that sees one coming gets out from
+    // under it (e.gEvade, see csStepEnemy); and out of a Card Hurricane it sees.
+    for (const o of thrown) {
+      if (o.team !== 'player' || o.done || (o.id !== 'burst' && o.id !== 'hurricane')) continue;
+      if (!o.gLand || now - o.gLandAt > 0.15) { o.gLand = o.stuck ? { x: o.pos[0], y: o.pos[1], z: o.pos[2], t: 0 } : gLanding(o); o.gLandAt = now; }
+      const L = o.gLand, R = CS_CB[o.id].radius + 1.2, T = (o.stuck ? o.wait || 0 : L.t) + (o.id === 'burst' && !o.stuck ? CS_CB.burst.fuse : 0) + 0.3;
+      for (const e of foes) {
+        if (!genius(e) || e.state !== 'up' || Math.hypot(e.x - L.x, e.z - L.z) > R + 1 || Math.abs(e.y - L.y) > 3) continue;
+        const eye = [e.x, e.y + csEyeY(e), e.z], v = CS_VEC.add(o.pos, eye, -1), l = Math.hypot(...v) || 1;
+        if (l > 45 || csRay(eye, CS_VEC.scale(v, 1 / l), solids).t < l - 0.3) continue; // (it has to see it)
+        e.gEvade = { x: L.x, z: L.z, r: R, t: o.id === 'hurricane' ? T + CS_CB.hurricane.time : T };
+      }
+    }
+    for (const st of storms) {
+      if (st.heal || st.team === 'enemy') continue;
+      for (const e of foes) if (genius(e) && e.state === 'up' && !e.gEvade && Math.hypot(e.x - st.x, e.z - st.z) < CS_CB.hurricane.radius + 1 && Math.abs(e.y - st.y) < 2.5) e.gEvade = { x: st.x, z: st.z, r: CS_CB.hurricane.radius + 1.2, t: st.left };
+    }
     // Aim (at you), timing, and what it can tell about its target.
     const floor = groundBelow([p.x, p.y + 0.05, p.z]);
-    const abCd = (CS_ABILITIES.find(a => a.id === d.ability) || {}).cooldown || 0;
-    const youWeak = reloadT > 0.25 || hpShare(p) < 0.35 || (abCd > 0 && abilityCool > abCd - 1.5);
+    const youWeak = e => gYouReload(e) || gYouLow() || hpShare(p) < 0.35 || gYouAbility(e); // (only what it knows: see gI)
     const look = [Math.sin(d.yaw) * Math.cos(d.pitch), Math.sin(d.pitch), -Math.cos(d.yaw) * Math.cos(d.pitch)], eyeY = p.y + (p.eyeH || CS_EYE);
     const bots = foes.concat(allies).filter(g3);
     for (const e of bots) {
@@ -4736,12 +5029,21 @@ function csRender(box, api) {
         e.gLead = { run: f[1] >= 3 ? f[0] / f[1] : 2, since: gYou.run, jump: j[0] >= 4 ? j[1] / j[0] : 0, floor };
       } else e.gLead = null;
       const to = atYou ? [p.x - e.x, eyeY - (e.y + 1.1), p.z - e.z] : null, toL = to && Math.hypot(...to);
+      const seeing = e.seen > 0; // (what you're doing right now: only while it sees you)
       e.gSense = !t ? null : atYou
-        ? { reload: reloadT > 0.25, still: sp < 1.5 && p.ground, aimed: toL > 0 && CS_VEC.dot(look, to) / toL < -Math.cos(0.08) }
+        ? { reload: gYouReload(e), low: gYouLow(), still: seeing && sp < 1.5 && p.ground, aimed: seeing && toL > 0 && CS_VEC.dot(look, to) / toL < -Math.cos(0.08) }
         : { reload: t.reloadUntil > t.clock, still: Math.hypot(t.mvx || 0, t.mvz || 0) < 1.5 };
       const hurt = 1 - hpShare(e), tHurt = t ? 1 - hpShare(t) : 0;
       e.gTiming = e.reloadUntil > e.clock || (hurt > 0.6 && hurt > tHurt + 0.15) ? 'back'
-        : t && hurt < 0.6 && (atYou ? youWeak : t.reloadUntil > t.clock || hpShare(t) < 0.35) ? 'push' : null;
+        : t && hurt < 0.6 && (atYou ? youWeak(e) : t.reloadUntil > t.clock || hpShare(t) < 0.35) ? 'push' : null;
+      // Sneaking up: it sees you, you haven't seen it (no fight for a while), your back is turned:
+      // it creeps in close before it throws (see csStepEnemy). You turn its way while it's still
+      // far: into cover, to wait for you to look away again.
+      if (atYou && genius(e) && seeing && toL > 0) {
+        const away = CS_VEC.dot(look, to) / toL > -0.26, calm = now - (e.gEng ?? -99) > 4 && !(e.shotT > 0), far = flatDist(e, p);
+        if (e.gSneak) { if (!away || !calm || far < 9 || hurt > 0.5) { e.gSneak = false; if (!away && calm && far > 14) e.gDuck = true; e.gEng = now; } }
+        else if (away && calm && far > 11 && hurt < 0.5 && !e.cover && !e.gQuiet) e.gSneak = true;
+      } else e.gSneak = false;
     }
     // Teamwork: one pushes while a Genius teammate backs off (drawing the fire); two or more on
     // one target come at it from different sides; a Card Wall goes up for a hurt teammate under
@@ -4757,22 +5059,43 @@ function csRender(box, api) {
         }
       }
     }
+    // Bait and crossfire: two or more Genius bots on one target: one (the healthiest that sees
+    // it) takes it on from the front, drawing its attention, while the others get round to its
+    // sides, quietly (e.gQuiet: no throws till they're there), to catch it from two angles.
+    // (After you: where they know you are, not where you are.)
     if ((gFrame.flankIn = (gFrame.flankIn || 0) - dt) <= 0) {
       gFrame.flankIn = 0.5;
-      for (const e of bots) e.gFlank = null;
+      const was = new Set(bots.filter(e => e.gRole === 'flank'));
+      for (const e of bots) { e.gFlank = null; e.gRole = null; }
       const groups = new Map();
-      for (const e of bots) { const t = e.team === 'player' ? e.tgt : e.tgt || p; if (t && e.seen > 0) { if (!groups.has(t)) groups.set(t, []); groups.get(t).push(e); } }
+      for (const e of bots) {
+        const t = e.team === 'player' ? e.tgt : e.tgt || p;
+        const knows = t === p ? !out && e.lastSeen !== undefined && e.clock - e.lastSeen < 3 : e.seen > 0;
+        if (t && knows) { if (!groups.has(t)) groups.set(t, []); groups.get(t).push(e); }
+      }
       const A = (solids.size || CS_ARENA) - 1.5, cl = v => Math.max(-A, Math.min(A, v));
       for (const [t, list] of groups) for (const team of ['enemy', 'player']) {
         const g = list.filter(e => e.team === team);
         if (g.length < 2) continue;
-        const ang = e => Math.atan2(e.x - t.x, e.z - t.z), mid = Math.atan2(g.reduce((a, e) => a + Math.sin(ang(e)), 0), g.reduce((a, e) => a + Math.cos(ang(e)), 0));
-        g.sort((a, b) => csAngle(ang(a) - mid) - csAngle(ang(b) - mid));
-        g.forEach((e, i) => {
-          const a = mid + (i - (g.length - 1) / 2) * 1.2, r = Math.max(6, Math.min(16, e.gRange || flatDist(e, t)));
-          e.gFlank = { x: cl(t.x + Math.sin(a) * r), z: cl(t.z + Math.cos(a) * r) };
+        const at = t === p ? g.map(gWhere).reduce((a, b) => (b.ago < a.ago ? b : a)) : t;
+        const bait = g.reduce((a, b) => ((b.seen > 0) - (a.seen > 0) || hpShare(b) - hpShare(a)) > 0 ? b : a);
+        bait.gRole = 'bait';
+        const ang = e => Math.atan2(e.x - at.x, e.z - at.z), front = ang(bait);
+        let side = 1;
+        g.filter(e => e !== bait).sort((a, b) => Math.abs(csAngle(ang(a) - front)) - Math.abs(csAngle(ang(b) - front))).forEach((e, i) => {
+          if (i === 0) side = csAngle(ang(e) - front) >= 0 ? 1 : -1; // (the first to the side it's nearer)
+          const a = front + side * (i < 2 ? 1.6 : 2.4), r = Math.max(6, Math.min(16, e.gRange || flatDist(e, at)));
+          let slot = { x: cl(at.x + Math.sin(a) * r), y: at.y ?? e.y, z: cl(at.z + Math.cos(a) * r) };
+          if (team === 'enemy' && nav) { const n = snap(slot, slot.y + 0.3); if (n) slot = { x: n.x, y: n.y, z: n.z }; }
+          e.gFlank = slot; e.gRole = 'flank'; side = -side;
+          if (team === 'enemy' && t === p && !was.has(e) && !(e.gQuietDone > now - 10)) { e.gQuiet = true; e.gQuietT = 0; }
         });
       }
+    }
+    for (const e of bots) { // (quiet till it's there, or seen to, or shot at, or the bait's in trouble: then the crossfire)
+      if (!e.gQuiet) continue;
+      const bait = bots.find(b => b.gRole === 'bait' && b.team === e.team && b.tgt === e.tgt);
+      if (e.gRole !== 'flank' || !e.gFlank || flatDist(e, e.gFlank) < 3 || (e.gQuietT += dt) > 8 || e.shotT > 0 || (e.gSense && e.gSense.aimed) || 1 - hpShare(e) > 0.5 || !bait || 1 - hpShare(bait) > 0.5) { e.gQuiet = false; e.gQuietDone = now; }
     }
   };
   const upFoes = () => foes.filter(e => e.state === 'up');
@@ -4819,15 +5142,16 @@ function csRender(box, api) {
   const tagGoal = (e, tgt) => {
     const hurt = e.max ? 1 - e.hp / e.max : 0, t = tgt ? bodyOf(tgt) : null, mates = matesOf(e);
     const ago = e.lastSeen === undefined ? Infinity : e.clock - e.lastSeen;
-    // Where it thinks its target is: Duel's bots always know; on the castle, where it last saw it.
-    const lvl = csLevel(e);
-    const at = !t ? null : fight ? t : ago < (lvl && e.tag === 'aggressive' ? 45 : 25) ? { x: e.lastX, y: e.lastY ?? t.y, z: e.lastZ } : null; // (skilled aggressive: remembers longer)
+    // Where it thinks its target is: Duel's bots always know (but Genius, after you); on the
+    // castle, where it last saw it.
+    const lvl = csLevel(e), gk = fight && genius(e) && tgt === p ? gWhere(e) : null;
+    const at = !t ? null : gk ? (gk.ago < 25 ? { x: gk.x, y: gk.y, z: gk.z } : null) : fight ? t : ago < (lvl && e.tag === 'aggressive' ? 45 : 25) ? { x: e.lastX, y: e.lastY ?? t.y, z: e.lastZ } : null; // (skilled aggressive: remembers longer)
     // Skilled and up: a healthy safe bot plays as an aggressive one.
     const tag = e.tag === 'objective' && !mates.length ? 'between' : lvl && e.tag === 'safe' && hurt < 0.3 ? 'aggressive' : e.tag; // (a team player with no team: in between)
     if (tag === 'aggressive' && lvl && at) {
       // Skilled aggressive: heads where its target is going (where it was, plus the way it was
       // moving, for a moment), cutting it off rather than trailing it.
-      const vx = fight ? t.vx || 0 : e.lastVX || 0, vz = fight ? t.vz || 0 : e.lastVZ || 0, ahead = Math.min(1.2, flatDist(e, at) / 12);
+      const vx = fight && !gk ? t.vx || 0 : e.lastVX || 0, vz = fight && !gk ? t.vz || 0 : e.lastVZ || 0, ahead = Math.min(1.2, flatDist(e, at) / 12);
       const A = (solids.size || CS_ARENA) - 1, cl = v => Math.max(-A, Math.min(A, v));
       return flatDist(e, at) > 5 ? { x: cl(at.x + vx * ahead), y: at.y, z: cl(at.z + vz * ahead) } : null;
     }
@@ -4840,9 +5164,9 @@ function csRender(box, api) {
         if (at) {
           if (!e.hide || e.clock > e.hide.until) {
             // (Cover it can peek out of to shoot back: it fights on from there, see csStepEnemy.)
-            const pc = csFindCover(e, [at.x, at.y + 1.5, at.z], at, solids, true, true);
+            const pc = csFindCover(e, [at.x, at.y + 1.5, at.z], at, solids, true, true, lvl === 3);
             if (pc) { e.cover = { ...pc, t: 0, held: 0, hold: true, cover: true, stay: 8 }; e.hide = { ...pc, hold: true, until: e.clock + 8 }; return e.cover; }
-            const c = csFindCover(e, [at.x, at.y + 1.5, at.z], at, solids, true);
+            const c = csFindCover(e, [at.x, at.y + 1.5, at.z], at, solids, true, false, lvl === 3);
             e.hide = { ...(c || { x: e.x, y: e.y, z: e.z }), hold: true, until: e.clock + (c ? 8 : 3) };
           }
           return e.cover && e.cover.peek ? e.cover : e.hide;
@@ -5137,16 +5461,18 @@ function csRender(box, api) {
     if (act === 'steal' && castle && !d.menu) { e.preventDefault(); if (!e.repeat) toggleQuiz(); return; }
     if (act === 'loadout' && d.mode && !d.over && d.menu !== 'warmup') { e.preventDefault(); if (d.menu !== 'class' && !canLoadout()) loadoutLocked(); else openMenu(d.menu === 'class' ? null : 'class'); return; }
     if (act === 'combat') { e.preventDefault(); if (!e.repeat && !d.menu && !quiz) combatPressed = true; return; } // your combat boost
+    if (act === 'players' && !d.menu) { e.preventDefault(); rosterHeld = true; return; } // the player list, while held
     if (!act || !['f', 'b', 'l', 'r', 'jump'].includes(act) || d.menu) return;
     e.preventDefault();
     if (act === 'jump') { if (!e.repeat) jumpBuffer = CS_BUFFER; } else keys.add(act);
   };
   const onKeyUp = e => {
     const act = actOf(e.code);
+    if (act === 'players') rosterHeld = false;
     if (act === 'aim') scoped = false;
     if (['f', 'b', 'l', 'r'].includes(act)) keys.delete(act);
   };
-  const onBlur = () => { keys.clear(); firing = false; scoped = false; };
+  const onBlur = () => { keys.clear(); firing = false; scoped = false; rosterHeld = false; };
 
   // ---- mouse ----
   const onMouseMove = e => {
@@ -5156,7 +5482,7 @@ function csRender(box, api) {
   const onLockChange = () => {
     const locked = document.pointerLockElement === canvas;
     wrap.classList.toggle('locked', locked);
-    help.hidden = locked || !!d.menu || !!quiz;
+    help.hidden = !coarse || locked || !!d.menu || !!quiz;
     if (!locked) { keys.clear(); firing = false; scoped = false; }
     if (locked && quiz) { freeMouse(); return; } // (a flash card is up: its answers need the mouse)
     if (locked) { freeing = false; return; }
@@ -5343,6 +5669,7 @@ function csRender(box, api) {
         dashLines.classList.remove('on'); void dashLines.offsetWidth; dashLines.classList.add('on'); // (restart the streaks)
       } else throwMagic();
       abilityCool = csAbility(d.ability).cooldown;
+      gAbility(); // (if they see it)
     }
     abilityPressed = false;
     // Your combat boost: used at once when F is pressed and it's ready; then it cools down.
@@ -5426,10 +5753,15 @@ function csRender(box, api) {
           const blockers = solids.concat(meUp ? csPlayerBox(p, false) : [], ...upE.filter(o => o !== e).map(foeBoxes), ...upA.filter(o => o !== e).map(foeBoxes));
           const x0 = e.x, z0 = e.z;
           // (It always knows where its target is: when it can't see it, it goes there, around the
-          // blocks and up the stairs.)
-          const tb = bodyOf(e.tgt);
-          const shot = csStepEnemy(e, tb, solids, blockers, dt, { sight: Infinity, ignore: false, goal: o => tagGoal(o, o.tgt) || (o.tgt === p && gCutoff(o)) || { x: tb.x, y: tb.y, z: tb.z }, route: (o, to) => csNavSteer(navOf(o), o, to), perch: perchFor }); // (its tag may send it elsewhere)
+          // blocks and up the stairs. Genius, after you: only where it saw or heard you, or was
+          // told, cutting you off or checking your usual spots: see gSeek.)
+          const tb = bodyOf(e.tgt), fair = genius(e) && e.tgt === p;
+          const shot = csStepEnemy(e, tb, solids, blockers, dt, { sight: Infinity, ignore: false, goal: o => tagGoal(o, o.tgt) || (fair ? gCutoff(o) || gSeek(o) : { x: tb.x, y: tb.y, z: tb.z }), route: (o, to) => csNavSteer(navOf(o), o, to), perch: perchFor, know: fair ? gKnow : null }); // (its tag may send it elsewhere)
           if (dt > 0) { e.mvx = (e.x - x0) / dt; e.mvz = (e.z - z0) / dt; }
+          if (fair && e.lastSeen === e.clock) { // (seeing you: which way you're going, and a callout to its Genius teammates)
+            e.lastVX = p.vx || 0; e.lastVZ = p.vz || 0;
+            if (e.clock - (e.calledAt ?? -99) > 1) { e.calledAt = e.clock; for (const o of foes) if (o !== e && genius(o) && o.state === 'up') gTell(o, p, e.lastVX, e.lastVZ); }
+          }
           if (shot) enemyThrow(shot, e);
           supportHeal(e);
           if (e.cbUse) useBy(e);
@@ -5437,7 +5769,7 @@ function csRender(box, api) {
         upE.forEach(e => step(e, theirs));
         upA.forEach(a => step(a, upE));
         if (meUp && d.myHp <= 0) { // knocked out: out for the rest of the round (your teammates fight on)
-          d.downT = 1e9; d.knockouts = (d.knockouts || 0) + 1; d.streak = 0; firing = false; abilityCool = 0; combatCool = 0; // (your ability and boost ready again)
+          d.downT = 1e9; d.knockouts = (d.knockouts || 0) + 1; d.streak = 0; myKnockout(); firing = false; abilityCool = 0; combatCool = 0; // (your ability and boost ready again)
           if (allies.some(a => a.state === 'up')) news('Knocked out: your team fights on', 'bad');
         }
         const enemiesUp = foes.some(e => e.state === 'up'), oursUp = !(d.downT > 0) || allies.some(a => a.state === 'up');
@@ -5466,7 +5798,7 @@ function csRender(box, api) {
     // Card Stealer and Capture the Card: the enemies roam; anyone knocked out comes back after a moment.
     if (castle && !d.menu && !d.over) {
       d.fightTime += dt;
-      const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor, route: (e, to) => csNavSteer(nav, e, to), perch: perchFor };
+      const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor, route: (e, to) => csNavSteer(nav, e, to), perch: perchFor, know: e => (!tdm || e.tgt === p ? gKnow(e) : null) };
       const allyBrain = tdm ? { sight: CS_STEALER.sight, ignore: false, goal: goalFor, route: (e, to) => csNavSteer(allyNav, e, to), perch: perchFor } : null;
       // Your speed (for guessing where you went), footsteps (not crouched), and the roles.
       if (dt > 0) { pv.x += ((p.x - pv.px) / dt - pv.x) * Math.min(1, dt * 6); pv.z += ((p.z - pv.pz) / dt - pv.z) * Math.min(1, dt * 6); }
@@ -5504,9 +5836,9 @@ function csRender(box, api) {
             if (e.clock - (e.calledAt ?? -99) > 1.5) {
               e.calledAt = e.clock;
               for (const o of foes) {
-                if (o === e || o.state !== 'up' || flatDist(o, e) > 35) continue;
+                if (o === e || o.state !== 'up' || flatDist(o, e) > (genius(o) ? 80 : 35)) continue;
                 if (o.role === 'capture' && o.mode === 'take' && flatDist(o, tb) > 18) continue; // (busy winning)
-                hint(o, tb, 3);
+                if (genius(o)) gTell(o, tb, e.lastVX, e.lastVZ); else hint(o, tb, 3); // (Genius: a callout, a moment later)
               }
             }
           }
@@ -5595,7 +5927,7 @@ function csRender(box, api) {
       }
       // You: knocked out at 0 health, back after a few seconds where enemies are fewest.
       if (!out && d.myHp <= 0) {
-        d.downT = CS_STEALER.respawn; d.knockouts++; d.streak = 0; abilityCool = 0; combatCool = 0; // (your ability and boost ready when you're back)
+        d.downT = CS_STEALER.respawn; d.knockouts++; d.streak = 0; myKnockout(); abilityCool = 0; combatCool = 0; // (your ability and boost ready when you're back)
         if (tdm) d.lives.player = Math.max(0, d.lives.player - 1);
         closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false;
         // Coming back takes a few flash cards too (none when your team has no lives left).
@@ -5733,7 +6065,7 @@ function csRender(box, api) {
             if (landed && f.by.power === 'shark' && f.by.state === 'up') f.by.hp = Math.min(f.by.max, f.by.hp + Math.max(1, Math.round(dmg * 0.15)));
             if (hit.what !== 'player' && landed) {
               const who = hit.what;
-              csHitFoe(who, dmg, f.dir);
+              if (csHitFoe(who, dmg, f.dir) && who.hp === 0) knockedBy(who, f.by);
               who.alert = 4; who.lastX = f.by.x; who.lastY = f.by.y; who.lastZ = f.by.z; who.lastSeen = who.clock; // (now it's after whoever threw it)
               who.flinch = true;
             }
@@ -5818,6 +6150,8 @@ function csRender(box, api) {
         bar.firstChild.style.background = `rgb(${accent.map(v => Math.round(v * 255)).join(',')})`;
       }
     });
+    roster.hidden = !(rosterHeld && !d.menu && d.started && (fight || castle));
+    if (!roster.hidden) drawRoster();
     if (duelHud) { // Duel: the round, rounds won, and who's still up on each side
       const text = `${d.round}|${d.score.player}|${d.score.enemy}|${allies.map(a => a.state === 'up' ? 1 : 0).join('')}|${foes.map(e => e.state === 'up' ? 1 : 0).join('')}|${d.downT > 0}`;
       if (stealHud.dataset.v !== text) {
