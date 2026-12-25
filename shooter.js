@@ -731,18 +731,37 @@ const CS_ORB = {
   magic: [0.36, 0.76, 1.0], arcane: [0.74, 0.42, 1.0],
   reach: 3.2,     // how near an orb you must be to break it (answering cards, or for a bot, standing there)
   take: 14,       // seconds one bot standing at an orb (with none of its team there) takes to break it
-  gain: 5,        // magic a second, standing in any base's magic room
-  arcaneGain: 2,  // arcane magic a second, standing in the arcane room in the middle
+  gain: 5 / 3,    // magic a second, standing in any base's magic room (a sniper: 42 s there)
+  // Each base's team chest: magic and arcane put in it are kept through knockouts. Another team can
+  // steal from it: each right answer there takes `steal` of what's inside; a bot standing there
+  // (with none of the team about) takes `botSteal` of it a second.
+  chest: { reach: 2.6, steal: 0.25, botSteal: 0.08 },
+  // Orb shields (bought in the shop, for your own orb): each makes breaking it take `more` again
+  // as many cards (or as long, for bots), up to `max` of them.
+  shield: { cost: 60, max: 3, more: 0.5 },
+  pool: 100,      // a magic room with no one in it builds up magic (at `gain` a second) to this much...
+  poolTake: 25,   // ...which whoever comes in collects, this much a second (shared among those there)
+  arcanePool: 40,     // the arcane room too: empty, it builds up arcane (at `arcaneGain` a second) to this much,
+  arcanePoolTake: 10, // collected this much a second by whoever's there
+  arcaneGain: 0.5, // arcane magic a second, standing in the arcane room in the middle (a power: 100 s there)
 };
+// Orbwars teams' play styles (one for each team's bots, at random): defensive (half of them stay
+// home, answering threats from farther off, seldom robbing), aggressive (no one stays home; less
+// shopping, more robbing), smart (all home at first, buying everything and saving arcane for powers,
+// then out to attack once the team is powered up: everyone fully kitted and 2 powers, or 4 minutes in).
+const CS_ORB_STYLES = ['defensive', 'aggressive', 'smart'];
+const CS_ORB_SMART = { powers: 2, by: 240 };
 // Orbwars' shop (open in any magic room): what each weapon, movement ability and combat boost
 // costs in magic. Knocked out, you lose what you bought (back to the free SMG); unspent magic stays.
 const CS_ORB_PRICES = {
   klass: { speed: 0, poker: 40, pickup: 40, deliberate: 50, quads: 50, counter: 60, heavy: 70 },
   ability: { dash: 40, double: 45, magic: 50 },
   combat: { spread: 30, smoke: 30, sticky: 35, glare: 35, radar: 35, burst: 40, wall: 40, heal: 45, hurricane: 50 },
-  // Powers cost arcane magic (gathered in the arcane room, spent in a magic room). They stack (each
-  // once) and stay after a knockout; unspent arcane goes to whoever knocked you out.
-  power: { shark: 40, sharp: 40, thick: 40, hands: 40, quiet: 40 },
+  shield: { orb: 60 }, // (see CS_ORB.shield)
+  // Powers cost arcane magic (gathered in the arcane room, spent in a magic room). They're the whole
+  // team's: bought by anyone on it, everyone on it has it. They stack (each once) and stay after a
+  // knockout; unspent arcane goes to whoever knocked you out.
+  power: { shark: 50, sharp: 50, thick: 50, hands: 50, quiet: 50 },
 };
 
 // The orb's gem, around its middle (drawn spinning, in its team's color).
@@ -888,6 +907,9 @@ function csOrbWorld(teams = 4) {
     box(o.x - 0.85, Y + 1.45, o.z - 0.25, o.x + 0.85, Y + 1.85, o.z + 0.25, color, 14, { orb: b.team, hidden: true });
     box(o.x - 0.25, Y + 1.45, o.z - 0.85, o.x + 0.25, Y + 1.85, o.z + 0.85, color, 14, { orb: b.team, hidden: true });
     box(o.x - 0.3, Y + 2.2, o.z - 0.3, o.x + 0.3, Y + 2.6, o.z + 0.3, color, 14, { orb: b.team, hidden: true });
+    // The team's chest, in the yard beside the orb (a wooden chest with a lid in the team's color).
+    at(5, 1.5, 6.4, 2.5, Y, Y + 0.75, mixc(wood, dark, 0.3), 8, { chest: b.team });
+    at(4.95, 1.45, 6.45, 2.55, Y + 0.75, Y + 0.95, mixc(wood, color, 0.55), 8, { chest: b.team });
     // Cover outside the fort, by the bridge.
     { const c1 = L(-6, -11), c2 = L(6, -11); crates(c1.x, c1.z, { w: 1, d: 1, h: 2 }); crates(c2.x, c2.z, { w: 2, d: 1, h: 1 }); }
     // A perch behind the base, over its back wall (Dash or Magic Jump).
@@ -1381,8 +1403,11 @@ function csRayBox(o, dir, b) {
 
 // What a card thrown from `o` along `dir` hits first: { t, what }, where what is 'solid',
 // 'floor', the id of one of `targets` ({ id, boxes: [world boxes] }), or null (nothing in range).
+// No range limit on throws (everyone's): farther than any map is across, so a card goes as far as
+// it's aimed, spread and all. (Not Infinity: points along the ray are worked out from it.)
+const CS_RAY_RANGE = 500;
 function csRay(o, dir, solids, targets = []) {
-  const range = 80;
+  const range = CS_RAY_RANGE;
   let best = { t: range, what: null };
   if (dir[1] < 0) {
     const t = -o[1] / dir[1];
@@ -1977,7 +2002,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
       e.magicAt = [e.x, e.y + 0.1, e.z]; e.abCool = 3.5 + Math.random() * 1.5; e.abAt = e.clock;
       go = true;
     }
-    if (go) { e.leap = { ...LT, t: 0, dashed: false }; e.dodgeT = 0; e.detour = 0; e.walkT = 0; e.stillT = 0; }
+    if (go) { e.leap = { ...LT, t: 0, dashed: false }; e.dodgeT = 0; e.detour = 0; e.walkT = 0; e.stillT = 0; if (LT.kind !== 'magic') e.boost = null; }
     else { mx = 0; mz = 0; } // (waiting at the edge for its ability)
   }
   if (e.leap) {
@@ -2009,17 +2034,17 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   if (e.ability) {
     e.abCool = Math.max(0, e.abCool - dt);
     if (e.ground) { e.usedDouble = false; e.climb = false; }
-    const stuck = e.ground && e.stuckT > 0.25;
+    const stuck = e.ground && e.stuckT > 0.25, leaping = !!e.leap || !!e.leapTo; // (a jump on its route uses its ability its own way)
     if (e.ability === 'double') {
-      if (stuck) { csJump(e); e.climb = true; }
-      if (!e.ground && !e.usedDouble && (e.vy < 1 || (lvl === 3 && e.shotT > 0 && e.vy < 4)) && (e.dodgeT > 0 || e.climb || (lvl === 3 && e.shotT > 0 && sees) || (lvl >= 2 && goal && (goal.y ?? e.y) > e.y + 0.8))) {
+      if (stuck && !leaping) { csJump(e); e.climb = true; }
+      if (!leaping && !e.ground && !e.usedDouble && (e.vy < 1 || (lvl === 3 && e.shotT > 0 && e.vy < 4)) && (e.dodgeT > 0 || e.climb || (lvl === 3 && e.shotT > 0 && sees) || (lvl >= 2 && goal && (goal.y ?? e.y) > e.y + 0.8))) {
         e.vy = CS_DOUBLE_JUMP; e.usedDouble = true;
         if (e.dodgeT > 0) {
           e.dodgeSide = -e.dodgeSide; e.dodgeT = 2 * CS_JUMP / CS_GRAVITY;
           if (lvl >= 2 && e.boost) { const sp = Math.hypot(e.boost.vx, e.boost.vz); e.boost = { vx: -pz * e.dodgeSide * sp, vz: px * e.dodgeSide * sp, t: 0, dur: 1.1, hold: 0.35 }; } // (expert: the slide jump's speed, turned the other way)
         }
       }
-    } else if (e.abCool === 0 && !e.dash && (stuck || e.wantAbility || (lvl === 3 && sees && e.shotT > 0) || (sees && !quiet && (e.flinch || dist > far + 3 || Math.random() < dt * (lvl === 3 ? 1.8 : lvl === 2 ? 1.2 : 0.25))) || (lvl >= 2 && !sees && e.ground && Math.hypot(via.x - e.x, via.z - e.z) > 6 && Math.random() < dt * 0.8))) {
+    } else if (!leaping && e.abCool === 0 && !e.dash && (stuck || e.wantAbility || (lvl === 3 && sees && e.shotT > 0) || (sees && !quiet && (e.flinch || dist > far + 3 || Math.random() < dt * (lvl === 3 ? 1.8 : lvl === 2 ? 1.2 : 0.25))) || (lvl >= 2 && !sees && e.ground && Math.hypot(via.x - e.x, via.z - e.z) > 6 && Math.random() < dt * 0.8))) {
       // (expert: far more often in a fight, and to get places faster)
       const side = Math.random() < 0.5 ? 1 : -1;
       const toward = stuck || (!sees && !e.gEvade) || (sees && dist > far + 3 && !e.flinch && !e.gEvade);
@@ -2760,9 +2785,9 @@ const CS_DEFAULTS = {
   invert: false,    // up/down reversed
   volume: 0.6,      // sound volume, 0 (off) to 1 (see CS_SFX)
   ch: { style: 'cross', color: '#FFFAFA', size: 10, thick: 2, gap: 3, dot: false, outline: true, opacity: 1, dynamic: true },
-  // Card Stealer, used when a game starts: cards to answer per stack, how you answer
-  // ('choice' = pick from 4, 'flip' = flip and say if you got it), and whether enemies can
-  // take back a stolen stack.
+  answer: 'choice', // how you answer flash cards in every game: 'choice' = pick from 4, 'flip' = flip it and say if you got it
+  // Card Stealer, used when a game starts: cards to answer per stack, and whether enemies can take
+  // back a stolen stack. (Its `answer` is from before Answer by moved to Settings: see `answer`.)
   stealer: { need: 5, answer: 'choice', retake: false, enemies: 5 },
   capture: { minutes: 3, need: 3, answer: 'choice', enemies: 5 },
   tdm: { lives: 20, allies: 4, enemies: 5 },
@@ -2818,7 +2843,8 @@ const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#e
 function csLoadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(CS_SETTINGS_KEY)) || {}; } catch {}
-  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) }, duel: { ...CS_DEFAULTS.duel, ...(saved.duel || {}) }, jug: { ...CS_DEFAULTS.jug, ...(saved.jug || {}) }, orb: { ...CS_DEFAULTS.orb, ...(saved.orb || {}) }, adv: saved.adv || {}, keys: saved.keys || null };
+  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) }, duel: { ...CS_DEFAULTS.duel, ...(saved.duel || {}) }, jug: { ...CS_DEFAULTS.jug, ...(saved.jug || {}) }, orb: { ...CS_DEFAULTS.orb, ...(saved.orb || {}) }, adv: saved.adv || {}, keys: saved.keys || null,
+    answer: saved.answer === 'flip' || saved.answer === 'choice' ? saved.answer : saved.stealer && saved.stealer.answer === 'flip' ? 'flip' : 'choice' }; // (kept before this in Card Stealer's rules)
 }
 function csSaveSettings(st) {
   try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(st)); } catch {}
@@ -2889,13 +2915,16 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
     // starts with Speed Dealer (the SMG) and nothing else.
     ...(mode === 'orb' ? (() => {
       const teams = rules.teams === 8 ? 8 : 4, size = Math.max(1, Math.min(4, Math.round(rules.size) || 2)), Lay = csOrbLayout(teams);
-      const bot = (side, i) => { const at = Lay.bases[side].spawns[i % 4]; return Object.assign(csNewEnemy({ ...at }, 'speed', null, null, null, null), { team: side ? `o${side}` : 'player', side }); };
+      const pw = Lay.bases.map(() => []); // (each team's powers: one list, shared by everyone on it)
+      const bot = (side, i) => { const at = Lay.bases[side].spawns[i % 4]; return Object.assign(csNewEnemy({ ...at }, 'speed', null, null, null, null), { team: side ? `o${side}` : 'player', side, powers: pw[side] }); };
       return {
         rules: { teams, size, need: rules.need === 5 ? 5 : 3 },
         allies: [...Array(size - 1)].map((_, i) => bot(0, i + 1)),
         enemies: Lay.bases.slice(1).flatMap(b => [...Array(size)].map((_, i) => bot(b.team, i))),
-        orbs: Lay.bases.map(b => { const f = b.L(0, -1.6); return { side: b.team, x: b.orb.x, y: b.orb.y, z: b.orb.z, front: { x: f.x, y: Lay.Y, z: f.z }, hurt: 0, alive: true, count: 0, attackedAt: -99 }; }),
-        outOrder: [], downT: 0, downCards: null, knockouts: 0, kills: 0, right: 0, wrong: 0, warmCards: null, quizAt: null, quizCard: null, magic: 0, arcane: 0, powers: [],
+        chests: Lay.bases.map(b => { const c = b.L(5.7, 2), f = b.L(4.1, 2); return { chest: true, side: b.team, x: c.x, y: Lay.Y, z: c.z, front: { x: f.x, y: Lay.Y, z: f.z, hold: true }, magic: 0, arcane: 0, attackedAt: -99 }; }),
+        orbs: Lay.bases.map(b => { const f = b.L(0, -1.6); return { side: b.team, x: b.orb.x, y: b.orb.y, z: b.orb.z, front: { x: f.x, y: Lay.Y, z: f.z }, hurt: 0, alive: true, count: 0, attackedAt: -99, shield: 0 }; }),
+        outOrder: [], downT: 0, downCards: null, knockouts: 0, kills: 0, right: 0, wrong: 0, warmCards: null, quizAt: null, quizCard: null, magic: 0, arcane: 0, powers: pw[0], pools: Lay.bases.map(() => 0), arcPool: 0,
+        teamStyle: Lay.bases.map(() => CS_ORB_STYLES[Math.floor(Math.random() * CS_ORB_STYLES.length)]), // (each team's bots' play style)
       };
     })() : {}),
     ...(stealer ? {
@@ -3012,7 +3041,7 @@ function csRender(box, api) {
   const reload = h('div', { className: 'cs-reload', hidden: true }, h('div', {}));
   const hp = h('div', { className: 'cs-hp', hidden: true }, h('div', { className: 'cs-hp-fill' }));
   // Fight: your health (bottom left) and a red flash when you're hit.
-  const myHp = h('div', { className: 'cs-me', hidden: !fight && !castle },
+  const myHp = h('div', { className: 'cs-me', hidden: !fight && !castle && !orb }, // (your health, bottom left)
     h('span', { className: 'cs-me-label' }, csSize(p) > 1 ? 'Juggernaut' : 'You'),
     h('div', { className: 'cs-me-cards' }), // (a row of cards: see showMyCards)
     h('span', { className: 'cs-me-num' }));
@@ -3048,6 +3077,10 @@ function csRender(box, api) {
   const duelHud = fight && d.rules && (jugGame || d.rules.allies || d.rules.enemies > 1 || d.rules.wins > 1); // (a plain one on one shows none)
   const stealHud = h('div', { className: 'cs-steal-hud', hidden: !castle && !duelHud && !orb });
   // Orbwars: a label over each orb (seen through walls): whose it is, how far, how broken.
+  const poolTags = orb ? d.orbs.map(() => h('div', { className: 'cs-stack-tag cs-orb-tag cs-pool-tag', hidden: true }, h('span', { className: 'cs-tag-text' }))) : [];
+  const orbBoard = h('div', { className: 'cs-orb-board', hidden: !orb, 'aria-label': 'Orbs' }); // (Orbwars: the scoreboard, right middle)
+  const arcPoolTag = h('div', { className: 'cs-stack-tag cs-orb-tag cs-arcpool-tag', hidden: true }, h('span', { className: 'cs-tag-text' }));
+  const chestTags = orb ? d.chests.map(() => h('div', { className: 'cs-stack-tag cs-orb-tag cs-chest-tag', hidden: true }, h('span', { className: 'cs-tag-text' }))) : [];
   const orbTags = orb ? d.orbs.map(() => h('div', { className: 'cs-stack-tag cs-orb-tag', hidden: true },
     h('span', { className: 'cs-tag-text' }), h('div', { className: 'cs-tag-bar' }, h('div', {})))) : [];
   // Your kill streak (knockouts since you were last knocked out), top right under the mode's
@@ -3073,7 +3106,7 @@ function csRender(box, api) {
     const downText = (left, gone) => (gone ? 'Out' : left > 1e8 || fight ? 'Out this round' : `Back in ${Math.max(1, Math.ceil(left))} s`); // (gone: Orbwars, its orb broken)
     const botRow = (e, i, mine) => ({
       name: `Bot ${i + 1}`, level: level(e), mine, jug: !!e.jug, hp: e.hp, max: e.max, side: orb ? e.side : null,
-      down: e.state === 'up' ? null : downText(CS_STEALER.enemyBack - (e.downFor || 0), orb && !d.orbs[e.side].alive), kills: e.kills || 0, outs: e.outs || 0,
+      down: e.state === 'up' ? null : downText(CS_STEALER.enemyBack - (e.downFor || 0), orb && e.backOk === false), kills: e.kills || 0, outs: e.outs || 0,
     });
     const rows = [
       { name: 'You', you: true, mine: true, jug: csSize(p) > 1, hp: Math.max(0, Math.round(d.myHp)), max: maxHp(), down: d.downT > 0 ? downText(d.downT, orb && d.downT > 1e8) : null, kills: d.kills || 0, outs: d.knockouts || 0 },
@@ -3091,7 +3124,7 @@ function csRender(box, api) {
         const pct = r.down ? 0 : Math.max(0, Math.min(1, r.hp / (r.max || 1)));
         return h('div', { className: `cs-ro-row ${r.mine ? 'mine' : 'theirs'}${r.you ? ' you' : ''}${r.down ? ' down' : ''}${r.side != null ? ' team' : ''}`, style: r.side != null ? `--team: rgb(${CS_ORB.colors[r.side].map(v => Math.round(v * 255)).join(',')})` : '' },
           cell('cs-ro-name', h('b', {}, r.name), r.level ? h('small', {}, r.level) : null, r.jug ? h('small', { className: 'cs-ro-jug' }, 'Juggernaut') : null),
-          cell('cs-ro-team', r.mine ? 'Your team' : r.side != null ? CS_ORB.names[r.side] : 'Enemy'),
+          cell('cs-ro-team', r.mine ? 'Your team' : r.side != null ? CS_ORB.names[r.side] : 'Enemy', orb && r.side != null && d.teamStyle ? h('small', { className: 'cs-ro-style' }, d.teamStyle[r.side] + (d.teamBuilding && d.teamBuilding[r.side] ? ', building up' : '')) : null),
           r.down ? cell('cs-ro-hp cs-ro-out', r.down)
             : cell('cs-ro-hp', h('span', { className: 'cs-ro-bar' }, h('i', { style: `width:${(pct * 100).toFixed(1)}%` })), h('span', { className: 'cs-ro-num' }, String(Math.round(r.hp)))),
           cell('cs-ro-n', String(r.kills)), cell('cs-ro-n', String(r.outs)));
@@ -3111,7 +3144,7 @@ function csRender(box, api) {
   const spectBox = h('div', { className: 'cs-spect', hidden: true, 'aria-live': 'polite' },
     h('div', { className: 'cs-spect-who' }), h('div', { className: 'cs-spect-bar' }, h('div', {})), h('div', { className: 'cs-spect-sub' }));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags, ...orbTags,
+    canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags, ...orbTags, ...chestTags, ...poolTags, arcPoolTag, orbBoard,
     reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, flyLayer, ammoHud, magicHud, arcaneHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
     h('div', { className: 'cs-top-right' }, stealHud, streakHud), streakBig, roster, prompt, loadoutHint, banner, downBox, spectBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
@@ -3360,7 +3393,7 @@ function csRender(box, api) {
           cap ? choice('Length', [[3, '3 minutes'], [5, '5 minutes']], () => sr.minutes, v => { sr.minutes = v; }) : null,
           cap ? choice('Cards per flag', [[3, '3'], [5, '5']], () => sr.need, v => { sr.need = v; })
             : choice('Cards per stack', [[5, '5'], [10, '10']], () => sr.need, v => { sr.need = v; }),
-          choice('Answer by', [['choice', 'Multiple choice'], ['flip', 'Flip the card']], () => sr.answer, v => { sr.answer = v; }),
+          choice('Answer by', [['choice', 'Multiple choice'], ['flip', 'Flip the card']], () => settings.answer, v => { settings.answer = v; }), // (the same as in Settings)
           cap ? null : choice('Knocked out', [[false, 'Keep everything'], [true, 'Enemies can retake']], () => sr.retake, v => { sr.retake = v; }),
           (() => { // how many enemies, 1 to 10
             const out = h('output', {}, String(sr.enemies));
@@ -3686,7 +3719,7 @@ function csRender(box, api) {
       const go = h('button', { type: 'button', className: 'primary cs-fight', onclick: () => fightNow() }, d.started ? 'Back to the game' : 'Fight');
       menu.replaceChildren(h('div', { className: 'cs-loadout cs-orb-lo' },
         h('div', { className: 'cs-lo-head' }, h('span'), h('h3', {}, 'Orbwars loadout'), h('div', { className: 'cs-menu-actions' }, go)),
-        h('p', { className: 'cs-class-hint' }, `Everyone starts with Speed Dealer (the SMG), no movement ability, no combat boost and no power. Stand in any base’s magic room (the glowing blue floor) to gather magic, and press ${keyName('steal')} there to shop. Knocked out, you lose what you bought, but keep your unspent magic. Powers cost arcane magic, gathered in the purple arcane room in the middle and spent in a magic room: they stack and stay after a knockout, but unspent arcane goes to whoever knocks you out.`)));
+        h('p', { className: 'cs-class-hint' }, `Everyone starts with Speed Dealer (the SMG), no movement ability, no combat boost and no power. Stand in any base’s magic room (the glowing blue floor) to gather magic, and press ${keyName('steal')} there to shop. Knocked out, you lose what you bought, but keep your unspent magic. Powers cost arcane magic, gathered slowly in the purple arcane room in the middle and spent in a magic room: a power is your whole team’s, they stack and stay after a knockout, but unspent arcane goes to whoever knocks you out.`)));
       go.focus({ preventScroll: true });
     } else if (which === 'class') {
       const between = fight && d.pickT > 0; // (Duel: the few seconds before the next round)
@@ -3940,6 +3973,20 @@ function csRender(box, api) {
           slider('Sensitivity', () => st.sens, v => { st.sens = v; }, 0.1, 3, 0.05, times),
           slider('Zoomed sensitivity', () => st.scopedSens, v => { st.scopedSens = v; }, 0.1, 2, 0.05, times),
           toggle('Invert up and down', () => st.invert, v => { st.invert = v; }),
+        ),
+        h('section', {},
+          h('h4', {}, 'Flash cards'),
+          (() => {
+            const opts = [['choice', 'Multiple choice'], ['flip', 'Flip the card']];
+            const note = h('p', { className: 'cs-adv-note cs-answer-note' });
+            const tell = () => { note.textContent = st.answer === 'flip' ? 'Flip each card, then say whether you got it (on your honor). Used in every game.' : 'Pick the answer from 4 choices. Used in every game. (A set without enough different answers is flipped instead.)'; };
+            const seg = h('div', { className: 'cs-seg', role: 'group', 'aria-label': 'Answer by' }, opts.map(([v, text]) => h('button', {
+              type: 'button', className: 'cs-seg-btn cs-answer-btn', 'aria-pressed': String(st.answer === v), 'data-answer': v,
+              onclick: () => { st.answer = v; seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.answer === v))); tell(); save(); },
+            }, text)));
+            tell();
+            return h('div', {}, h('div', { className: 'cs-set-row' }, h('span', {}, 'Answer by'), seg), note);
+          })(),
         ),
         h('section', {},
           h('h4', {}, 'Sound'),
@@ -4699,7 +4746,10 @@ function csRender(box, api) {
   const orbName = side => (side === 0 ? 'Your' : `The ${CS_ORB.names[side]}`);
   const teamOf = side => (side === 0 ? allies : foes.filter(e => e.side === side)); // (its bots)
   const upOf = side => teamOf(side).filter(e => e.state === 'up').concat(side === 0 && !(d.downT > 0) ? [p] : []); // (everyone on it who's up; yours includes you)
-  const teamIn = side => (orb && d.orbs[side].alive) || upOf(side).length > 0; // (still in the game)
+  // Those on a team still due back: knocked out while their orb stood (they come back even if it's broken since).
+  const dueBack = side => teamOf(side).filter(e => e.state !== 'up' && e.backOk).length + (side === 0 && d.downT > 0 && d.downT < 1e8 ? 1 : 0);
+  const leftOf = side => upOf(side).length + dueBack(side); // (players it has left)
+  const teamIn = side => (orb && d.orbs[side].alive) || leftOf(side) > 0; // (still in the game)
   // An orb broken (by 'me', or a bot): gone from the map, and no more coming back for its team.
   function breakOrb(o, by) {
     if (!o.alive) return;
@@ -4707,9 +4757,9 @@ function csRender(box, api) {
     for (let i = solids.length - 1; i >= 0; i--) if (solids[i].orb === o.side) solids.splice(i, 1);
     poof({ x: o.x, y: o.y - CS_STEALER.dais - CS_STACK_H * 0.6, z: o.z }, CS_ORB.colors[o.side]);
     const byUs = by === 'me' || (by && by.side === 0);
-    if (o.side === 0) news('Your orb was destroyed! No more coming back', 'bad');
+    if (o.side === 0) news('Your orb was destroyed! Your next knockout is your last', 'bad');
     else news(by === 'me' ? `You broke the ${CS_ORB.names[o.side]} orb!` : byUs ? `Your team broke the ${CS_ORB.names[o.side]} orb!` : `The ${CS_ORB.names[o.side]} orb was destroyed`, byUs ? 'good' : '');
-    if (o.side === 0 && d.downT > 0 && d.downT < 1e8) { d.downT = 1e9; d.downCards = null; if (quiz && quiz.gate) closeQuiz(); } // (you were waiting to come back)
+    // (Anyone waiting to come back still does: that was settled when they were knocked out.)
   }
   // A bot that fell off the islands: knocked out, by whoever last hit it (in the last 8 s).
   const fellOff = e => {
@@ -4719,11 +4769,15 @@ function csRender(box, api) {
     else knockedBy(e, by && by.state ? by : null);
   };
   // Magic rooms: standing on the glowing floor of any base's (yours or not) gathers magic.
-  const onMagic = b => orb && !!b && Math.abs(b.y - solids.layout.Y) < 1.2 && solids.layout.bases.some(B => b.x > B.magic.x0 && b.x < B.magic.x1 && b.z > B.magic.z0 && b.z < B.magic.z1);
+  const magicRoom = b => !orb || !b || Math.abs(b.y - solids.layout.Y) >= 1.2 ? -1 : solids.layout.bases.findIndex(B => b.x > B.magic.x0 && b.x < B.magic.x1 && b.z > B.magic.z0 && b.z < B.magic.z1); // (whose, or -1)
+  const onMagic = b => magicRoom(b) >= 0;
+  // Orb shields: how much of a break each card (or second, for bots) does to orb o; whether bot e's team wants another.
+  const orbK = o => 1 / (1 + CS_ORB.shield.more * (o.shield || 0));
+  const wantShield = e => { const o = d.orbs[e.side]; return (d.teamStyle && d.teamStyle[e.side]) !== 'aggressive' && o.alive && (o.shield || 0) < CS_ORB.shield.max; };
   // The shop: a panel like a flash card's (the game goes on; leaving the room closes it).
   const onArcane = b => orb && !!b && Math.abs(b.y - solids.layout.Y) < 1.2 && b.x > solids.arcane.x0 && b.x < solids.arcane.x1 && b.z > solids.arcane.z0 && b.z < solids.arcane.z1;
-  const SHOP = [['klass', 'Weapons', CS_CLASSES], ['ability', 'Movement', CS_ABILITIES], ['combat', 'Combat boosts', CS_COMBAT], ['power', 'Powers (arcane magic)', CS_POWERS]];
-  const shopHas = (kind, id) => kind === 'power' ? (d.powers || []).includes(id) : d[kind] === id;
+  const SHOP = [['klass', 'Weapons', CS_CLASSES], ['ability', 'Movement', CS_ABILITIES], ['combat', 'Combat boosts', CS_COMBAT], ['power', 'Powers (arcane magic, for your whole team)', CS_POWERS], ['shield', 'Your orb', [{ id: 'orb', name: 'Orb shield', note: 'Each shield makes your orb take 50% more cards to break (up to 3). For your whole team.' }]]];
+  const shopHas = (kind, id) => kind === 'power' ? (d.powers || []).includes(id) : kind === 'shield' ? !d.orbs[0].alive || d.orbs[0].shield >= CS_ORB.shield.max : d[kind] === id;
   const shopPurse = kind => Math.floor(kind === 'power' ? d.arcane : d.magic);
   const openShop = () => {
     const first = !quiz;
@@ -4743,7 +4797,7 @@ function csRender(box, api) {
           h('div', { className: 'cs-shop-items' }, list.map(a => h('button', {
             type: 'button', className: 'cs-shop-item', title: a.note, 'data-buy': `${kind}:${a.id}`, onclick: () => buy(kind, a.id),
           }, h('b', {}, a.name), h('span', {})))))),
-        h('p', { className: 'cs-quiz-keys' }, 'Knocked out, you lose your weapon, movement ability and combat boost (one of each at a time: buying another swaps it). Powers stack and stay, but unspent arcane goes to whoever knocked you out.'));
+        h('p', { className: 'cs-quiz-keys' }, 'Knocked out, you lose your weapon, movement ability and combat boost (one of each at a time: buying another swaps it). Powers are your whole team’s: they stack and stay, but unspent arcane goes to whoever knocked you out.'));
     }
     const cash = shopPurse('klass'), arc = shopPurse('power');
     quizBox.dataset.cash = `${cash}|${arc}`;
@@ -4753,7 +4807,8 @@ function csRender(box, api) {
       btn.disabled = have || shopPurse(kind) < cost;
       btn.classList.toggle('have', have);
       btn.classList.toggle('arcane', kind === 'power');
-      const label = have ? 'Yours' : cost ? String(cost) : 'Free';
+      if (kind === 'shield') { const n = d.orbs[0].shield, t = `Orb shield · ${n} of ${CS_ORB.shield.max}`; if (btn.firstChild.textContent !== t) btn.firstChild.textContent = t; }
+      const label = kind === 'shield' && have ? (d.orbs[0].alive ? 'Full' : 'Gone') : have ? 'Yours' : cost ? String(cost) : 'Free';
       if (btn.lastChild.textContent !== label) btn.lastChild.textContent = label;
     });
     quizBox.hidden = false;
@@ -4761,10 +4816,16 @@ function csRender(box, api) {
   const buy = (kind, id) => {
     const cost = CS_ORB_PRICES[kind][id];
     if (!quiz || !quiz.shop || cost == null || shopPurse(kind) < cost || shopHas(kind, id)) return;
+    if (kind === 'shield') {
+      d.magic -= cost; d.orbs[0].shield++;
+      news(`Your orb has ${d.orbs[0].shield} shield${d.orbs[0].shield > 1 ? 's' : ''}`, 'good');
+      drawShop();
+      return;
+    }
     if (kind === 'power') {
-      d.arcane -= cost; (d.powers = d.powers || []).push(id);
-      if (id === 'thick') d.myHp = Math.min(maxHp(), d.myHp + CS_PW.thick); // (Thick Deck: the 100 more now)
-      news(`Power: ${csPower(id).name}`, 'good');
+      d.arcane -= cost; (d.powers = d.powers || []).push(id); // (your team's list: your teammates have it too)
+      teamThick(0, id);
+      news(`Power for your team: ${csPower(id).name}`, 'good');
       drawShop();
       return;
     }
@@ -4775,28 +4836,87 @@ function csRender(box, api) {
     news(`Bought ${(kind === 'klass' ? csClass(id) : kind === 'ability' ? csAbility(id) : csCombat(id)).name}`, 'good');
     drawShop();
   };
+  // Your team's chest: put magic and arcane in (safe from knockouts), or take them out.
+  const chestHere = () => orb && d.chests && !(d.downT > 0) && d.started && !d.over && atStack(p, d.chests[0], CS_ORB.chest.reach) ? d.chests[0] : null;
+  const openChest = () => {
+    const first = !quiz;
+    quiz = { chestBox: d.chests[0], stack: null, gate: null, result: 'chest' };
+    quizBox.className = 'cs-quiz';
+    drawChest();
+    if (first) freeMouse();
+    help.hidden = true;
+  };
+  const moveLoot = act => {
+    const ch = d.chests[0];
+    if (act === 'put-magic') { ch.magic += d.magic; d.magic = 0; }
+    else if (act === 'put-arcane') { ch.arcane += d.arcane; d.arcane = 0; }
+    else if (act === 'take-magic') { d.magic += ch.magic; ch.magic = 0; }
+    else if (act === 'take-arcane') { d.arcane += ch.arcane; ch.arcane = 0; }
+    drawChest();
+  };
+  function drawChest() {
+    const ch = d.chests[0];
+    if (!quizBox.classList.contains('cs-chest') || !quizBox.querySelector('[data-act]')) {
+      quizBox.className = 'cs-quiz cs-chest';
+      const btn = (act, text) => h('button', { type: 'button', className: 'cs-choice cs-chest-btn', 'data-act': act, onclick: () => moveLoot(act) }, h('span', {}, text));
+      quizBox.replaceChildren(
+        h('div', { className: 'cs-quiz-head' }, h('span', {}, 'Your team’s chest'),
+          h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the chest', title: `Back to the game (${keyName('steal')} or Esc)`, onclick: () => closeQuiz() }, '×')),
+        h('p', { className: 'cs-chest-in' }), h('p', { className: 'cs-chest-you' }),
+        h('div', { className: 'cs-choices' }, btn('put-magic', 'Put in your magic'), btn('take-magic', 'Take out the magic'), btn('put-arcane', 'Put in your arcane'), btn('take-arcane', 'Take out the arcane')),
+        h('p', { className: 'cs-quiz-keys' }, 'What’s in the chest is kept when you’re knocked out, for anyone on your team. Other teams can steal from it by answering cards at it.'));
+    }
+    const m = Math.floor(ch.magic), a = Math.floor(ch.arcane), ym = Math.floor(d.magic), ya = Math.floor(d.arcane);
+    quizBox.dataset.cash = `${m}|${a}|${ym}|${ya}`;
+    quizBox.querySelector('.cs-chest-in').textContent = `In the chest: ${m} magic · ${a} arcane`;
+    quizBox.querySelector('.cs-chest-you').textContent = `You carry: ${ym} magic · ${ya} arcane`;
+    const dis = { 'put-magic': d.magic < 1, 'take-magic': ch.magic < 1, 'put-arcane': d.arcane < 1, 'take-arcane': ch.arcane < 1 };
+    quizBox.querySelectorAll('[data-act]').forEach(b => { b.disabled = dis[b.dataset.act]; });
+    quizBox.hidden = false;
+  }
   // Knocked out: back to the SMG, no ability, no boost (powers stay).
   const loseGear = () => {
     if (d.klass !== 'speed') { d.klass = 'speed'; dressHands(); refill(); showClassBtn(); }
     d.ability = null; d.combat = null; showAbility(); showCombat();
   };
   // Knocked out (you or a bot): unspent arcane goes to whoever did it (if they're still up).
+  // (Magic too: what's in a team's chest is safe.)
   const passArcane = (from, by) => {
-    const amt = from === 'me' ? d.arcane : from.arcane || 0;
-    if (amt <= 0) return 0;
-    if (from === 'me') d.arcane = 0; else from.arcane = 0;
-    if (by === 'me') { if (!(d.downT > 0)) { d.arcane += amt; news(`+${Math.floor(amt)} arcane taken`, 'good'); } }
-    else if (by && by.state === 'up') by.arcane = (by.arcane || 0) + amt;
-    return Math.floor(amt);
+    const me = from === 'me', amt = me ? d.arcane : from.arcane || 0, mg = me ? d.magic : from.magic || 0;
+    if (amt <= 0 && mg <= 0) return '';
+    if (me) { d.arcane = 0; d.magic = 0; } else { from.arcane = 0; from.magic = 0; }
+    const what = [mg >= 1 ? `${Math.floor(mg)} magic` : '', amt >= 1 ? `${Math.floor(amt)} arcane` : ''].filter(Boolean).join(', ');
+    if (by === 'me') { if (!(d.downT > 0)) { d.arcane += amt; d.magic += mg; if (what) news(`+${what} taken`, 'good'); } }
+    else if (by && by.state === 'up') { by.arcane = (by.arcane || 0) + amt; by.magic = (by.magic || 0) + mg; }
+    return what;
   };
-  // A bot's power: one it hasn't got (each once), bought in a magic room with arcane.
+  // Thick Deck, just bought for a team: everyone on it gets the 100 more health now.
+  const teamThick = (side, id) => {
+    if (id !== 'thick') return;
+    for (const b of teamOf(side)) { b.max += CS_PW.thick; if (b.state === 'up') b.hp += CS_PW.thick; }
+    if (side === 0 && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + CS_PW.thick);
+  };
+  // A bot's power (for its whole team): one the team hasn't got (each once), bought in a magic room with arcane.
   const botPower = e => {
     const own = e.powers || (e.powers = []), left = powersLeft(e);
     if (!left.length || (e.arcane || 0) < CS_ORB_PRICES.power.shark) return;
     const id = left[Math.floor(Math.random() * left.length)];
     e.arcane -= CS_ORB_PRICES.power[id]; own.push(id);
-    if (id === 'thick') { e.max += CS_PW.thick; e.hp += CS_PW.thick; }
+    teamThick(e.side, id);
+    if (e.side === 0) news(`A teammate got your team ${csPower(id).name}`, 'good');
     e.arcRun = false; e.padPt = null;
+  };
+  // A bot at its team's chest: takes out what it needs for what it wants next (gear, a power), and
+  // puts in what it carries but can't use now.
+  const botChest = e => {
+    const c = d.chests[e.side], w = botWants(e), need = w ? CS_ORB_PRICES[w[0]][w[1]] : 0, pw = CS_ORB_PRICES.power.shark;
+    const mg = e.magic || 0, ar = e.arcane || 0;
+    if (w && mg < need && c.magic >= 1) { const t = Math.min(c.magic, need - mg); c.magic -= t; e.magic = mg + t; }
+    else if (!w && wantShield(e) && mg < CS_ORB.shield.cost && c.magic + mg >= CS_ORB.shield.cost) { c.magic -= CS_ORB.shield.cost - mg; e.magic = CS_ORB.shield.cost; e.shopping = true; e.shopUntil = d.fightTime + 40; } // (enough for a shield: off to buy it)
+    else if (!w && mg > 0 && !(wantShield(e) && mg >= CS_ORB.shield.cost)) { c.magic += mg; e.magic = 0; }
+    if (powersLeft(e).length && ar < pw && c.arcane + ar >= pw) { c.arcane -= pw - ar; e.arcane = pw; e.arcRun = true; e.arcUntil = d.fightTime + 60; }
+    else if ((!powersLeft(e).length || !e.arcRun) && ar > 0 && ar < pw) { c.arcane += ar; e.arcane = 0; }
+    else if (!powersLeft(e).length && ar > 0) { c.arcane += ar; e.arcane = 0; }
   };
   const padSpot = e => {
     if (!e.padPt) { const M = solids.layout.bases[e.side].magic; e.padPt = { x: M.x0 + 1 + Math.random() * (M.x1 - M.x0 - 2), y: solids.layout.Y, z: M.z0 + 1 + Math.random() * (M.z1 - M.z0 - 2), hold: true }; }
@@ -4816,6 +4936,7 @@ function csRender(box, api) {
   };
   const powersLeft = e => mayBuy(e, 'power', CS_ENEMY_POWERS).filter(id => !(e.powers || []).includes(id));
   const botBuy = e => {
+    if (!botWants(e) && wantShield(e) && (e.magic || 0) >= CS_ORB.shield.cost) { e.magic -= CS_ORB.shield.cost; d.orbs[e.side].shield++; if (e.side === 0) news(`A teammate shielded your orb (${d.orbs[0].shield})`, 'good'); e.shopping = false; return; } // (kitted out: a shield for its orb)
     const w = botWants(e);
     if (!w || (e.magic || 0) < CS_ORB_PRICES[w[0]][w[1]]) return;
     e.magic -= CS_ORB_PRICES[w[0]][w[1]];
@@ -4826,7 +4947,10 @@ function csRender(box, api) {
   };
   // Whether a bot goes shopping (as it starts, and each time it comes back): most do, the
   // aggressive less often; defenders shop whenever they want something (the room is in their fort).
-  const startShop = e => { e.shopping = Math.random() < (e.tag === 'aggressive' ? 0.3 : 0.65); e.shopUntil = d.fightTime + 35; e.padPt = null; };
+  const startShop = e => {
+    const style = d.teamStyle && d.teamStyle[e.side];
+    e.shopping = Math.random() < (style === 'smart' ? 1 : style === 'aggressive' ? 0.3 : e.tag === 'aggressive' ? 0.3 : 0.65); e.shopUntil = d.fightTime + (style === 'smart' ? 60 : 35); e.padPt = null;
+  };
   // Every 3 s, each team's roles: one bot stays home to defend (two or more bots), the rest go after
   // the orb that's nearest and most broken; everyone defends when their orb is being broken (and
   // near enough), and everyone attacks once it's gone.
@@ -4835,13 +4959,20 @@ function csRender(box, api) {
     for (let side = 0; side < d.orbs.length; side++) {
       const own = d.orbs[side], bots = teamOf(side).filter(e => e.state === 'up');
       if (!bots.length) continue;
-      const threat = own.alive && d.fightTime - own.attackedAt < 4;
+      const threat = own.alive && d.fightTime - own.attackedAt < 4, style = (d.teamStyle && d.teamStyle[side]) || 'defensive';
       bots.sort((a, b) => flatDist(a, own) - flatDist(b, own));
-      const keep = !own.alive ? 0 : bots.length >= 2 ? 1 : 0;
+      // (smart: building up till everyone's kitted and the team has its powers, or time's up)
+      const teamPw = bots[0].powers || [], wantPw = Math.min(CS_ORB_SMART.powers, teamPw.length + powersLeft(bots[0]).length); // (as many as it may buy, up to 2)
+      const building = style === 'smart' && d.fightTime < CS_ORB_SMART.by && (bots.some(b => botWants(b)) || teamPw.length < wantPw);
+      d.teamBuilding = d.teamBuilding || []; d.teamBuilding[side] = building;
+      const keep = !own.alive ? 0 : style === 'aggressive' ? 0 : style === 'defensive' ? Math.max(1, Math.ceil(bots.length / 2)) : building ? bots.length : bots.length >= 2 ? 1 : 0;
+      const runners = bots.filter(b => b.arcRun).length;
       bots.forEach((e, i) => {
-        e.orbRole = threat && flatDist(e, own) < 45 ? 'defend' : i < keep ? 'defend' : 'attack';
+        e.orbRole = threat && flatDist(e, own) < (style === 'defensive' ? 70 : 45) ? 'defend' : i < keep ? 'defend' : 'attack';
         if (e.shopping === undefined) startShop(e);
+        if (building && !e.arcRun && runners < 2 && !botWants(e) && powersLeft(e).length && Math.random() < 0.4) { e.arcRun = true; e.arcUntil = d.fightTime + 170; e.arcPt = null; e.padPt = null; } // (smart, building: up to two after arcane)
         if (e.orbRole === 'defend' && !threat && !e.shopping && botWants(e)) { e.shopping = true; e.shopUntil = d.fightTime + 60; }
+        if (!threat && !e.shopping && !botWants(e) && wantShield(e) && (e.magic || 0) >= CS_ORB.shield.cost) { e.shopping = true; e.shopUntil = d.fightTime + 40; } // (magic for a shield: to the magic room)
         // Arcane runs (one bot a team at a time): a fully kitted attacker now and then goes to the
         // arcane room, then home to buy a power; one carrying enough arcane (taken in a fight) goes to spend it.
         const left = powersLeft(e).length;
@@ -4855,8 +4986,13 @@ function csRender(box, api) {
             if (r && Math.abs(nav.nodes[to].y - P.y) < 0.3) { e.perchAt = { x: nav.nodes[to].x, y: P.y, z: nav.nodes[to].z, hold: true }; break; }
           }
         }
+        // Now and then an attacker goes to steal from a rich chest of another team (not too far off).
+        if (e.robSide == null && e.orbRole === 'attack' && !e.shopping && !e.arcRun && Math.random() < (style === 'aggressive' ? 0.25 : style === 'defensive' ? 0.04 : 0.12)) {
+          const rich = d.chests.filter(c => c.side !== side && c.magic + 3 * c.arcane >= 40 && flatDist(e, c) < 80);
+          if (rich.length) { e.robSide = rich[Math.floor(Math.random() * rich.length)].side; e.robUntil = d.fightTime + 35; }
+        }
         if (!e.arcRun && left && ((e.arcane || 0) >= CS_ORB_PRICES.power.shark
-          || (e.orbRole === 'attack' && !botWants(e) && !bots.some(b => b.arcRun) && Math.random() < 0.3))) { e.arcRun = true; e.arcUntil = d.fightTime + 75; e.arcPt = null; e.padPt = null; }
+          || (e.orbRole === 'attack' && !botWants(e) && !bots.some(b => b.arcRun) && Math.random() < 0.3))) { e.arcRun = true; e.arcUntil = d.fightTime + 170; e.arcPt = null; e.padPt = null; }
         const cur = e.orbT != null ? d.orbs[e.orbT] : null;
         if (!cur || !cur.alive || cur.side === side || Math.random() < 0.15) {
           let best = null, bestS = Infinity;
@@ -4874,18 +5010,28 @@ function csRender(box, api) {
   const orbGoal = e => {
     if (e.shopping) { // (to a spot in its base's magic room, while it wants something, its orb isn't under attack, and not too long)
       const own = d.orbs[e.side], threat = own.alive && d.fightTime - own.attackedAt < 4;
-      if (!threat && botWants(e) && d.fightTime < e.shopUntil) return padSpot(e);
+      const w = botWants(e), c = d.chests[e.side], need = w ? CS_ORB_PRICES[w[0]][w[1]] : 0;
+      if (!threat && w && (e.magic || 0) < need && c.magic >= need - (e.magic || 0) && !atStack(e, c, CS_ORB.chest.reach - 0.5)) return c.front; // (what it needs is in the chest: that first)
+      if (!threat && (w || (wantShield(e) && (e.magic || 0) >= CS_ORB.shield.cost)) && d.fightTime < e.shopUntil) return padSpot(e);
       e.shopping = false; e.padPt = null;
     }
     if (e.arcRun) { // (to the arcane room till it has enough for a power, then home to buy it)
       if (d.fightTime < e.arcUntil && powersLeft(e).length) {
         if ((e.arcane || 0) >= CS_ORB_PRICES.power.shark) return padSpot(e);
+        const c = d.chests[e.side];
+        if (c.arcane + (e.arcane || 0) >= CS_ORB_PRICES.power.shark) return c.front; // (enough in the chest: no need for the arcane room)
         if (!e.arcPt) { const A = solids.arcane; e.arcPt = { x: A.x0 + 1 + Math.random() * (A.x1 - A.x0 - 2), y: solids.layout.Y, z: A.z0 + 1 + Math.random() * (A.z1 - A.z0 - 2), hold: true }; }
         return e.arcPt;
       }
       e.arcRun = false; e.arcPt = null; e.padPt = null;
     }
+    if (e.robSide != null) { // (to another team's chest, to steal from it)
+      const c = d.chests[e.robSide];
+      if (c.magic + c.arcane >= 1 && d.fightTime < e.robUntil) return c.front;
+      e.robSide = null;
+    }
     if (e.perchAt && e.klass === 'heavy') return e.perchAt; // (a sniper on its perch)
+    if (e.orbRole === 'defend' && (((e.magic || 0) > 10 && !botWants(e)) || ((e.arcane || 0) > 0 && !e.arcRun))) return d.chests[e.side].front; // (a defender with something to put away)
     if (e.orbRole === 'defend' || e.orbT == null) {
       const own = d.orbs[e.side];
       if (!e.post || e.clock > e.postUntil) {
@@ -4904,6 +5050,7 @@ function csRender(box, api) {
       if (d.downT > 0 || d.over || !d.started) return null;
       let best = null;
       d.orbs.forEach(o => { if (o.alive && o.side !== 0 && atStack(p, o, CS_ORB.reach) && (!best || flatDist(p, o) < flatDist(p, best))) best = o; });
+      if (!best) d.chests.forEach(c => { if (c.side !== 0 && c.magic + c.arcane >= 1 && atStack(p, c, CS_ORB.chest.reach) && (!best || flatDist(p, c) < flatDist(p, best))) best = c; }); // (or another team's chest, to steal from)
       return best;
     }
     if (!castle || d.downT > 0 || d.over) return null;
@@ -4947,7 +5094,7 @@ function csRender(box, api) {
     const card = kept || nextCard();
     const backs = [...new Set(api.cards.map(c => plain(c.back)).filter(b => b && b !== plain(card.back)))];
     // Multiple choice needs other answers to choose from; with too few, the card is flipped instead.
-    const style = (d.rules && d.rules.answer) || (settings.stealer && settings.stealer.answer) || 'choice'; // (Duel has no rules of its own)
+    const style = settings.answer === 'flip' ? 'flip' : 'choice'; // (Settings' Answer by, for every game)
     const choices = kept ? d.quizCard.choices : style === 'choice' && backs.length >= 1
       ? shuffle([plain(card.back), ...shuffle(backs).slice(0, 3)]) : null;
     const first = !quiz;
@@ -4971,7 +5118,11 @@ function csRender(box, api) {
     else {
       if (result) d.right++; else d.wrong++;
       if (result) quiz.stack.count++;
-      if (result && orb) { quiz.stack.hurt = Math.min(1, quiz.stack.hurt + 1 / d.rules.need); quiz.stack.attackedAt = d.fightTime; } // (Orbwars: each right answer breaks a share of the orb)
+      if (result && orb && quiz.stack.chest) { // (Orbwars: each right answer at another team's chest takes a share of what's in it)
+        const c = quiz.stack, k = c.magic + c.arcane < 4 ? 1 : CS_ORB.chest.steal, mg = c.magic * k, ar = c.arcane * k;
+        c.magic -= mg; c.arcane -= ar; d.magic += mg; d.arcane += ar; c.attackedAt = d.fightTime;
+        news(`Stole ${[mg >= 1 ? `${Math.floor(mg)} magic` : '', ar >= 1 ? `${Math.floor(ar)} arcane` : ''].filter(Boolean).join(', ') || 'a little'}`, 'good');
+      } else if (result && orb) { quiz.stack.hurt = Math.min(1, quiz.stack.hurt + orbK(quiz.stack) / d.rules.need); quiz.stack.attackedAt = d.fightTime; } // (Orbwars: each right answer breaks a share of the orb)
       if (!orb) { noise(quiz.stack, 16, 2); gStackHeard(quiz.stack); } // (shuffling cards at a stack or flag can be heard)
     }
     drawQuiz();
@@ -4981,6 +5132,7 @@ function csRender(box, api) {
   function drawQuiz() {
     if (!quiz) return;
     if (quiz.shop) { drawShop(); return; }
+    if (quiz.chestBox) { drawChest(); return; }
     const { stack: st, gate, card, choices, flipped, result } = quiz;
     const warm = gate && d.menu === 'warmup';
     const head = gate
@@ -4988,7 +5140,7 @@ function csRender(box, api) {
         h('span', {}, `${gate.label} · ${gate.need - gate.left} of ${gate.need} done`),
         warm ? h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Back to the loadout', title: 'Back to the loadout (Esc)', onclick: cancelWarmup }, '×') : null)
       : h('div', { className: 'cs-quiz-head' },
-        h('span', {}, orb ? `${CS_ORB.names[st.side]} orb · ${Math.round(st.hurt * 100)}% broken` : capture ? `${st.where} flag · ${st.count} of ${d.rules.need}` : `Stack ${d.stacks.indexOf(st) + 1} · ${st.count} of ${d.rules.need}`),
+        h('span', {}, orb && st.chest ? `${CS_ORB.names[st.side]} chest · ${Math.floor(st.magic)} magic · ${Math.floor(st.arcane)} arcane` : orb ? `${CS_ORB.names[st.side]} orb · ${Math.round(st.hurt * 100)}% broken` : capture ? `${st.where} flag · ${st.count} of ${d.rules.need}` : `Stack ${d.stacks.indexOf(st) + 1} · ${st.count} of ${d.rules.need}`),
         h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card and go back to the game', title: `Back to the game (${keyName('steal')} or Esc)`, onclick: () => closeQuiz() }, '×'));
     const leave = warm ? 'Esc goes back to the loadout.' : gate ? 'Right or wrong, each card counts.' : `Esc, ${keyName('steal')} or × goes back to the game.`;
     const face = h('div', { className: 'cs-quiz-face' }, ...richText(!choices && flipped ? card.back : card.front));
@@ -5030,6 +5182,14 @@ function csRender(box, api) {
     // (Left behind: closed. A card not yet answered allows more room, so a shove from a blast or a
     // bump doesn't take it away mid-question.)
     if (quiz.shop) { if (!onMagic(p) || d.downT > 0) closeQuiz(); return; } // (Orbwars' shop: open while you're in a magic room)
+    if (quiz.chestBox) { if (!atStack(p, quiz.chestBox, CS_ORB.chest.reach + 1) || d.downT > 0) closeQuiz(); return; } // (your chest: while you're at it)
+    if (orb && quiz.stack.chest) { // Orbwars: stealing from a chest, till it's empty
+      const c = quiz.stack;
+      if (!atStack(p, c, CS_ORB.chest.reach + (quiz.result === null ? 4 : 1))) { closeQuiz(); return; }
+      if (quiz.result === null || now < quiz.until) return;
+      if (c.magic + c.arcane < 1) { closeQuiz(); news('The chest is empty', ''); } else openQuiz(c);
+      return;
+    }
     if (orb) { // Orbwars: breaking an orb
       const o = quiz.stack;
       if (!o.alive || !atStack(p, o, CS_ORB.reach + (quiz.result === null ? 4 : 1))) { closeQuiz(); return; }
@@ -5060,6 +5220,7 @@ function csRender(box, api) {
     if (quiz) { if (!quiz.gate) closeQuiz(); return; } // (required cards can't be put away)
     const st = stackHere();
     if (st) openQuiz(st);
+    else if (chestHere()) openChest();
     else if (orb && d.started && !d.over && !(d.downT > 0) && onMagic(p)) openShop();
   };
   stealBtn.addEventListener('click', e => { e.preventDefault(); if (!d.menu) toggleQuiz(); });
@@ -6465,8 +6626,38 @@ function csRender(box, api) {
         if (!takers.length) continue;
         o.attackedAt = d.fightTime;
         if (upOf(o.side).some(b => atStack(b, o, CS_ORB.reach + 1.5))) continue;
-        o.hurt = Math.min(1, o.hurt + dt * takers.length / CS_ORB.take);
+        o.hurt = Math.min(1, o.hurt + dt * takers.length / CS_ORB.take * orbK(o));
         if (o.hurt >= 1) breakOrb(o, takers[0]);
+      }
+      // Magic rooms: an empty one builds up magic (to CS_ORB.pool); whoever's in one collects it.
+      d.pools.forEach((pool, i) => {
+        const inIt = upNow.concat(upAllies).filter(e => magicRoom(e) === i);
+        const meIn = !out && magicRoom(p) === i, n = inIt.length + (meIn ? 1 : 0);
+        if (!n) { d.pools[i] = Math.min(CS_ORB.pool, pool + CS_ORB.gain * dt); return; }
+        const take = Math.min(pool, CS_ORB.poolTake * dt);
+        d.pools[i] = pool - take;
+        for (const e of inIt) e.magic = (e.magic || 0) + take / n;
+        if (meIn) d.magic += take / n;
+      });
+      { // (the arcane room the same: builds up arcane while empty)
+        const inIt = upNow.concat(upAllies).filter(onArcane), meIn = !out && onArcane(p), n = inIt.length + (meIn ? 1 : 0);
+        if (!n) d.arcPool = Math.min(CS_ORB.arcanePool, d.arcPool + CS_ORB.arcaneGain * dt);
+        else {
+          const take = Math.min(d.arcPool, CS_ORB.arcanePoolTake * dt);
+          d.arcPool -= take;
+          for (const e of inIt) e.arcane = (e.arcane || 0) + take / n;
+          if (meIn) d.arcane += take / n;
+        }
+      }
+      // Bots at another team's chest steal from it (not while one of that team is there).
+      for (const c of d.chests) {
+        if (c.magic + c.arcane < 0.5) continue;
+        const thieves = upNow.concat(upAllies).filter(e => e.side !== c.side && atStack(e, c, CS_ORB.chest.reach));
+        if (!thieves.length || upOf(c.side).some(b => atStack(b, c, CS_ORB.chest.reach + 1.5))) continue;
+        const k = c.magic + c.arcane < 2 ? 1 : Math.min(1, CS_ORB.chest.botSteal * dt * thieves.length), mg = c.magic * k, ar = c.arcane * k, t = thieves[0];
+        c.magic -= mg; c.arcane -= ar; t.magic = (t.magic || 0) + mg; t.arcane = (t.arcane || 0) + ar;
+        if (c.side === 0 && d.fightTime - c.attackedAt > 4) news('Your chest is being robbed!', 'bad');
+        c.attackedAt = d.fightTime;
       }
       const brain = { sight: CS_STEALER.sight, ignore: false, goal: orbGoal, route: (e, to) => csNavSteer(nav, e, to) };
       for (const e of allies.concat(foes)) {
@@ -6474,6 +6665,7 @@ function csRender(box, api) {
           if (e.y < CS_ORB.fall) { fellOff(e); continue; }
           if (onMagic(e)) { e.magic = (e.magic || 0) + CS_ORB.gain * dt; botBuy(e); botPower(e); }
           if (onArcane(e)) e.arcane = (e.arcane || 0) + CS_ORB.arcaneGain * dt;
+          if (atStack(e, d.chests[e.side], CS_ORB.chest.reach)) botChest(e);
           // After the nearest one of another team it can see (looked at again every 0.3 s).
           if ((e.pickIn = (e.pickIn || 0) - dt) <= 0 || (e.tgt && (e.tgt === p ? d.downT > 0 : e.tgt.state !== 'up'))) {
             e.pickIn = 0.3;
@@ -6487,12 +6679,14 @@ function csRender(box, api) {
           if (shot && e.tgt) enemyThrow(shot, e);
           if (e.magicAt) { burstFx(e.magicAt); e.magicAt = null; }
           if (e.cbUse) { if (e.tgt) useBy(e); else e.cbUse = null; }
-        } else if (e.arcane > 0) {
+        } else if (e.backOk === undefined) {
+          e.backOk = d.orbs[e.side].alive; // (knocked out just now: back, if its orb stands now)
+        } else if (e.arcane > 0 || e.magic > 0) {
           passArcane(e, e.lastBy && now - (e.lastByAt || -99) < 8 ? e.lastBy : null); // (knocked out: its arcane to whoever did it)
-        } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack && d.orbs[e.side].alive) {
+        } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack && e.backOk) {
           // Back at its orb (the spawn farthest from the others), with what it started with.
           const B = solids.layout.bases[e.side], at = farthest(B.spawns, targetsOf(e.team).map(t => t.ref));
-          Object.assign(e, csNewEnemy({ ...at }, 'speed', null, null, null, null), { team: e.team, side: e.side, magic: e.magic || 0, arcRun: false, arcPt: null, perchAt: null, perchFor: null, leap: null, leapTo: null });
+          Object.assign(e, csNewEnemy({ ...at }, 'speed', null, null, null, null), { team: e.team, side: e.side, magic: e.magic || 0, arcRun: false, arcPt: null, perchAt: null, perchFor: null, leap: null, leapTo: null, robSide: null, backOk: undefined });
           if (csHas(e, 'thick')) { e.max += CS_PW.thick; e.hp = e.max; } // (its powers stay)
           startShop(e);
         }
@@ -6503,7 +6697,7 @@ function csRender(box, api) {
       if (!out && onArcane(p)) d.arcane += CS_ORB.arcaneGain * dt;
       if (!out && (d.myHp <= 0 || p.y < CS_ORB.fall)) {
         d.myHp = 0; loseGear();
-        const lostArc = passArcane('me', lastHitBy), arcNote = lostArc ? ` · ${lostArc} arcane ${lastHitBy && lastHitBy.state === 'up' ? 'taken' : 'lost'}` : '';
+        const lostArc = passArcane('me', lastHitBy), arcNote = lostArc ? ` · ${lostArc} ${lastHitBy && lastHitBy.state === 'up' ? 'taken' : 'lost'}` : '';
         const back = d.orbs[0].alive;
         d.downT = back ? CS_STEALER.respawn : 1e9; d.knockouts++; d.streak = 0; myKnockout(); abilityCool = 0; combatCool = 0;
         closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false; p.boost = null; p.dash = null;
@@ -6914,32 +7108,47 @@ function csRender(box, api) {
         tag.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
         tag.style.setProperty('--team', `rgb(${CS_ORB.colors[o.side].map(v => Math.round(v * 255)).join(',')})`);
         const dist = Math.round(Math.hypot(p.x - o.x, p.y - o.y, p.z - o.z)), hit = d.fightTime - o.attackedAt < 1.5;
-        const text = [o.side === 0 ? 'Your orb' : `${CS_ORB.names[o.side]} orb`, hit ? 'being broken!' : o.hurt > 0 ? `${Math.round(o.hurt * 100)}% broken` : '', o.side === 0 ? '' : `${dist} m`].filter(Boolean).join(' · ');
+        const text = [o.side === 0 ? 'Your orb' : `${CS_ORB.names[o.side]} orb`, o.shield ? `${o.shield} shield${o.shield > 1 ? 's' : ''}` : '', hit ? 'being broken!' : o.hurt > 0 ? `${Math.round(o.hurt * 100)}% broken` : '', o.side === 0 ? '' : `${dist} m`].filter(Boolean).join(' · ');
         if (tag.firstChild.textContent !== text) tag.firstChild.textContent = text;
         tag.classList.toggle('alarm', hit && o.side === 0);
         tag.lastChild.hidden = o.hurt <= 0;
         tag.lastChild.firstChild.style.width = `${o.hurt * 100}%`;
       });
       // Top right: each team, in its color: crossed out once its orb is gone, faded once it's out.
-      const key = d.orbs.map(o => `${o.alive ? 1 : 0}${d.outOrder.includes(o.side) ? 1 : 0}${upOf(o.side).length}`).join('|');
+      const key = d.orbs.map(o => `${o.alive ? 1 : 0}${d.outOrder.includes(o.side) ? 1 : 0}${leftOf(o.side)}`).join('|');
       if (stealHud.dataset.v !== key) {
         stealHud.dataset.v = key;
         stealHud.replaceChildren(h('span', {}, 'Teams'), ...d.orbs.map(o => h('span', {
           className: 'cs-pip cs-orb-pip' + (o.alive ? '' : ' broken') + (d.outOrder.includes(o.side) ? ' out' : '') + (o.side === 0 ? ' you' : ''),
           style: `--team: rgb(${CS_ORB.colors[o.side].map(v => Math.round(v * 255)).join(',')})`,
-          title: `${o.side === 0 ? 'Your team' : `${CS_ORB.names[o.side]} team`}: ${d.outOrder.includes(o.side) ? 'out' : o.alive ? 'orb standing' : `orb gone, ${upOf(o.side).length} left`}`,
-        }, o.alive ? '' : String(upOf(o.side).length))));
+          title: `${o.side === 0 ? 'Your team' : `${CS_ORB.names[o.side]} team`}: ${d.outOrder.includes(o.side) ? 'out' : o.alive ? 'orb standing' : `orb gone, ${leftOf(o.side)} left`}`,
+        }, o.alive ? '' : String(leftOf(o.side)))));
+      }
+      // The scoreboard (right, middle): each team's orb health, or once it's gone, the players it has left.
+      const bk = d.orbs.map(o => o.alive ? `${Math.round((1 - o.hurt) * 100)}s${o.shield}` : d.outOrder.includes(o.side) ? 'x' : `-${leftOf(o.side)}`).join('|');
+      if (orbBoard.dataset.v !== bk) {
+        orbBoard.dataset.v = bk;
+        orbBoard.replaceChildren(h('div', { className: 'cs-ob-head' }, 'Orbs'), ...d.orbs.map(o => {
+          const outT = d.outOrder.includes(o.side), hp = Math.round((1 - o.hurt) * 100), left = leftOf(o.side);
+          return h('div', { className: 'cs-ob-row' + (o.side === 0 ? ' you' : '') + (outT ? ' out' : !o.alive ? ' broken' : ''), style: `--team: rgb(${CS_ORB.colors[o.side].map(v => Math.round(v * 255)).join(',')})` },
+            h('span', { className: 'cs-ob-dot' }), h('span', { className: 'cs-ob-name' }, o.side === 0 ? 'You' : CS_ORB.names[o.side]),
+            o.alive ? h('span', { className: 'cs-ob-hp' }, h('span', { className: 'cs-ob-bar', title: `Orb ${hp}%` }, h('i', { style: `width:${hp}%` })), o.shield ? h('small', { className: 'cs-ob-shield', title: `${o.shield} shield${o.shield > 1 ? 's' : ''}` }, `+${o.shield}`) : null)
+              : h('span', { className: 'cs-ob-left' }, outT ? 'Out' : `${left} left`));
+        }));
       }
       // At another team's orb: how to break it.
       const here = !quiz && !d.menu ? stackHere() : null;
-      const shopHere = !here && !quiz && !d.menu && !out && d.started && !d.over && onMagic(p);
+      const chestNear = !here && !quiz && !d.menu ? chestHere() : null;
+      const shopHere = !here && !chestNear && !quiz && !d.menu && !out && d.started && !d.over && onMagic(p);
       const cash = Math.floor(d.magic);
-      prompt.hidden = !(here || shopHere) || coarse;
-      if (here) prompt.replaceChildren(h('kbd', {}, keyName('steal', ' / ')), ` Break the ${CS_ORB.names[here.side]} orb: answer a card (${Math.round(here.hurt * 100)}%)`);
-      else if (shopHere && prompt.dataset.cash !== String(cash)) prompt.replaceChildren(h('kbd', {}, keyName('steal', ' / ')), ` Shop: spend your magic (${cash})`);
-      prompt.dataset.cash = shopHere ? String(cash) : '';
-      stealBtn.hidden = !(here || shopHere) || !coarse;
-      const sb = here ? 'Break' : 'Shop';
+      prompt.hidden = !(here || chestNear || shopHere) || coarse;
+      const pText = here && here.chest ? ` Steal from the ${CS_ORB.names[here.side]} chest: answer cards (${Math.floor(here.magic)} magic, ${Math.floor(here.arcane)} arcane)`
+        : here ? ` Break the ${CS_ORB.names[here.side]} orb: answer a card (${Math.round(here.hurt * 100)}%)`
+          : chestNear ? ` Your team’s chest (${Math.floor(chestNear.magic)} magic, ${Math.floor(chestNear.arcane)} arcane)` : shopHere ? ` Shop: spend your magic (${cash})` : '';
+      if (pText && prompt.dataset.text !== pText) { prompt.dataset.text = pText; prompt.replaceChildren(h('kbd', {}, keyName('steal', ' / ')), pText); }
+      if (!pText) prompt.dataset.text = '';
+      stealBtn.hidden = !(here || chestNear || shopHere) || !coarse;
+      const sb = here && here.chest ? 'Steal' : here ? 'Break' : chestNear ? 'Chest' : 'Shop';
       if (stealBtn.textContent !== sb) stealBtn.textContent = sb;
       // Your magic (bottom right), glowing while you gather it; the shop's prices light up as you can pay.
       if (magicHud.firstChild.textContent !== String(cash)) magicHud.firstChild.textContent = String(cash);
@@ -6948,6 +7157,39 @@ function csRender(box, api) {
       if (arcaneHud.firstChild.textContent !== String(arc)) arcaneHud.firstChild.textContent = String(arc);
       arcaneHud.classList.toggle('gaining', !out && onArcane(p));
       if (quiz && quiz.shop && quizBox.dataset.cash !== `${cash}|${arc}`) drawShop();
+      if (quiz && quiz.chestBox && quizBox.dataset.cash !== `${Math.floor(d.chests[0].magic)}|${Math.floor(d.chests[0].arcane)}|${cash}|${arc}`) drawChest();
+      // Each magic room's label (near it): the magic built up in it.
+      solids.layout.bases.forEach((B, i) => {
+        const tag = poolTags[i], cx = (B.magic.x0 + B.magic.x1) / 2, cz = (B.magic.z0 + B.magic.z1) / 2, Yr = solids.layout.Y;
+        const at = Math.hypot(p.x - cx, p.y - Yr, p.z - cz) < 35 ? csProject(vp, [cx, Yr + 2.2, cz], cw, ch) : null;
+        tag.hidden = !at || (quiz && quiz.shop);
+        if (tag.hidden) return;
+        tag.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+        const text = `Magic room · ${Math.floor(d.pools[i])} built up`;
+        if (tag.firstChild.textContent !== text) tag.firstChild.textContent = text;
+      });
+      { // (and the arcane room's)
+        const A = solids.arcane, cx = (A.x0 + A.x1) / 2, cz = (A.z0 + A.z1) / 2, Yr = solids.layout.Y;
+        const at = Math.hypot(p.x - cx, p.y - Yr, p.z - cz) < 35 ? csProject(vp, [cx, Yr + 2.2, cz], cw, ch) : null;
+        arcPoolTag.hidden = !at;
+        if (at) {
+          arcPoolTag.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+          const text = `Arcane room · ${Math.floor(d.arcPool)} built up`;
+          if (arcPoolTag.firstChild.textContent !== text) arcPoolTag.firstChild.textContent = text;
+        }
+      }
+      // Each chest's label, near it: whose, and what's in it (yours: flashing while it's robbed).
+      d.chests.forEach((c, i) => {
+        const tag = chestTags[i], dist = Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z), at = dist < 30 ? csProject(vp, [c.x, c.y + 1.4, c.z], cw, ch) : null;
+        tag.hidden = !at || (quiz && (quiz.stack === c || quiz.chestBox === c));
+        if (tag.hidden) return;
+        tag.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+        tag.style.setProperty('--team', `rgb(${CS_ORB.colors[c.side].map(v => Math.round(v * 255)).join(',')})`);
+        const robbed = d.fightTime - c.attackedAt < 1.5;
+        const text = `${c.side === 0 ? 'Your chest' : `${CS_ORB.names[c.side]} chest`} · ${Math.floor(c.magic)} magic · ${Math.floor(c.arcane)} arcane${robbed ? ' · being robbed!' : ''}`;
+        if (tag.firstChild.textContent !== text) tag.firstChild.textContent = text;
+        tag.classList.toggle('alarm', robbed && c.side === 0);
+      });
       quizBox.classList.toggle('behind', !!d.menu && d.menu !== 'warmup');
       downBox.hidden = !out || d.downT > 1e8 && !!watched();
       if (out) {
@@ -7032,7 +7274,7 @@ function csRender(box, api) {
         spectBox.children[1].firstChild.style.width = `${Math.max(0, w.hp / w.max) * 100}%`;
       }
     }
-    if (fight || castle) {
+    if (fight || castle || orb) {
       showMyCards();
       myHp.querySelector('.cs-me-num').textContent = String(d.myHp);
       myHp.classList.toggle('low', d.myHp <= maxHp() * 0.3);

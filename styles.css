@@ -5244,3 +5244,41 @@ button.td-close {
 .cs-magic.cs-arcane.gaining { box-shadow: 0 0 0 2px rgba(189, 107, 255, 0.8), 0 0 14px rgba(189, 107, 255, 0.55); }
 #app .game button.cs-shop-item.arcane span { color: #c9a4ff; }
 #app .game button.cs-shop-item.arcane.have span { color: #a7f3a0; }
+/* Orbwars: your team's chest */
+.cs-chest-in, .cs-chest-you { margin: 0; font-size: 0.95rem; }
+.cs-chest-in { font-weight: 600; }
+.cs-chest-you { opacity: 0.8; }
+#app .game button.cs-chest-btn:disabled { opacity: 0.45; }
+.cs-pool-tag { --team: rgb(92, 194, 255); }
+.cs-arcpool-tag { --team: rgb(189, 107, 255); }
+.cs-ro-style { display: block; font-size: 0.7rem; opacity: 0.7; text-transform: capitalize; }
+/* Orbwars: the scoreboard (right, middle) */
+.cs-orb-board {
+  position: absolute;
+  right: calc(0.8rem + env(safe-area-inset-right));
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  gap: 3px;
+  min-width: 8.5rem;
+  padding: 0.35rem 0.55rem;
+  border-radius: 10px;
+  background: rgba(30, 27, 29, 0.65);
+  color: #FFFAFA;
+  font-size: 0.75rem;
+  pointer-events: none;
+  z-index: 2;
+}
+.cs-orb-board[hidden] { display: none; }
+.cs-ob-head { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.65; }
+.cs-ob-row { display: grid; grid-template-columns: 0.6rem 3.6rem 1fr; align-items: center; gap: 0.35rem; }
+.cs-ob-row.you .cs-ob-name { font-weight: 700; }
+.cs-ob-row.out { opacity: 0.4; }
+.cs-ob-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--team); }
+.cs-ob-bar { height: 5px; border-radius: 3px; background: rgba(255, 250, 250, 0.18); overflow: hidden; }
+.cs-ob-bar i { display: block; height: 100%; background: var(--team); }
+.cs-ob-left { font-variant-numeric: tabular-nums; opacity: 0.9; }
+.cs-ob-row.broken .cs-ob-left { color: #fca5a5; }
+.cs-ob-hp { display: flex; align-items: center; gap: 0.3rem; }
+.cs-ob-hp .cs-ob-bar { flex: 1; }
+.cs-ob-shield { font-size: 0.68rem; color: #8fd0ff; font-variant-numeric: tabular-nums; }
