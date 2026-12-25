@@ -2795,7 +2795,7 @@ const CS_DEFAULTS = {
   // Juggernaut: who is it ('player' or 'bot'), how many are on the regular team (you included when
   // you're on it), the juggernaut's teammates, and rounds to win.
   jug: { who: 'bot', team: 3, mates: 0, wins: 1 },
-  orb: { teams: 4, size: 2, need: 3 }, // Orbwars: how many teams (4 or 8), players on each (1 to 4), right answers to break an orb
+  orb: { teams: 4, size: 2, need: 3 }, // Orbwars: how many teams (4 or 8), players on each (1 to 4), right answers to break an orb (a wrong one counts half)
   adv: {},         // advanced bot settings, by game (see CS_BOT_PICKS)
   keys: null,       // keybinds: { action: [key, key] } (see CS_BINDS); null = the defaults
 };
@@ -3611,7 +3611,7 @@ function csRender(box, api) {
         h('p', { className: 'cs-end-note cs-orb-wip' }, 'Being built: no magic or shopping yet, so everyone has only Speed Dealer (the SMG). Break an orb by answering flash cards at it; bots break one by standing at it.'),
         h('div', { className: 'cs-stealer-set' },
           choice('Teams', [[4, '4'], [8, '8']], () => sr.teams, v => { sr.teams = v; }),
-          choice('Cards to break an orb', [[3, '3'], [5, '5']], () => sr.need, v => { sr.need = v; }),
+          choice('Right answers to break an orb (wrong ones count half)', [[3, '3'], [5, '5']], () => sr.need, v => { sr.need = v; }),
           h('label', { className: 'cs-set-row cs-count-row' }, h('span', {}, 'Players per team'), input, out)),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('play') }, 'Back'),
@@ -5118,11 +5118,11 @@ function csRender(box, api) {
     else {
       if (result) d.right++; else d.wrong++;
       if (result) quiz.stack.count++;
-      if (result && orb && quiz.stack.chest) { // (Orbwars: each right answer at another team's chest takes a share of what's in it)
-        const c = quiz.stack, k = c.magic + c.arcane < 4 ? 1 : CS_ORB.chest.steal, mg = c.magic * k, ar = c.arcane * k;
+      if (orb && quiz.stack.chest) { // (Orbwars: each right answer at another team's chest takes a share of what's in it; a wrong one, half a share)
+        const c = quiz.stack, k = (c.magic + c.arcane < 4 ? 1 : CS_ORB.chest.steal) * (result ? 1 : 0.5), mg = c.magic * k, ar = c.arcane * k;
         c.magic -= mg; c.arcane -= ar; d.magic += mg; d.arcane += ar; c.attackedAt = d.fightTime;
         news(`Stole ${[mg >= 1 ? `${Math.floor(mg)} magic` : '', ar >= 1 ? `${Math.floor(ar)} arcane` : ''].filter(Boolean).join(', ') || 'a little'}`, 'good');
-      } else if (result && orb) { quiz.stack.hurt = Math.min(1, quiz.stack.hurt + orbK(quiz.stack) / d.rules.need); quiz.stack.attackedAt = d.fightTime; } // (Orbwars: each right answer breaks a share of the orb)
+      } else if (orb && !quiz.stack.chest) { quiz.stack.hurt = Math.min(1, quiz.stack.hurt + (result ? 1 : 0.5) * orbK(quiz.stack) / d.rules.need + 1e-9); quiz.stack.attackedAt = d.fightTime; } // (Orbwars: each right answer breaks a share of the orb; a wrong one, half a share)
       if (!orb) { noise(quiz.stack, 16, 2); gStackHeard(quiz.stack); } // (shuffling cards at a stack or flag can be heard)
     }
     drawQuiz();
