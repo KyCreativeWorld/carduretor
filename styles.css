@@ -5171,3 +5171,76 @@ button.td-close {
 }
 /* Juggernaut setup: the two team sliders sit in the rows like the others. */
 .cs-jug-teams { display: contents; }
+
+/* Orbwars: each team's badge top right (crossed out once its orb is gone, faded once it's out),
+   the labels over the orbs, and team colors in the player list. */
+.cs-ability[hidden] { display: none; } /* (Orbwars: no ability or boost until you buy one) */
+.cs-steal-hud .cs-orb-pip {
+  display: inline-grid;
+  place-items: center;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  background: var(--team);
+  border-color: var(--team);
+  font-size: 0.65rem;
+  font-weight: 800;
+  color: #1e1b1d;
+}
+.cs-steal-hud .cs-orb-pip.you { box-shadow: 0 0 0 2px #FFFAFA; }
+.cs-steal-hud .cs-orb-pip.broken { background: transparent; color: var(--team); border: 2px solid var(--team); }
+.cs-steal-hud .cs-orb-pip.out { opacity: 0.3; }
+.cs-orb-tag .cs-tag-text { color: var(--team); }
+.cs-orb-tag .cs-tag-bar > div { background: var(--team); }
+.cs-orb-tag.alarm { animation: cs-orb-alarm 0.6s ease-in-out infinite alternate; }
+@keyframes cs-orb-alarm { to { transform-origin: center; filter: brightness(1.6); } }
+.cs-ro-row.team.theirs { background: color-mix(in srgb, var(--team) 18%, transparent); box-shadow: inset 3px 0 0 var(--team); }
+.cs-ro-row.team .cs-ro-team { color: var(--team); }
+.cs-ro-row.team.theirs .cs-ro-bar i { background: var(--team); }
+
+/* Orbwars: your magic (bottom right, over the ammo) and the shop (in any magic room) */
+.cs-magic {
+  position: absolute;
+  right: calc(4% + var(--hand-w) + 0.6rem);
+  bottom: calc(2.9rem + env(safe-area-inset-bottom));
+  padding: 0.25rem 0.6rem;
+  border-radius: 10px;
+  background: rgba(30, 27, 29, 0.7);
+  color: #FFFAFA;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 2;
+}
+.cs-magic[hidden] { display: none; }
+.cs-magic b { font-size: 1.15rem; color: #8fd0ff; }
+.cs-magic span { opacity: 0.7; }
+.cs-magic.gaining { box-shadow: 0 0 0 2px rgba(92, 194, 255, 0.75), 0 0 14px rgba(92, 194, 255, 0.55); }
+.cs-quiz.cs-shop { width: min(94%, 620px); max-height: calc(100% - 7rem); border-color: rgba(92, 194, 255, 0.7); }
+.cs-shop-group h4 { margin: 0.2rem 0 0.3rem; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7; }
+.cs-shop-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.35rem; }
+#app .game button.cs-shop-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  height: auto;
+  min-height: 2.2rem;
+  padding: 0.3rem 0.55rem;
+  text-align: left;
+  border-radius: 8px;
+  background: #4d464a;
+  color: #FFFAFA;
+  border: 2px solid transparent;
+}
+#app .game button.cs-shop-item b { font-size: 0.85rem; font-weight: 600; }
+#app .game button.cs-shop-item span { font-size: 0.8rem; color: #8fd0ff; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#app .game button.cs-shop-item:disabled { opacity: 0.45; }
+#app .game button.cs-shop-item.have { opacity: 1; border-color: rgba(111, 207, 106, 0.7); }
+#app .game button.cs-shop-item.have span { color: #a7f3a0; }
+/* Orbwars: arcane magic (over your magic) and powers in the shop */
+.cs-magic.cs-arcane { bottom: calc(4.9rem + env(safe-area-inset-bottom)); }
+.cs-magic.cs-arcane b { color: #c9a4ff; }
+.cs-magic.cs-arcane.gaining { box-shadow: 0 0 0 2px rgba(189, 107, 255, 0.8), 0 0 14px rgba(189, 107, 255, 0.55); }
+#app .game button.cs-shop-item.arcane span { color: #c9a4ff; }
+#app .game button.cs-shop-item.arcane.have span { color: #a7f3a0; }

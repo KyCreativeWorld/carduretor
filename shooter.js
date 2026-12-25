@@ -118,7 +118,7 @@ const CS_CB = {
   lob: 17, lobUp: 4, gravity: 20, fly: 40, // m/s: lobbed throws (plus some upward) and straight ones (Card Burst's: burst.lob, farther)
   burst: { radius: 7, max: 45, min: 15, fuse: 0.5, push: 10, lob: 24 },
   spread: { cards: 7, cone: 0.13, damage: 14, head: 18 },
-  wall: { width: 4.2, height: 3.15, thick: 0.25, time: 5, range: 20, reach: 14, near: 2, fallback: 4 }, // (yours goes where you look, up to `reach` m, at least `near` m off; looking farther, `fallback` m ahead) // (time: how long a bot's stands; yours stays until you take it back)
+  wall: { width: 4.2, height: 3.15, thick: 0.5, time: 5, range: 20, reach: 14, near: 2, fallback: 4 }, // (yours goes where you look, up to `reach` m, at least `near` m off; looking farther, `fallback` m ahead) // (time: how long a bot's stands; yours stays until you take it back)
   glare: { radius: 22, time: 2.5, speed: 24, fuse: 0.7 }, // (it flies out at `speed` and goes off after `fuse` s, or sooner on what it hits)
   sticky: { fuse: 0.35, arm: 0.5, trigger: 2.5, life: 25, damage: 50, splash: 20, radius: 3 }, // (fuse: from tripping to popping; a mine waits up to `life` s; whoever trips it is in its reach)
   smoke: { radius: 3.5, time: 6 },
@@ -244,7 +244,8 @@ const csLow = b => ((b && b.low) || 0) * CS_BOT_CROUCH * csSize(b);
 const csEyeY = b => 1.7 * csSize(b) - csLow(b); // a bot's eyes, above its feet
 // Movement, shared by the player and the enemy. Gravity is strong so jumps are quick and
 // snappy (a jump lasts about 0.65 s).
-const CS_WALK = 8, CS_JUMP = 8.6, CS_GRAVITY = 26; // (a jump, or a double jump's second, rises about 1.4 m: one block, CS_BLOCK, is an easy jump up)
+const CS_WALK = 8, CS_JUMP = 8.6, CS_GRAVITY = 26; // (a jump rises about 1.4 m: one block, CS_BLOCK, is an easy jump up)
+const CS_DOUBLE_JUMP = 10.5; // a double jump's second rises about 2.1 m: from the top of the first, about 3.5 m, so a Card Wall (3.15 m) is an easy hop
 const CS_DOUBLE_FAST = 1.2; // Double Jump: you move this much faster (on foot and in the air)
 const CS_STRAFE = 0.85; // moving sideways is a bit slower than forward and back
 // Crouching (C while standing still) and sliding (C while moving). A slide shoots you along the
@@ -332,7 +333,8 @@ function csCrates(box, color, x, y, z, sh) {
   if (sh.small) box(x - 0.45, y + B, z - 0.45, x + 0.45, y + B + 0.9, z + 0.45, color(), 1);
 }
 
-function csWorld(accent, { dummy = true, mode = null } = {}) {
+function csWorld(accent, { dummy = true, mode = null, rules = null } = {}) {
+  if (mode === 'orb') return csOrbWorld(rules && rules.teams === 8 ? 8 : 4);
   if (mode === 'stealer' || mode === 'capture' || mode === 'tdm') return csStealerWorld(accent, mode);
   if (mode === 'fight') return csDuelWorld(accent);
   let seed = 7;
@@ -715,6 +717,217 @@ function csStealerWorld(accent, mode = 'stealer') {
 }
 
 // =====================================================================
+// Orbwars' map
+// =====================================================================
+
+// Orbwars: 4 or 8 teams, each with a base on its own floating island and an orb to guard. The
+// islands float high up (y), with open sky far below: falling under `fall` knocks you out. Team 0
+// is yours. Magic is gathered in each base's magic room, arcane magic in the arcane room on the
+// island in the middle.
+const CS_ORB = {
+  y: 40, fall: 26,
+  colors: [[0.30, 0.78, 0.40], [0.88, 0.30, 0.30], [0.32, 0.53, 0.92], [0.93, 0.78, 0.25], [0.93, 0.53, 0.22], [0.22, 0.76, 0.73], [0.88, 0.40, 0.72], [0.85, 0.84, 0.86]],
+  names: ['Green', 'Red', 'Blue', 'Yellow', 'Orange', 'Teal', 'Pink', 'White'],
+  magic: [0.36, 0.76, 1.0], arcane: [0.74, 0.42, 1.0],
+  reach: 3.2,     // how near an orb you must be to break it (answering cards, or for a bot, standing there)
+  take: 14,       // seconds one bot standing at an orb (with none of its team there) takes to break it
+  gain: 5,        // magic a second, standing in any base's magic room
+  arcaneGain: 2,  // arcane magic a second, standing in the arcane room in the middle
+};
+// Orbwars' shop (open in any magic room): what each weapon, movement ability and combat boost
+// costs in magic. Knocked out, you lose what you bought (back to the free SMG); unspent magic stays.
+const CS_ORB_PRICES = {
+  klass: { speed: 0, poker: 40, pickup: 40, deliberate: 50, quads: 50, counter: 60, heavy: 70 },
+  ability: { dash: 40, double: 45, magic: 50 },
+  combat: { spread: 30, smoke: 30, sticky: 35, glare: 35, radar: 35, burst: 40, wall: 40, heal: 45, hurricane: 50 },
+  // Powers cost arcane magic (gathered in the arcane room, spent in a magic room). They stack (each
+  // once) and stay after a knockout; unspent arcane goes to whoever knocked you out.
+  power: { shark: 40, sharp: 40, thick: 40, hands: 40, quiet: 40 },
+};
+
+// The orb's gem, around its middle (drawn spinning, in its team's color).
+const CS_ORB_GEM = [[-0.55, -0.55, -0.55, 0.55, 0.55, 0.55], [-0.85, -0.2, -0.25, 0.85, 0.2, 0.25], [-0.25, -0.2, -0.85, 0.25, 0.2, 0.85], [-0.3, 0.55, -0.3, 0.3, 0.95, 0.3]];
+// Where everything goes, for `teams` (4 or 8) teams. The map is a square: the middle island (half
+// size C) with the arcane room, then a square middle ring (its middle line R1 out, RW to each side)
+// joined to it by a bridge on each side, then the bases' islands (half size BH) R2 out, each joined
+// to the ring by a bridge straight in. With 4 teams there's a base on each side; with 8, two on
+// each side, S to either side of its middle. Neighboring bases are joined by stepping stones.
+// Each base: c (its middle), o (the way out from the map's middle), t (along its side),
+// L(u, v) (a spot u along t and v out along o, from c, in the world), spawns, orb, magic room.
+function csOrbLayout(teams = 4) {
+  const eight = teams === 8;
+  const C = 16, R1 = eight ? 46 : 36, RW = 3.5, R2 = eight ? 86 : 72, BH = 14, S = eight ? 30 : 0;
+  const sides = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // (north first, then clockwise)
+  const bases = [];
+  for (const [ox, oz] of sides) {
+    const tx = -oz, tz = ox;
+    for (const off of eight ? [-S, S] : [0]) {
+      const c = { x: ox * R2 + tx * off, z: oz * R2 + tz * off };
+      const L = (u, v) => ({ x: c.x + tx * u + ox * v, z: c.z + tz * u + oz * v });
+      bases.push({ c, o: { x: ox, z: oz }, t: { x: tx, z: tz }, off, L });
+    }
+  }
+  // Clockwise order around the map (so each base's neighbors are the ones next to it in the list).
+  bases.sort((a, b) => Math.atan2(a.c.x, -a.c.z) - Math.atan2(b.c.x, -b.c.z));
+  const Y = CS_ORB.y;
+  bases.forEach((b, i) => {
+    b.team = i; b.color = CS_ORB.colors[i];
+    const yaw = (x, z) => Math.atan2(-x, z); // (facing the map's middle from x, z)
+    b.spawns = [[-2.5, -1.5], [2.5, -1.5], [-2.5, 3.5], [2.5, 3.5]].map(([u, v]) => { const at = b.L(u, v); return { x: at.x, y: Y, z: at.z, yaw: yaw(at.x, at.z) }; });
+    const o = b.L(0, 1); b.orb = { x: o.x, y: Y + 1.65, z: o.z };
+  });
+  return { teams, eight, C, R1, RW, R2, BH, S, Y, bases, size: R2 + BH + 14 };
+}
+
+// The map itself (boxes, like the other maps). Each base is a small fort in its team's color: a
+// doorway toward the middle and one on each side, the orb on a dais in the yard, and the magic room
+// at the back (roofed, with a glowing floor). The arcane room in the middle glows purple. Floating
+// rocks: stepping stones between neighbors (a plain jump apart), and some only a movement ability
+// gets to: perches over the middle bridges and behind each base (too high for a double jump:
+// Dash or Magic Jump), perches beside each base's bridge (the same), and rocks from the ring to
+// the middle island beside its bridges (too high for a plain jump: any ability).
+function csOrbWorld(teams = 4) {
+  const Lay = csOrbLayout(teams), { C, R1, RW, R2, BH, Y, bases } = Lay;
+  const solids = [], deco = [];
+  const box = (x0, y0, z0, x1, y1, z1, color, kind, extra) => {
+    const b = { x0: Math.min(x0, x1), y0, z0: Math.min(z0, z1), x1: Math.max(x0, x1), y1, z1: Math.max(z0, z1), color, kind, ...extra };
+    solids.push(b); return b;
+  };
+  const mixc = (a, b, k) => a.map((v, i) => v * (1 - k) + b[i] * k);
+  const grass = [0.42, 0.56, 0.32], rock = [0.45, 0.41, 0.38], dark = [0.36, 0.33, 0.31], wood = [0.55, 0.40, 0.25], stone = [0.62, 0.60, 0.57];
+  const arcStone = [0.44, 0.36, 0.54];
+  // A floating island over x0..x1, z0..z1 with its top at `top`: grass on rock, narrowing below.
+  const island = (x0, z0, x1, z1, top = Y, deep = 12, rockTop = false) => {
+    if (rockTop) box(x0, top - 0.5, z0, x1, top, z1, rock, 15);
+    else box(x0, top - 0.5, z0, x1, top, z1, grass, 7);
+    const w = Math.abs(x1 - x0), d = Math.abs(z1 - z0), cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    const layers = [[0, 0.25, 0], [0.25, 0.5, 0.18], [0.5, 0.75, 0.38], [0.75, 1, 0.6]];
+    for (const [a, b, k] of layers) {
+      const hw = Math.max(0.4, w / 2 * (1 - k)), hd = Math.max(0.4, d / 2 * (1 - k));
+      box(cx - hw, top - 0.5 - deep * b + 0.01, cz - hd, cx + hw, top - 0.5 - deep * a, cz + hd, k > 0.5 ? dark : rock, 15);
+    }
+  };
+  // A rock (a small island) w by w, its top at `top`.
+  const floater = (x, z, w, top) => island(x - w / 2, z - w / 2, x + w / 2, z + w / 2, top, Math.max(3, w * 1.3), true);
+  // A bridge: planks 0.5 m thick on two beams.
+  const bridge = (x0, z0, x1, z1) => {
+    box(x0, Y - 0.5, z0, x1, Y, z1, wood, 8);
+    const alongX = Math.abs(x1 - x0) > Math.abs(z1 - z0);
+    const lo = alongX ? Math.min(z0, z1) : Math.min(x0, x1), hi = alongX ? Math.max(z0, z1) : Math.max(x0, x1);
+    for (const at of [lo + 0.4, hi - 0.4]) {
+      if (alongX) box(x0, Y - 1.1, at - 0.25, x1, Y - 0.5, at + 0.25, dark, 8);
+      else box(at - 0.25, Y - 1.1, z0, at + 0.25, Y - 0.5, z1, dark, 8);
+    }
+  };
+  // Cover: a stack of crates (standard blocks) or a boulder.
+  const crateC = () => [0.66, 0.50, 0.32];
+  const crates = (x, z, sh) => csCrates(box, crateC, x, Y, z, sh);
+  const boulder = (x, z, w, hgt) => { box(x - w / 2, Y, z - w / 2, x + w / 2, Y + hgt, z + w / 2, rock, 15); box(x - w / 2 + 0.3, Y + hgt, z - w / 2 + 0.3, x + w / 2 - 0.3, Y + hgt + 0.4, z + w / 2 - 0.3, rock, 15); };
+
+  // The middle island and the arcane room: purple stone, a doorway on each side, a roof with a
+  // crystal on it, and a glowing floor.
+  island(-C, -C, C, C, Y, 16);
+  const AR = 6, AH = 5, door = 1.5, tw = 0.8;
+  for (const [ox, oz] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    const tx = -oz, tz = ox;
+    for (const [u0, u1] of [[-AR, -door], [door, AR]]) {
+      const a = { x: tx * u0 + ox * AR, z: tz * u0 + oz * AR }, b = { x: tx * u1 + ox * (AR - tw), z: tz * u1 + oz * (AR - tw) };
+      box(a.x, Y, a.z, b.x, Y + AH, b.z, arcStone, 6);
+    }
+    const a = { x: tx * -door + ox * AR, z: tz * -door + oz * AR }, b = { x: tx * door + ox * (AR - tw), z: tz * door + oz * (AR - tw) };
+    box(a.x, Y + 3.2, a.z, b.x, Y + AH, b.z, arcStone, 6); // (over the doorway)
+  }
+  box(-AR - 0.4, Y + AH, -AR - 0.4, AR + 0.4, Y + AH + 0.5, AR + 0.4, arcStone, 6);
+  box(-0.6, Y + AH + 0.5, -0.6, 0.6, Y + AH + 3.5, 0.6, CS_ORB.arcane, 14);
+  box(-1.1, Y + AH + 1.4, -0.3, 1.1, Y + AH + 2.4, 0.3, CS_ORB.arcane, 14);
+  box(-0.3, Y + AH + 1.4, -1.1, 0.3, Y + AH + 2.4, 1.1, CS_ORB.arcane, 14);
+  const arcane = { x0: -AR + tw + 0.3, z0: -AR + tw + 0.3, x1: AR - tw - 0.3, z1: AR - tw - 0.3 };
+  box(arcane.x0, Y, arcane.z0, arcane.x1, Y + 0.05, arcane.z1, CS_ORB.arcane, 14, { pad: 'arcane' });
+  // Cover around it.
+  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) { boulder(sx * 11, sz * 11, 2.2, 1.6); crates(sx * 11, sz * 6.5, { w: 1, d: 1, h: 1 }); crates(sx * 6.5, sz * 11, { w: 1, d: 1, h: 1 }); }
+
+  // The middle ring, and the bridges to it from the middle island.
+  const Ro = R1 + RW, Ri = R1 - RW;
+  island(-Ro, -Ro, Ro, -Ri, Y, 7); island(-Ro, Ri, Ro, Ro, Y, 7);
+  island(-Ro, -Ri, -Ri, Ri, Y, 7); island(Ri, -Ri, Ro, Ri, Y, 7);
+  bridge(-2, -Ri, 2, -C); bridge(-2, C, 2, Ri); bridge(-Ri, -2, -C, 2); bridge(C, -2, Ri, 2);
+  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    boulder(sx * R1, sz * R1, 2.4, 1.8);
+    crates(sx * R1, sz * (R1 * 0.55), { w: 1, d: 1, h: 2 }); crates(sx * (R1 * 0.55), sz * R1, { w: 1, d: 1, h: 2 });
+  }
+
+  // The bases.
+  const perches = [];
+  bases.forEach(b => {
+    const { L, color } = b;
+    const R = (u0, v0, u1, v1) => { const a = L(u0, v0), c = L(u1, v1); return [a.x, a.z, c.x, c.z]; };
+    const at = (u0, v0, u1, v1, y0, y1, col, kind, extra) => { const [x0, z0, x1, z1] = R(u0, v0, u1, v1); return box(x0, y0, z0, x1, y1, z1, col, kind, extra); };
+    { const [x0, z0, x1, z1] = R(-BH, -BH, BH, BH); island(x0, z0, x1, z1, Y, 14); }
+    // The bridge in to the ring.
+    const inner = R2 - Ro; // (from the island's middle in to the ring's outer edge)
+    { const [x0, z0, x1, z1] = R(-2, -BH, 2, -inner); bridge(x0, z0, x1, z1); }
+    // The fort: walls 4.5 m high (three blocks), 1 m thick.
+    const wallC = mixc(stone, color, 0.45), H = 4.5, V0 = -7, V1 = 11, U = 9;
+    at(-U, V0, -2, V0 + 1, Y, Y + H, wallC, 6); at(2, V0, U, V0 + 1, Y, Y + H, wallC, 6); at(-2, V0, 2, V0 + 1, Y + 3.2, Y + H, wallC, 6); // (in toward the middle, a doorway 4 m wide)
+    at(-U, V1 - 1, U, V1, Y, Y + H, wallC, 6); // (the back)
+    for (const s of [-1, 1]) { // (the sides, each with a doorway 3 m wide)
+      at(s * U, V0, s * (U - 1), -3, Y, Y + H, wallC, 6); at(s * U, 0, s * (U - 1), V1, Y, Y + H, wallC, 6); at(s * U, -3, s * (U - 1), 0, Y + 3.2, Y + H, wallC, 6);
+    }
+    for (let u = -U; u < U; u += 3) at(u, V0, u + 1.5, V0 + 1, Y + H, Y + H + 0.6, wallC, 6); // (battlements along the front)
+    // The magic room, at the back: a wall with a doorway, a roof, a glowing floor.
+    at(-(U - 1), 4.4, -1.5, 5, Y, Y + H - 0.6, wallC, 6); at(1.5, 4.4, U - 1, 5, Y, Y + H - 0.6, wallC, 6); at(-1.5, 4.4, 1.5, 5, Y + 3.2, Y + H - 0.6, wallC, 6);
+    at(-U, 4.4, U, V1, Y + H - 0.6, Y + H - 0.2, wallC, 6);
+    const pad = at(-(U - 1.4), 5.4, U - 1.4, V1 - 1.4, Y, Y + 0.05, CS_ORB.magic, 14, { pad: 'magic', team: b.team });
+    b.magic = { x0: pad.x0, z0: pad.z0, x1: pad.x1, z1: pad.z1 };
+    // The orb, on a dais in the yard: a gem in the team's color (solid, but drawn on its own, spinning:
+    // see CS_ORB_GEM; taken away when it's broken).
+    at(-1.6, -0.6, 1.6, 2.6, Y, Y + 0.35, wallC, 6);
+    at(-0.25, 0.75, 0.25, 1.25, Y + 0.35, Y + 1.1, wallC, 6);
+    const o = b.orb;
+    box(o.x - 0.55, Y + 1.1, o.z - 0.55, o.x + 0.55, Y + 2.2, o.z + 0.55, color, 14, { orb: b.team, hidden: true });
+    box(o.x - 0.85, Y + 1.45, o.z - 0.25, o.x + 0.85, Y + 1.85, o.z + 0.25, color, 14, { orb: b.team, hidden: true });
+    box(o.x - 0.25, Y + 1.45, o.z - 0.85, o.x + 0.25, Y + 1.85, o.z + 0.85, color, 14, { orb: b.team, hidden: true });
+    box(o.x - 0.3, Y + 2.2, o.z - 0.3, o.x + 0.3, Y + 2.6, o.z + 0.3, color, 14, { orb: b.team, hidden: true });
+    // Cover outside the fort, by the bridge.
+    { const c1 = L(-6, -11), c2 = L(6, -11); crates(c1.x, c1.z, { w: 1, d: 1, h: 2 }); crates(c2.x, c2.z, { w: 2, d: 1, h: 1 }); }
+    // A perch behind the base, over its back wall (Dash or Magic Jump).
+    { const pc = L(0, BH + 6.5); perches.push({ x: pc.x, y: Y + 4.5, z: pc.z, side: b.team }); floater(pc.x, pc.z, 4, Y + 4.5); }
+    // A perch beside the bridge in to the ring (Dash or Magic Jump).
+    { const m = L(-10, -(BH + inner) / 2); perches.push({ x: m.x, y: Y + 3.2, z: m.z, side: b.team }); floater(m.x, m.z, 3, Y + 3.2); }
+  });
+
+  // Perches over the middle bridges (Dash or Magic Jump).
+  [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([ox, oz], i) => {
+    const s = i % 2 ? 1 : -1, m = (C + Ri) / 2, side = 6.5 * s;
+    floater(ox * m + -oz * side, oz * m + ox * side, 4, Y + 5);
+    perches.push({ x: ox * m + -oz * side, y: Y + 5, z: oz * m + ox * side, side: null });
+  });
+  // A way across from the ring to the middle island beside each middle bridge, past the choke point
+  // (any ability): rocks a little too high for a plain jump (1.4 m), 3 m wide and about 7 m apart.
+  [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([ox, oz], i) => {
+    const side = (i % 2 ? -1 : 1) * 10, n = Lay.eight ? 2 : 1;
+    for (let k = 1; k <= n; k++) { const f = C + (Ri - C) * k / (n + 1); floater(ox * f + -oz * side, oz * f + ox * side, 3, Y + 1.7); }
+  });
+  // Stepping stones from each base to the next one around (a plain jump apart, gently up and down).
+  const inIsland = (b, x, z) => Math.abs((x - b.c.x) * b.t.x + (z - b.c.z) * b.t.z) < BH + 0.2 && Math.abs((x - b.c.x) * b.o.x + (z - b.c.z) * b.o.z) < BH + 0.2;
+  bases.forEach((b1, i) => {
+    const b2 = bases[(i + 1) % bases.length];
+    const th1 = Math.atan2(b1.c.z, b1.c.x), r1 = Math.hypot(b1.c.x, b1.c.z), r2 = Math.hypot(b2.c.x, b2.c.z);
+    let dth = Math.atan2(b2.c.z, b2.c.x) - th1; while (dth > Math.PI) dth -= 2 * Math.PI; while (dth < -Math.PI) dth += 2 * Math.PI;
+    const P = t => { const r = r1 + (r2 - r1) * t, a = th1 + dth * t; return { x: Math.cos(a) * r, z: Math.sin(a) * r }; };
+    const pts = []; let len = 0, prev = P(0);
+    for (let k = 0; k <= 400; k++) { const q = P(k / 400); len += Math.hypot(q.x - prev.x, q.z - prev.z); prev = q; pts.push({ ...q, s: len }); }
+    const out = pts.filter(q => !inIsland(b1, q.x, q.z) && !inIsland(b2, q.x, q.z));
+    const s0 = out[0].s, s1 = out[out.length - 1].s, n = Math.max(1, Math.round((s1 - s0) / 4.8) - 1), step = (s1 - s0) / (n + 1);
+    for (let j = 1; j <= n; j++) {
+      const want = s0 + step * j, q = pts.reduce((a, c) => (Math.abs(c.s - want) < Math.abs(a.s - want) ? c : a));
+      floater(q.x, q.z, 3, Y - 0.2 + 1.2 * Math.sin(Math.PI * j / (n + 1)));
+    }
+  });
+  return Object.assign(solids, { size: Lay.size, deco, ladders: [], void: true, layout: Lay, arcane, perches });
+}
+
+// =====================================================================
 // Finding the way (Card Stealer's enemies)
 // =====================================================================
 
@@ -722,6 +935,24 @@ function csStealerWorld(accent, mode = 'stealer') {
 // it that it can walk (or drop) to, and ladder feet joined to their tops. `team` says which spawn
 // room barriers let it through. Built once per round.
 const CS_NAV_R = 0.45; // a little wider than a body, so routes keep off walls
+// Jumps across a gap (Orbwars' rocks), d m across and rising dh m (falling, if less than 0): who
+// can make one, as bits: 1 anyone (a plain jump at a walk), 2 Double Jump (the second at the top of
+// the first), 4 Dash (a jump, then a dash toward the far side at its top), 8 Magic Jump (thrown up
+// to about 6 m and across). With some room to spare; a player can do as much with each.
+const CS_LEAP_ANY = 1, CS_LEAP_BITS = { double: 2, dash: 4, magic: 8 };
+function csLeapMask(d, dh) {
+  const g = CS_GRAVITY, ya = CS_JUMP * CS_JUMP / (2 * g), ta = CS_JUMP / g;
+  const down = (vy, y0) => { const q = vy * vy - 2 * g * (dh - y0); return q < 0 ? null : (vy + Math.sqrt(q)) / g; }; // (time to come down to dh, from y0 going up at vy)
+  let m = 0;
+  const t1 = down(CS_JUMP, 0);
+  if (t1 && dh < ya - 0.3 && d <= CS_WALK * t1 * 0.8) m |= 1;
+  const t2 = down(CS_DOUBLE_JUMP, ya);
+  if (t2 && dh < ya + CS_DOUBLE_JUMP * CS_DOUBLE_JUMP / (2 * g) - 0.25 && d <= CS_WALK * CS_DOUBLE_FAST * (ta + t2) * 0.85) m |= 2; // (Double Jump: 20% faster)
+  const rise = Math.max(0, dh - ya + 0.8), dash = CS_DASH_SPEED * CS_DASH_S;
+  if (rise < dash * 0.85 && d <= Math.sqrt(dash * dash - rise * rise) + CS_WALK * ta + 2) m |= 4;
+  if (dh <= 5.1 && d <= 11) m |= 8;
+  return m;
+}
 function csNavBuild(solids, team, size = 1) { // (size: a juggernaut's, CS_JUG.size, needs more room)
   const big = size > 1, A = solids.size, R = big ? CS_JUG.radius + 0.06 : CS_NAV_R, Ai = Math.floor(A - R), N = 2 * Ai + 1, H = CS_EYE * size + 0.1, STEP = CS_STEP * size; // (spots on every whole meter a body fits in, even when the map's size isn't whole)
   const boxes = solids.filter(b => b.pass !== team);
@@ -735,7 +966,10 @@ function csNavBuild(solids, team, size = 1) { // (size: a juggernaut's, CS_JUG.s
   const hits = (b, x, z) => x + R > b.x0 && x - R < b.x1 && z + R > b.z0 && z - R < b.z1;
   // The floor under a body at (x, z) with its feet at (or falling from) y; whether it's blocked
   // there. (`list` is near(x, z).)
-  const floorAt = (x, z, y, list = near(x, z)) => { let f = 0; for (const b of list) if (b.y1 <= y + STEP && b.y1 > f && hits(b, x, z)) f = b.y1; return f; };
+  const low = solids.void ? -Infinity : 0; // (Orbwars: no ground under the islands)
+  // (Orbwars: a spot stands on what a real body would, so no route walks over a gap it would fall through.)
+  const RF = solids.void ? CS_RADIUS - 0.05 : R, stands = (b, x, z) => x + RF > b.x0 && x - RF < b.x1 && z + RF > b.z0 && z - RF < b.z1;
+  const floorAt = (x, z, y, list = near(x, z)) => { let f = low; for (const b of list) if (b.y1 <= y + STEP && b.y1 > f && stands(b, x, z)) f = b.y1; return f; };
   const blocked = (x, z, y, list = near(x, z)) => { for (const b of list) if (b.y1 > y + STEP && b.y0 < y + H && hits(b, x, z)) return true; return false; };
   // Walk straight from (x0, y0, z0) to (x1, z1), stepping up and dropping down as csMove does:
   // the height it ends at, or null if something is in the way.
@@ -746,6 +980,7 @@ function csNavBuild(solids, team, size = 1) { // (size: a juggernaut's, CS_JUG.s
       const x = x0 + (x1 - x0) * i / n, z = z0 + (z1 - z0) * i / n, list = near(x, z);
       if (blocked(x, z, y, list)) return null;
       y = floorAt(x, z, y, list);
+      if (y === -Infinity) return null; // (off an island's edge)
     }
     return y;
   };
@@ -753,7 +988,7 @@ function csNavBuild(solids, team, size = 1) { // (size: a juggernaut's, CS_JUG.s
   for (let i = 0; i < N; i++) {
     for (let j = 0; j < N; j++) {
       const x = i - Ai, z = j - Ai, here = [];
-      const ys = new Set([0]);
+      const ys = new Set(solids.void ? [] : [0]);
       for (const b of near(x, z)) if (hits(b, x, z)) ys.add(b.y1);
       for (const y of ys) {
         if (Math.abs(floorAt(x, z, y) - y) > 1e-6 || blocked(x, z, y) || here.some(k => nodes[k].y === y)) continue;
@@ -783,6 +1018,51 @@ function csNavBuild(solids, team, size = 1) { // (size: a juggernaut's, CS_JUG.s
     const foot = pick(L.fx + L.nx, L.fz + L.nz, L.y0), top = pick(L.fx - L.nx, L.fz - L.nz, L.top);
     if (foot >= 0 && top >= 0 && Math.abs(nodes[top].y - L.top) < 0.5) nodes[foot].edges.push([top, (L.top - L.y0) * 1.3 + 1, true]);
   }
+  // Jumps (Orbwars): from the edge of each island or rock to the nearest spot on each other one
+  // (not joined to it by walking) that some jump can reach, clear of anything overhead. Edges carry
+  // who can make them (csLeapMask's bits) as a fourth value.
+  if (solids.void && !big) {
+    const comp = new Int32Array(nodes.length).fill(-1), back = nodes.map(() => []);
+    nodes.forEach((n, k) => { for (const [t] of n.edges) back[t].push(k); });
+    let nc = 0;
+    for (let s0 = 0; s0 < nodes.length; s0++) {
+      if (comp[s0] >= 0) continue;
+      const q = [s0]; comp[s0] = nc;
+      while (q.length) { const k = q.pop(); for (const t of nodes[k].edges.map(e => e[0]).concat(back[k])) if (comp[t] < 0) { comp[t] = nc; q.push(t); } }
+      nc++;
+    }
+    const JR = 11;
+    const solidUnder = n => near(n.x, n.z).some(b => Math.abs(b.y1 - n.y) < 0.01 && n.x > b.x0 + 0.4 && n.x < b.x1 - 0.4 && n.z > b.z0 + 0.4 && n.z < b.z1 - 0.4);
+    const clear = (a, b, top) => {
+      const pts = [[a.x, a.y + 1, a.z], [(a.x + b.x) / 2, top, (a.z + b.z) / 2], [b.x, b.y + 1, b.z]];
+      for (let i = 0; i < 2; i++) {
+        const o = pts[i], v = CS_VEC.add(pts[i + 1], o, -1), len = Math.hypot(...v);
+        if (len > 0.01 && csRay(o, CS_VEC.norm(v), boxes).t < len) return false;
+      }
+      return true;
+    };
+    nodes.forEach((a, ka) => {
+      if (a.edges.length >= 8) return; // (only from an edge)
+      const best = new Map(); // other island -> [spot, cost, mask]
+      for (let dx = -JR; dx <= JR; dx++) for (let dz = -JR; dz <= JR; dz++) {
+        const d = Math.hypot(dx, dz);
+        if (d > JR || d < 1.5) continue;
+        for (const kb of col(a.x + dx, a.z + dz)) {
+          if (comp[kb] === comp[ka]) continue;
+          const b = nodes[kb];
+          if (!solidUnder(b)) continue; // (a landing well inside a top, not on its corner)
+          const m = csLeapMask(d, b.y - a.y);
+          if (!m) continue;
+          const cost = d + (m & CS_LEAP_ANY ? 0.3 : 5), cur = best.get(comp[kb]);
+          if (!cur || cost < cur[1]) best.set(comp[kb], [kb, cost, m]);
+        }
+      }
+      for (const [kb, cost, m] of best.values()) {
+        const b = nodes[kb];
+        if (clear(a, b, Math.max(a.y, b.y) + 1.8)) a.edges.push([kb, cost, false, m]);
+      }
+    });
+  }
   return { nodes, col, march, size: A };
 }
 
@@ -810,9 +1090,9 @@ function csNavNearest(nav, { x, y, z }) {
 
 // The cheapest way from spot a to spot b (A*): { path: [spots], climb: [whether each is reached
 // by a ladder] }, or null.
-function csNavPath(nav, a, b) {
+function csNavPath(nav, a, b, can = CS_LEAP_ANY) { // (can: the jumps (csLeapMask's bits) the body can make)
   const { nodes } = nav, n = nodes.length, goal = nodes[b];
-  const g = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), up = new Uint8Array(n), done = new Uint8Array(n);
+  const g = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), up = new Uint8Array(n), done = new Uint8Array(n), leap = new Uint8Array(n);
   const heap = []; // [f, k], smallest f first
   const push = item => {
     heap.push(item);
@@ -840,15 +1120,17 @@ function csNavPath(nav, a, b) {
     if (done[k]) continue;
     done[k] = 1;
     if (k === b) break;
-    for (const [to, cost, climb] of nodes[k].edges) {
+    for (const [to, cost, climb, need] of nodes[k].edges) {
+      if (need && !(need & can)) continue;
       const c = g[k] + cost;
-      if (c < g[to]) { g[to] = c; prev[to] = k; up[to] = climb ? 1 : 0; push([c + guess(to), to]); }
+      if (c < g[to]) { g[to] = c; prev[to] = k; up[to] = climb ? 1 : 0; leap[to] = need ? need & can : 0; push([c + guess(to), to]); }
     }
   }
   if (!done[b]) return null;
-  const path = [], climb = [];
-  for (let k = b; k >= 0; k = prev[k]) { path.push(k); climb.push(!!up[k]); if (k === a) break; }
-  return { path: path.reverse(), climb: climb.reverse() };
+  const path = [], climb = [], jump = [];
+  const kind = m => !m ? '' : m & CS_LEAP_ANY ? 'jump' : m & 2 ? 'double' : m & 4 ? 'dash' : 'magic';
+  for (let k = b; k >= 0; k = prev[k]) { path.push(k); climb.push(!!up[k]); jump.push(kind(leap[k])); if (k === a) break; }
+  return { path: path.reverse(), climb: climb.reverse(), jump: jump.reverse() };
 }
 
 // Every spot reachable from `from`, but for those `skip(spot)` leaves out.
@@ -870,9 +1152,11 @@ function csNavReach(nav, from, skip = () => false) {
 // Kept on e.route. Straight at the target when there is no route.
 function csNavSteer(nav, e, target) {
   let r = e.route;
-  if (!r || r.again || e.clock - r.at > 3 || Math.hypot(r.tx - target.x, r.tz - target.z) > 2.5 || Math.abs(r.ty - target.y) > 1.5) {
+  const can = CS_LEAP_ANY | (CS_LEAP_BITS[e.ability] || 0); // (the jumps it can make: a plain one, and with its ability)
+  if (!r || r.again || r.can !== can || e.clock - r.at > 3 || Math.hypot(r.tx - target.x, r.tz - target.z) > 2.5 || Math.abs(r.ty - target.y) > 1.5) {
+    if (r && e.leap) return { x: e.leap.x, y: e.leap.y, z: e.leap.z }; // (mid jump: finish it first)
     const a = csNavNearest(nav, e), b = csNavNearest(nav, target);
-    r = e.route = { found: a >= 0 && b >= 0 ? csNavPath(nav, a, b) : null, i: 0, at: e.clock, tx: target.x, ty: target.y, tz: target.z, cut: true };
+    r = e.route = { found: a >= 0 && b >= 0 ? csNavPath(nav, a, b, can) : null, i: 0, at: e.clock, tx: target.x, ty: target.y, tz: target.z, cut: true, can };
   }
   const f = r.found;
   if (!f) return target;
@@ -882,7 +1166,7 @@ function csNavSteer(nav, e, target) {
   while (r.i < f.path.length && Math.hypot(spot(r.i).x - e.x, spot(r.i).z - e.z) < 0.7 && Math.abs(spot(r.i).y - e.y) < 1.2) { r.i++; r.cut = true; }
   if (r.cut && e.ground) {
     r.cut = false;
-    for (let k = 0; k < 8 && r.i + 1 < f.path.length && !f.climb[r.i + 1]; k++) {
+    for (let k = 0; k < 8 && r.i + 1 < f.path.length && !f.climb[r.i + 1] && !(f.jump && f.jump[r.i + 1]); k++) {
       const next = spot(r.i + 1);
       if (Math.abs(next.y - e.y) > 0.3) break;
       const y = nav.march(e.x, e.y, e.z, next.x, next.z);
@@ -891,8 +1175,10 @@ function csNavSteer(nav, e, target) {
     }
   }
   if (r.i >= f.path.length) return target;
-  const w = spot(r.i);
-  if (e.ground && w.y > e.y + 1.2 && !f.climb[r.i]) r.again = true; // fell off its route: find a new one
+  const w = spot(r.i), jump = f.jump && f.jump[r.i];
+  // At the edge before a jump on its route: csStepEnemy makes it (e.leapTo).
+  if (jump && r.i > 0) { const from = spot(r.i - 1); if (e.ground && Math.hypot(from.x - e.x, from.z - e.z) < 1.2 && Math.abs(from.y - e.y) < 0.6) e.leapTo = { x: w.x, y: w.y, z: w.z, kind: jump }; }
+  if (e.ground && w.y > e.y + 1.2 && !f.climb[r.i] && !jump) r.again = true; // fell off its route: find a new one
   return w;
 }
 
@@ -974,7 +1260,7 @@ function csMesh(solids, { floor = false, bottoms = false, floorColor = [0.44, 0.
   for (const { x0, y0, z0, x1, y1, z1, color, kind: k, ghost, hidden, under } of solids) {
     if (ghost || hidden) continue;
     // Crates, targets and cards decorate each face, so their faces run 0..1; the rest measure in meters.
-    const unit = k === 1 || k === 3 || k === 4;
+    const unit = k === 1 || k === 3 || k === 4 || k === 14;
     const w = unit ? 1 : x1 - x0, hgt = unit ? 1 : y1 - y0, d = unit ? 1 : z1 - z0;
     quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], color, k, w, hgt);   // front
     quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], color, k, w, hgt);  // back
@@ -1032,6 +1318,13 @@ const CS_COYOTE = 0.1;  // s after leaving the ground in which a jump still work
 const CS_BUFFER = 0.13; // s an early jump press waits for the ground
 
 // Jump, if the body is on the ground (or just left it). True if it jumped.
+// Whether there's something to stand on under (x, z), from a little over y down `depth` m (Orbwars'
+// edges: below them, only sky).
+function csFloorUnder(solids, x, y, z, depth = 8) {
+  const m = CS_RADIUS - 0.05; // (where a body's edge would still be on it)
+  for (const b of solids) if (b.y1 <= y + 0.6 && b.y1 >= y - depth && x > b.x0 - m && x < b.x1 + m && z > b.z0 - m && z < b.z1 + m) return true;
+  return false;
+}
 function csJump(b) {
   if (!b.ground && !(b.coyote > 0)) return false;
   b.vy = CS_JUMP * (b.jumpK || 1); b.ground = false; b.coyote = 0; // (jumpK: Soft Step's higher jump)
@@ -1220,8 +1513,8 @@ function csFitBot(e, r) {
     if (ok.includes(c.key === 'klass' ? v || 'poker' : v)) continue; // (Duel's plain enemy throws as the AR does)
     e[c.key] = ok[Math.floor(Math.random() * ok.length)];
   }
-  if ((oldPower === 'thick') !== (e.power === 'thick')) { // (Thick Deck's health, given or taken back)
-    const more = (e.power === 'thick' ? 1 : -1) * CS_PW.thick * (e.jug ? CS_JUG.hp : 1);
+  if ((oldPower === 'thick') !== (csHas(e, 'thick'))) { // (Thick Deck's health, given or taken back)
+    const more = (csHas(e, 'thick') ? 1 : -1) * CS_PW.thick * (e.jug ? CS_JUG.hp : 1);
     e.max += more; e.hp = Math.max(e.state === 'up' ? 1 : 0, Math.min(e.max, e.hp + more));
   }
   e.diff = r.diff || 'simple';
@@ -1252,6 +1545,8 @@ const CS_LEVEL = {
 // The powers' numbers: Sharp Eye (damage, and headshots' instead), Thick Deck (extra health), Fast
 // Hands (reload time share; throws come this much faster), Soft Step (moving faster; jumping higher).
 const CS_PW = { sharp: 1.2, sharpHead: 1.3, thick: 100, reload: 0.5, fire: 1.2, quietSpeed: 1.2, quietJump: 1.2 };
+// Whether someone has a power: the one picked (d.power, e.power), or one of those bought in Orbwars (powers).
+const csHas = (who, id) => !!who && (who.power === id || (!!who.powers && who.powers.includes(id)));
 const csSharp = (damage, head) => Math.round(damage * (head ? CS_PW.sharpHead : CS_PW.sharp));
 // A card (or a boost) hits an enemy or a teammate. Returns the damage dealt.
 const csHitFoe = (e, damage, dir) => csHitDummy(e, damage, dir);
@@ -1589,6 +1884,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   // and down levels): the next spot to walk to. Otherwise (and in Duel) it walks straight.
   const px = dx / dist, pz = dz / dist; // toward you
   const chase = goal || (brain && sees && ((dist > far && !careful) || (Math.abs(p.y - e.y) > 1.5 && tag !== 'lurker' && !careful)) ? { x: p.x, y: p.y, z: p.z } : null);
+  e.leapTo = null; // (set by its route at the edge before a jump)
   const via = chase ? (brain && brain.route ? brain.route(e, chase) : chase) : p;
   const sDist = Math.hypot(via.x - e.x, via.z - e.z) || 1e-6;
   const tx = (via.x - e.x) / sDist, tz = (via.z - e.z) / sDist; // the way it walks to get there
@@ -1665,8 +1961,43 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (o > keep * 0.6) { const out = mx * ux + mz * uz; if (out > 0) { mx -= ux * out; mz -= uz * out; } }
     if (o > keep) { mx -= ux * 0.6; mz -= uz * 0.6; }
   }
+  // A jump on its route (Orbwars' rocks), at the edge: a plain one, or with its movement ability as
+  // the route says (waiting there for the ability to be ready), then steering for the far side
+  // all the way. (No more than a player could do with the same ability.)
+  const LT = e.leapTo;
+  if (LT && e.ground && !e.leap && !e.dash) {
+    const lx = LT.x - e.x, lz = LT.z - e.z, ld = Math.hypot(lx, lz) || 1, dh = LT.y - e.y;
+    let go = false;
+    if (LT.kind === 'jump' || LT.kind === 'double') go = csJump(e);
+    else if (LT.kind === 'dash') go = e.abCool === 0 && csJump(e);
+    else if (LT.kind === 'magic' && e.abCool === 0) {
+      const vy = Math.min(18, Math.sqrt(2 * CS_GRAVITY * (Math.max(0, dh) + 1.1))), T = (vy + Math.sqrt(Math.max(0, vy * vy - 2 * CS_GRAVITY * dh))) / CS_GRAVITY, hs = ld / T * 0.75;
+      e.vy = vy; e.ground = false;
+      e.boost = { vx: lx / ld * hs, vz: lz / ld * hs, t: 0, dur: T + 0.2, hold: T };
+      e.magicAt = [e.x, e.y + 0.1, e.z]; e.abCool = 3.5 + Math.random() * 1.5; e.abAt = e.clock;
+      go = true;
+    }
+    if (go) { e.leap = { ...LT, t: 0, dashed: false }; e.dodgeT = 0; e.detour = 0; e.walkT = 0; e.stillT = 0; }
+    else { mx = 0; mz = 0; } // (waiting at the edge for its ability)
+  }
+  if (e.leap) {
+    const lv = e.leap, lx = lv.x - e.x, lz = lv.z - e.z, ld = Math.hypot(lx, lz);
+    lv.t += dt;
+    if ((e.ground && lv.t > 0.15) || lv.t > 3) e.leap = null;
+    else {
+      const k = lv.kind === 'double' ? CS_DOUBLE_FAST : 1; // (Double Jump: 20% faster, as you are)
+      mx = ld > 0.25 ? lx / ld * k : 0; mz = ld > 0.25 ? lz / ld * k : 0;
+      if (lv.kind === 'double' && !e.usedDouble && e.vy < 1) { e.vy = CS_DOUBLE_JUMP; e.usedDouble = true; }
+      if (lv.kind === 'dash' && !lv.dashed && e.vy < 2.5) {
+        lv.dashed = true;
+        const up = Math.max(0, lv.y + 0.9 - e.y), vl = Math.hypot(lx, up, lz) || 1;
+        e.dash = { x: lx / vl, z: lz / vl, y: up / vl, t: 0 }; e.abCool = 2.5 + Math.random(); e.abAt = e.clock;
+      }
+      if (ld < 1.5 && e.boost && !e.dash) e.boost = null; // (over the far side: no flying past it)
+    }
+  }
   // It moves with the player's physics: speeds (sideways a bit slower), gravity and jumps.
-  { const fx = Math.sin(e.yaw), fz = -Math.cos(e.yaw), along = mx * fx + mz * fz;
+  if (!e.leap) { const fx = Math.sin(e.yaw), fz = -Math.cos(e.yaw), along = mx * fx + mz * fz;
     mx = fx * along + (mx - fx * along) * CS_STRAFE; mz = fz * along + (mz - fz * along) * CS_STRAFE; }
   let vx = mx * pace, vz = mz * pace;
   // Its movement ability, if it has one:
@@ -1682,7 +2013,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (e.ability === 'double') {
       if (stuck) { csJump(e); e.climb = true; }
       if (!e.ground && !e.usedDouble && (e.vy < 1 || (lvl === 3 && e.shotT > 0 && e.vy < 4)) && (e.dodgeT > 0 || e.climb || (lvl === 3 && e.shotT > 0 && sees) || (lvl >= 2 && goal && (goal.y ?? e.y) > e.y + 0.8))) {
-        e.vy = CS_JUMP; e.usedDouble = true;
+        e.vy = CS_DOUBLE_JUMP; e.usedDouble = true;
         if (e.dodgeT > 0) {
           e.dodgeSide = -e.dodgeSide; e.dodgeT = 2 * CS_JUMP / CS_GRAVITY;
           if (lvl >= 2 && e.boost) { const sp = Math.hypot(e.boost.vx, e.boost.vz); e.boost = { vx: -pz * e.dodgeSide * sp, vz: px * e.dodgeSide * sp, t: 0, dur: 1.1, hold: 0.35 }; } // (expert: the slide jump's speed, turned the other way)
@@ -1714,6 +2045,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
     if (e.dash) {
       e.dash.t += dt;
       vx = e.dash.x * CS_DASH_SPEED; vz = e.dash.z * CS_DASH_SPEED;
+      if (e.dash.y) e.vy = e.dash.y * CS_DASH_SPEED; // (a dash up, on a jump on its route)
       if (e.dash.t >= CS_DASH_S) { e.boost = { vx: vx * 0.45, vz: vz * 0.45, t: 0, dur: 0.3 }; e.dash = null; }
     } else if (e.boost) { // (a fling, a slide jump's speed: fading, after holding a moment if it does)
       e.boost.t += dt * (e.ground && e.boost.t > 0.08 ? 2.5 : 1);
@@ -1721,6 +2053,13 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
       vx += e.boost.vx * fade; vz += e.boost.vz * fade;
       if (left <= 0) e.boost = null;
     }
+  }
+  // Orbwars: it never walks (or dodges, or slides) off an edge into the sky, but for a jump on its
+  // route; a shove (a Card Burst) still can put it over.
+  const vl = Math.hypot(vx, vz);
+  if (solids.void && vl > 0.01 && !e.leap && !(e.boost && e.boost.shove) && !csFloorUnder(solids, e.x + vx / vl * 0.5, e.y, e.z + vz / vl * 0.5) && csFloorUnder(solids, e.x, e.y, e.z)) {
+    vx = 0; vz = 0; e.boost = null; e.dash = null; e.dodgeT = 0;
+    if (e.route && !e.leapTo) e.route.again = true;
   }
   const step = pace * dt;
   // (It takes a ladder only when walking forward into it: not while backing away from you.)
@@ -1803,9 +2142,9 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   e.cool -= dt;
   if (quiet || (lvl === 3 && e.cover && e.cover.fake && e.cover.ph === 'peek')) return null; // (genius: holding fire, or only a quick look)
   if (!sees || e.seen < K.react || Math.abs(toPlayer) > 0.2 || e.cool > 0) return null;
-  e.cool = K.interval * (1 + Math.random() * 0.25) / (e.power === 'hands' ? CS_PW.fire : 1); // (Fast Hands: faster)
+  e.cool = K.interval * (1 + Math.random() * 0.25) / (csHas(e, 'hands') ? CS_PW.fire : 1); // (Fast Hands: faster)
   e.ammo = (e.ammo ?? K.ammo) - 1;
-  if (e.ammo <= 0) { e.ammo = K.ammo; e.cool = K.reload * (e.power === 'hands' ? CS_PW.reload : 1) + Math.random() * 0.3; e.reloadUntil = e.clock + e.cool; } // out: a reload before the next (Fast Hands: shorter)
+  if (e.ammo <= 0) { e.ammo = K.ammo; e.cool = K.reload * (csHas(e, 'hands') ? CS_PW.reload : 1) + Math.random() * 0.3; e.reloadUntil = e.clock + e.cool; } // out: a reload before the next (Fast Hands: shorter)
   // Aimed at your chest, a little ahead of you if you're moving (part of the way you'd get while
   // the card flies), so a card isn't dodged just by walking.
   const big = csSize(e) > 1; // (a juggernaut aims better: tighter, and leading you more)
@@ -1825,7 +2164,7 @@ function csStepEnemy(e, p, solids, blockers, dt, brain = null) {
   const right = CS_VEC.norm(CS_VEC.cross(f, [0, 1, 0])), up = CS_VEC.cross(right, f);
   const a = Math.random() * Math.PI * 2, r = K.spread * CS_SPREAD_K * (big ? CS_JUG.aim : 1) * CS_LEVEL.spread[lvl] * Math.sqrt(Math.random()); // (CS_SPREAD_K: every weapon, theirs too)
   const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-  return { eye, dir, damage: K.damage, sharp: e.power === 'sharp', look: K.look, speed: K.speed, from: csHandAt(e) };
+  return { eye, dir, damage: K.damage, sharp: csHas(e, 'sharp'), look: K.look, speed: K.speed, from: csHandAt(e) };
 }
 
 // =====================================================================
@@ -1931,6 +2270,17 @@ void main() {
     // Wood: planks.
     c *= 0.9 + 0.14 * hash(vec2(floor(vUv.x * 2.0), 3.0));
     c = mix(c, c * 0.6, line(vUv.x * 2.0, 0.05));
+  } else if (vKind > 13.5 && vKind < 14.5) {
+    // Glowing (Orbwars' orbs, and its magic and arcane floors): lit from within, not by the sun,
+    // brightest at each face's edges.
+    vec2 m = min(vUv, vec2(1.0) - vUv);
+    float rim = 1.0 - smoothstep(0.0, 0.2, min(m.x, m.y));
+    gl_FragColor = vec4(mix(c, vec3(1.0), 0.18 + 0.4 * rim), 1.0);
+    return;
+  } else if (vKind > 14.5 && vKind < 15.5) {
+    // Rock (Orbwars' floating islands): rough and blotchy.
+    vec3 q = floor(vPos * 0.8);
+    c *= 0.8 + 0.12 * hash(q.xz + q.y * 7.1) + 0.1 * hash(floor(vPos.xz * 2.1 + vPos.y * 1.7));
   }
   vec3 sun = normalize(vec3(0.45, 0.85, 0.3));
   float light = 0.55 + 0.45 * max(dot(normalize(vNrm), sun), 0.0);
@@ -2420,6 +2770,7 @@ const CS_DEFAULTS = {
   // Juggernaut: who is it ('player' or 'bot'), how many are on the regular team (you included when
   // you're on it), the juggernaut's teammates, and rounds to win.
   jug: { who: 'bot', team: 3, mates: 0, wins: 1 },
+  orb: { teams: 4, size: 2, need: 3 }, // Orbwars: how many teams (4 or 8), players on each (1 to 4), right answers to break an orb
   adv: {},         // advanced bot settings, by game (see CS_BOT_PICKS)
   keys: null,       // keybinds: { action: [key, key] } (see CS_BINDS); null = the defaults
 };
@@ -2467,7 +2818,7 @@ const CS_CH_COLORS = ['#FFFAFA', '#4ade80', '#facc15', '#22d3ee', '#f472b6', '#e
 function csLoadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(CS_SETTINGS_KEY)) || {}; } catch {}
-  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) }, duel: { ...CS_DEFAULTS.duel, ...(saved.duel || {}) }, jug: { ...CS_DEFAULTS.jug, ...(saved.jug || {}) }, adv: saved.adv || {}, keys: saved.keys || null };
+  return { ...CS_DEFAULTS, ...saved, ch: { ...CS_DEFAULTS.ch, ...(saved.ch || {}) }, stealer: { ...CS_DEFAULTS.stealer, ...(saved.stealer || {}) }, capture: { ...CS_DEFAULTS.capture, ...(saved.capture || {}) }, tdm: { ...CS_DEFAULTS.tdm, ...(saved.tdm || {}) }, duel: { ...CS_DEFAULTS.duel, ...(saved.duel || {}) }, jug: { ...CS_DEFAULTS.jug, ...(saved.jug || {}) }, orb: { ...CS_DEFAULTS.orb, ...(saved.orb || {}) }, adv: saved.adv || {}, keys: saved.keys || null };
 }
 function csSaveSettings(st) {
   try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(st)); } catch {}
@@ -2526,12 +2877,27 @@ function csModeState(mode, rules = CS_DEFAULTS.stealer) {
   const stealer = mode === 'stealer' || mode === 'capture' || mode === 'tdm'; // (the castle modes)
   // Each side's bots get their tags (see CS_TAGS) dealt out together, so there's a mix.
   const nCastle = Math.max(1, Math.min(10, Math.round(rules.enemies) || 5)), castleTags = csDealTags(nCastle, nCastle > 1);
-  const at = mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: Math.atan2(-CS_STEALER.player[0].x, CS_STEALER.player[0].z) } : { ...CS_START, yaw: 0 };
+  const orbAt = mode === 'orb' ? csOrbLayout(rules.teams === 8 ? 8 : 4).bases[0].spawns[0] : null; // (Orbwars: your base)
+  const at = orbAt ? orbAt : mode === 'fight' ? CS_FIGHT_PLAYER : stealer ? { ...CS_STEALER.player[0], yaw: Math.atan2(-CS_STEALER.player[0].x, CS_STEALER.player[0].z) } : { ...CS_START, yaw: 0 };
   return {
     mode, player: { x: at.x, y: at.y || 0, z: at.z, vy: 0, ground: true, team: 'player' }, yaw: at.yaw, pitch: 0,
     dummy: csNewDummy(), enemy: mode === 'fight' ? csNewEnemy() : null,
     myHp: CS_PLAYER_HP, over: null, endShown: false, fightTime: 0,
     started: false, // set by Fight on the class menu: the round runs from then on
+    // Orbwars: your teammates (team 'player'), the other teams' bots (team 'o1', 'o2'...; side: the
+    // team's number, yours 0), and each team's orb (hurt: how far it's broken, 0 to 1). Everyone
+    // starts with Speed Dealer (the SMG) and nothing else.
+    ...(mode === 'orb' ? (() => {
+      const teams = rules.teams === 8 ? 8 : 4, size = Math.max(1, Math.min(4, Math.round(rules.size) || 2)), Lay = csOrbLayout(teams);
+      const bot = (side, i) => { const at = Lay.bases[side].spawns[i % 4]; return Object.assign(csNewEnemy({ ...at }, 'speed', null, null, null, null), { team: side ? `o${side}` : 'player', side }); };
+      return {
+        rules: { teams, size, need: rules.need === 5 ? 5 : 3 },
+        allies: [...Array(size - 1)].map((_, i) => bot(0, i + 1)),
+        enemies: Lay.bases.slice(1).flatMap(b => [...Array(size)].map((_, i) => bot(b.team, i))),
+        orbs: Lay.bases.map(b => { const f = b.L(0, -1.6); return { side: b.team, x: b.orb.x, y: b.orb.y, z: b.orb.z, front: { x: f.x, y: Lay.Y, z: f.z }, hurt: 0, alive: true, count: 0, attackedAt: -99 }; }),
+        outOrder: [], downT: 0, downCards: null, knockouts: 0, kills: 0, right: 0, wrong: 0, warmCards: null, quizAt: null, quizCard: null, magic: 0, arcane: 0, powers: [],
+      };
+    })() : {}),
     ...(stealer ? {
       rules: { ...rules },
       enemies: CS_STEALER.enemies.slice(0, nCastle).map((e, i) => csNewEnemy({ ...e, yaw: Math.atan2(-e.x, e.z) }, csRandomEnemyClass(), csRandomEnemyAbility(), undefined, undefined, castleTags[i])),
@@ -2600,8 +2966,9 @@ function csRender(box, api) {
   const tdm = d.mode === 'tdm';                  // Team Deathmatch
   const stealer = d.mode === 'stealer';           // Card Stealer
   const castle = stealer || capture || tdm;       // (all on the castle map)
-  const allies = tdm || fight ? d.allies || [] : []; // your teammates (Team Deathmatch, Duel)
-  const foes = fight ? d.enemies || [d.enemy] : castle ? d.enemies : []; // the enemies in this round
+  const orb = d.mode === 'orb';                  // Orbwars (on its floating islands)
+  const allies = tdm || fight || orb ? d.allies || [] : []; // your teammates (Team Deathmatch, Duel, Orbwars)
+  const foes = fight ? d.enemies || [d.enemy] : castle || orb ? d.enemies : []; // the enemies in this round (Orbwars: every other team's)
   const thing = capture ? 'flag' : 'stack';       // what you take with flash cards
   const playClass = mainClass(api.cards);        // whose Cardency buys cosmetics (and whose they are)
   const settings = csLoadSettings();
@@ -2666,6 +3033,8 @@ function csRender(box, api) {
   const flyLayer = h('div', { className: 'cs-fly-layer', 'aria-hidden': 'true' }); // (cards flying from a deck to a hand)
   // Cards left before a reload, bottom right (and a Reload button on phones).
   const ammoHud = h('div', { className: 'cs-ammo' }, h('b', {}), h('span', {}));
+  const magicHud = h('div', { className: 'cs-magic', hidden: !orb, title: 'Magic: gather it in any base’s magic room, and spend it there' }, h('b', {}), h('span', {}, ' magic')); // (Orbwars)
+  const arcaneHud = h('div', { className: 'cs-magic cs-arcane', hidden: !orb, title: 'Arcane magic: gather it in the arcane room in the middle, spend it on powers in a magic room. Knocked out, whoever did it takes it' }, h('b', {}), h('span', {}, ' arcane'));
   const reloadBtn = h('button', { type: 'button', className: 'cs-reload-btn cs-round', hidden: true }, 'Reload');
   const menu = h('div', { className: 'cs-menu', hidden: true });
   // Health bars over the enemies (Fight and Card Stealer) or over the dummy (Test).
@@ -2677,7 +3046,10 @@ function csRender(box, api) {
     h('span', { className: 'cs-tag-text' }), h('div', { className: 'cs-tag-bar' }, h('div', {})))) : [];
   const jugGame = fight && !!(d.rules && d.rules.jug); // Juggernaut (a kind of duel)
   const duelHud = fight && d.rules && (jugGame || d.rules.allies || d.rules.enemies > 1 || d.rules.wins > 1); // (a plain one on one shows none)
-  const stealHud = h('div', { className: 'cs-steal-hud', hidden: !castle && !duelHud });
+  const stealHud = h('div', { className: 'cs-steal-hud', hidden: !castle && !duelHud && !orb });
+  // Orbwars: a label over each orb (seen through walls): whose it is, how far, how broken.
+  const orbTags = orb ? d.orbs.map(() => h('div', { className: 'cs-stack-tag cs-orb-tag', hidden: true },
+    h('span', { className: 'cs-tag-text' }), h('div', { className: 'cs-tag-bar' }, h('div', {})))) : [];
   // Your kill streak (knockouts since you were last knocked out), top right under the mode's
   // readout, in its color (see csStreakColor); and its number, big, at 3 and every 5th.
   const streakHud = h('div', { className: 'cs-streak', hidden: !fight && !castle }, h('span', {}, 'Streak'), h('strong', {}, '0'));
@@ -2698,15 +3070,15 @@ function csRender(box, api) {
   let rosterHeld = false;
   const drawRoster = () => {
     const level = e => (CS_DIFFS.find(x => x[0] === e.diff) || CS_DIFFS[0])[1];
-    const downText = left => (left > 1e8 || fight ? 'Out this round' : `Back in ${Math.max(1, Math.ceil(left))} s`);
+    const downText = (left, gone) => (gone ? 'Out' : left > 1e8 || fight ? 'Out this round' : `Back in ${Math.max(1, Math.ceil(left))} s`); // (gone: Orbwars, its orb broken)
     const botRow = (e, i, mine) => ({
-      name: `Bot ${i + 1}`, level: level(e), mine, jug: !!e.jug, hp: e.hp, max: e.max,
-      down: e.state === 'up' ? null : downText(CS_STEALER.enemyBack - (e.downFor || 0)), kills: e.kills || 0, outs: e.outs || 0,
+      name: `Bot ${i + 1}`, level: level(e), mine, jug: !!e.jug, hp: e.hp, max: e.max, side: orb ? e.side : null,
+      down: e.state === 'up' ? null : downText(CS_STEALER.enemyBack - (e.downFor || 0), orb && !d.orbs[e.side].alive), kills: e.kills || 0, outs: e.outs || 0,
     });
     const rows = [
-      { name: 'You', you: true, mine: true, jug: csSize(p) > 1, hp: Math.max(0, Math.round(d.myHp)), max: maxHp(), down: d.downT > 0 ? downText(d.downT) : null, kills: d.kills || 0, outs: d.knockouts || 0 },
+      { name: 'You', you: true, mine: true, jug: csSize(p) > 1, hp: Math.max(0, Math.round(d.myHp)), max: maxHp(), down: d.downT > 0 ? downText(d.downT, orb && d.downT > 1e8) : null, kills: d.kills || 0, outs: d.knockouts || 0 },
       ...allies.map((a, i) => botRow(a, i, true)),
-      ...foes.map((e, i) => botRow(e, allies.length + i, false)),
+      ...(orb ? [...foes].sort((a, b) => a.side - b.side) : foes).map((e, i) => botRow(e, allies.length + i, false)),
     ];
     const key = JSON.stringify(rows);
     if (roster.dataset.v === key) return;
@@ -2717,9 +3089,9 @@ function csRender(box, api) {
         h('span', { className: 'cs-ro-n', title: 'Knockouts' }, 'KOs'), h('span', { className: 'cs-ro-n', title: 'Times knocked out' }, 'Downs')),
       ...rows.map(r => {
         const pct = r.down ? 0 : Math.max(0, Math.min(1, r.hp / (r.max || 1)));
-        return h('div', { className: `cs-ro-row ${r.mine ? 'mine' : 'theirs'}${r.you ? ' you' : ''}${r.down ? ' down' : ''}` },
+        return h('div', { className: `cs-ro-row ${r.mine ? 'mine' : 'theirs'}${r.you ? ' you' : ''}${r.down ? ' down' : ''}${r.side != null ? ' team' : ''}`, style: r.side != null ? `--team: rgb(${CS_ORB.colors[r.side].map(v => Math.round(v * 255)).join(',')})` : '' },
           cell('cs-ro-name', h('b', {}, r.name), r.level ? h('small', {}, r.level) : null, r.jug ? h('small', { className: 'cs-ro-jug' }, 'Juggernaut') : null),
-          cell('cs-ro-team', r.mine ? 'Your team' : 'Enemy'),
+          cell('cs-ro-team', r.mine ? 'Your team' : r.side != null ? CS_ORB.names[r.side] : 'Enemy'),
           r.down ? cell('cs-ro-hp cs-ro-out', r.down)
             : cell('cs-ro-hp', h('span', { className: 'cs-ro-bar' }, h('i', { style: `width:${(pct * 100).toFixed(1)}%` })), h('span', { className: 'cs-ro-num' }, String(Math.round(r.hp)))),
           cell('cs-ro-n', String(r.kills)), cell('cs-ro-n', String(r.outs)));
@@ -2739,25 +3111,26 @@ function csRender(box, api) {
   const spectBox = h('div', { className: 'cs-spect', hidden: true, 'aria-live': 'polite' },
     h('div', { className: 'cs-spect-who' }), h('div', { className: 'cs-spect-bar' }, h('div', {})), h('div', { className: 'cs-spect-sub' }));
   const wrap = h('div', { className: 'cs-wrap' },
-    canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags,
-    reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, flyLayer, ammoHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
+    canvas, hurt, healFlash, killVig, combatFlash, glareEl, dashLines, scope, hitMark, crosshair, ...bars.slice(1), ...allyBars, ...tags, ...orbTags,
+    reload, hp, myHp, abilityHud, combatHud, handBoxL, handBox, flyLayer, ammoHud, magicHud, arcaneHud, reloadBtn, stickBase, jumpBtn, slideBtn, abilityBtn, combatBtn, scopeBtn, stealBtn, help,
     h('div', { className: 'cs-top-right' }, stealHud, streakHud), streakBig, roster, prompt, loadoutHint, banner, downBox, spectBox, quizBox,
     h('div', { className: 'cs-top-left' }, menuBtn, classBtn, settingsBtn), menu,
   );
   box.append(wrap);
   csStyleCrosshair(crosshair, settings.ch);
 
-  const solids = csWorld(accent, { dummy: !fight && !castle, mode: d.mode });
+  const solids = csWorld(accent, { dummy: !fight && !castle && !orb, mode: d.mode, rules: d.rules });
   const enemyColor = csEnemyColor(accent); // the enemies' cards
   const barriers = solids.filter(b => b.pass); // (the spawn rooms' doors)
   let gfx = null;
   try {
     gfx = csGl(canvas, {
-      world: csMesh(solids.concat(solids.deco || []), { floor: solids.size, floorColor: solids.floor && solids.floor.color, floorKind: solids.floor && solids.floor.kind }),
+      world: csMesh(solids.concat(solids.deco || []), { floor: solids.void ? false : solids.size, floorColor: solids.floor && solids.floor.color, floorKind: solids.floor && solids.floor.kind }),
       flag: csMesh(CS_FLAG_PARTS, { bottoms: true }),
       stack: csMesh(CS_STACK_PARTS),
       pack: csMesh(CS_PACK_PARTS, { bottoms: true }),
       dummy: csMesh(CS_DUMMY_PARTS, { bottoms: true }),
+      ...(orb ? Object.fromEntries(CS_ORB.colors.map((c, k) => [`orb${k}`, csMesh(CS_ORB_GEM.map(([x0, y0, z0, x1, y1, z1]) => ({ x0, y0, z0, x1, y1, z1, color: c, kind: 14 })), { bottoms: true })])) : {}),
       enemy: csMesh(CS_ENEMY_PARTS, { bottoms: true }),
       leg: csMesh(CS_LEG_PARTS, { bottoms: true }),
       arm: csMesh(CS_ARM_PARTS, { bottoms: true }),
@@ -2784,7 +3157,7 @@ function csRender(box, api) {
   let abilityPressed = false; // Shift / Q / the Ability button (handled on the next frame)
   let combatPressed = false;  // F / the Boost button
   let combatCool = 0; // the combat boost's cooldown left
-  const maxHp = () => (CS_PLAYER_HP + (d.power === 'thick' ? CS_PW.thick : 0)) * (csSize(p) > 1 ? CS_JUG.hp : 1); // (Thick Deck; Juggernaut: many times that)
+  const maxHp = () => (CS_PLAYER_HP + (csHas(d, 'thick') ? CS_PW.thick : 0)) * (csSize(p) > 1 ? CS_JUG.hp : 1); // (Thick Deck; Juggernaut: many times that)
   // Your health as a ribbon spread of cards, CS_HP_CARD health each (10 at 150): green while any of its
   // share is left, gray once it's gone. A card that changes flips over, turning to its new color
   // halfway, when it's edge on.
@@ -2805,8 +3178,8 @@ function csRender(box, api) {
       c.swap = setTimeout(() => c.classList.toggle('on', c.on), 120);
     });
   };
-  const reloadTime = () => klass().reload * (d.power === 'hands' ? CS_PW.reload : 1); // (Fast Hands)
-  const fireK = () => (d.power === 'hands' ? 1 / CS_PW.fire : 1); // (Fast Hands: the waits between throws are shorter)
+  const reloadTime = () => klass().reload * (csHas(d, 'hands') ? CS_PW.reload : 1); // (Fast Hands)
+  const fireK = () => (csHas(d, 'hands') ? 1 / CS_PW.fire : 1); // (Fast Hands: the waits between throws are shorter)
   let abilityCool = 0;        // seconds until Dash or Magic Jump can be used again
   const magics = [];          // Magic Jump cards in flight: { from, to, t, dur, boom }
   const booms = [];           // their bursts, drawn over the view: { el, at, born }
@@ -2855,11 +3228,18 @@ function csRender(box, api) {
   // Start Test or Fight: a fresh round in that arena, then pick a class.
   const startMode = mode => {
     retired = true; // this screen's loop stops now (the new one may take a moment to appear)
+    // Orbwars: everyone starts with Speed Dealer and nothing else (your own loadout is put back after).
+    if (mode === 'orb') { if (!d.keptLoadout) d.keptLoadout = { klass: d.klass, ability: d.ability, combat: d.combat, power: d.power }; Object.assign(d, { klass: 'speed', ability: null, combat: null, power: null }); }
+    else if (d.keptLoadout) { Object.assign(d, d.keptLoadout); d.keptLoadout = null; }
+    if (mode !== 'orb') d.powers = null; // (Orbwars' bought powers stay in Orbwars)
     if (mode === 'jug') Object.assign(d, csModeState('fight', { ...settings.jug, jug: settings.jug.who }), { menu: 'class' }); // (Juggernaut: a kind of duel)
-    else Object.assign(d, csModeState(mode, mode === 'capture' ? settings.capture : mode === 'tdm' ? settings.tdm : mode === 'fight' ? settings.duel : settings.stealer), { menu: 'class' });
+    else Object.assign(d, csModeState(mode, mode === 'capture' ? settings.capture : mode === 'tdm' ? settings.tdm : mode === 'fight' ? settings.duel : mode === 'orb' ? settings.orb : settings.stealer), { menu: 'class' });
     const adv = settings.adv && settings.adv[mode];
     d.botRules = adv && (adv.enemy || adv.ally || (adv.bots && Object.keys(adv.bots).length)) ? JSON.parse(JSON.stringify(adv)) : null; // (the game's advanced bot settings, kept for the game)
-    if (d.botRules) { (d.enemies || []).forEach((e, i) => csFitBot(e, csBotRules(d.botRules, 'enemy', i))); (d.allies || []).forEach((a, i) => csFitBot(a, csBotRules(d.botRules, 'ally', i))); }
+    if (d.botRules && mode === 'orb') { // (Orbwars: each bot's difficulty and what it may buy; it starts with the SMG all the same)
+      const fit = (e, r) => { if (r) { e.diff = r.diff || 'simple'; e.allow = r; } };
+      (d.enemies || []).forEach((e, i) => fit(e, csBotRules(d.botRules, 'enemy', i))); (d.allies || []).forEach((a, i) => fit(a, csBotRules(d.botRules, 'ally', i)));
+    } else if (d.botRules) { (d.enemies || []).forEach((e, i) => csFitBot(e, csBotRules(d.botRules, 'enemy', i))); (d.allies || []).forEach((a, i) => csFitBot(a, csBotRules(d.botRules, 'ally', i))); }
     refill();
     api.rerender(); // rebuilds the screen (the arena differs: Fight has no dummy)
   };
@@ -2895,6 +3275,10 @@ function csRender(box, api) {
       if (J.who === 'player') { add('enemy', team, enemyN); add('ally', mates, allyN); }
       else { add('enemy', 1 + mates, i => (i ? `Juggernaut’s teammate ${i}` : 'Juggernaut')); add('ally', team - 1, allyN); }
     } else if (key === 'tdm') { add('enemy', cl(S.tdm.enemies, 1, 10, 5), enemyN); add('ally', cl(S.tdm.allies, 0, 9, 4), allyN); }
+    else if (key === 'orb') { // (Orbwars: every other team's bots, by team; your teammates)
+      const teams = S.orb.teams === 8 ? 8 : 4, size = cl(S.orb.size, 1, 4, 2);
+      add('enemy', (teams - 1) * size, i => `${CS_ORB.names[1 + Math.floor(i / size)]} ${i % size + 1}`); add('ally', size - 1, allyN);
+    }
     else add('enemy', cl(S[key].enemies, 1, 10, 5), enemyN);
     return out;
   };
@@ -2927,9 +3311,9 @@ function csRender(box, api) {
       menu.replaceChildren(
         h('h3', { className: 'cs-title' }, 'Card Shooter'),
         h('div', { className: 'cs-modes' },
-          d.mode && !d.over && d.started ? item('Resume', `Back to ${d.mode === 'fight' ? (d.rules && d.rules.jug ? 'Juggernaut' : 'the duel') : d.mode === 'stealer' ? 'Card Stealer' : d.mode === 'capture' ? 'Capture the Card' : d.mode === 'tdm' ? 'Team Deathmatch' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
+          d.mode && !d.over && d.started ? item('Resume', `Back to ${d.mode === 'fight' ? (d.rules && d.rules.jug ? 'Juggernaut' : 'the duel') : d.mode === 'stealer' ? 'Card Stealer' : d.mode === 'capture' ? 'Capture the Card' : d.mode === 'tdm' ? 'Team Deathmatch' : d.mode === 'orb' ? 'Orbwars' : 'testing'}.`, () => openMenu(null), { 'data-mode': 'resume' }) : null,
           item('Test', 'Practice in the arena with a target dummy.', () => startMode('test'), { 'data-mode': 'test' }),
-          item('Play', 'A duel, Card Stealer, Capture the Card, or Team Deathmatch.', () => openMenu('play'), { 'data-mode': 'play' }),
+          item('Play', 'A duel, Card Stealer, Capture the Card, Team Deathmatch, Juggernaut, or Orbwars.', () => openMenu('play'), { 'data-mode': 'play' }),
           item('How to move', 'Jumping, sliding and dodging.', () => openMenu('moves'), { 'data-mode': 'moves' }),
           item('Settings', 'Look sensitivity and the crosshair.', () => openMenu('settings'), { 'data-mode': 'settings' }),
           item('Cosmetics', `Kill effects, bought with ${playClass}'s Cardency.`, () => openMenu('cosmetics'), { 'data-mode': 'cosmetics' }),
@@ -2946,6 +3330,7 @@ function csRender(box, api) {
           item('Card Stealer', 'Steal 3 card stacks from a castle (on the ground, in the tunnels and up on the walls) by answering your flash cards at them, past roaming enemies.', () => openMenu('stealer-setup'), { 'data-mode': 'stealer' }),
           item('Capture the Card', 'Capture flags made of cards around the castle by answering your flash cards at them; enemies capture them too. A timed game: holding flags scores points, and the most points wins.', () => openMenu('capture-setup'), { 'data-mode': 'capture' }),
           item('Team Deathmatch', 'You and AI teammates against the enemies. Each team has the same number of lives and every knockout costs one: the last team with lives left wins.', () => openMenu('tdm-setup'), { 'data-mode': 'tdm' }),
+          item('Orbwars', 'Teams on floating islands, each guarding its orb: you come back after a knockout until your orb is destroyed. Gather magic in your base to buy weapons and abilities; the last team standing wins. (Being built: no shopping yet.)', () => openMenu('orb-setup'), { 'data-mode': 'orb' }),
           item('Juggernaut', 'One giant, three times as big with thirty times the health and better aim, slower but hard to bring down, against a regular team on the Duel arena. Be the juggernaut, or team up to take one down.', () => openMenu('jug-setup'), { 'data-mode': 'jug' })),
         h('div', { className: 'cs-menu-actions' },
           h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('main') }, 'Back')),
@@ -3107,7 +3492,7 @@ function csRender(box, api) {
       menu.querySelector('.cs-continue').focus({ preventScroll: true });
     } else if (which === 'adv') {
       // Advanced: what each side's bots may use and their difficulty, and any bot on its own.
-      const key = advFor, names = { fight: 'Duel', jug: 'Juggernaut', tdm: 'Team Deathmatch', stealer: 'Card Stealer', capture: 'Capture the Card' };
+      const key = advFor, names = { fight: 'Duel', jug: 'Juggernaut', tdm: 'Team Deathmatch', stealer: 'Card Stealer', capture: 'Capture the Card', orb: 'Orbwars' };
       const hasAllies = key !== 'stealer' && key !== 'capture';
       const store = () => (settings.adv[key] = settings.adv[key] || {});
       const sideCfg = side => store()[side] || csBotCfg();
@@ -3155,7 +3540,7 @@ function csRender(box, api) {
             h('span', {}, b.label), h('span', { className: 'cs-adv-bot-tag' }, own(b) ? 'Its own' : 'Same as side')))) : h('p', { className: 'cs-adv-note' }, 'No teammates in this game as it’s set up.');
         menu.replaceChildren(...[
           h('h3', { className: 'cs-title' }, bot ? `${bot.label}` : `Advanced: ${names[key]}`),
-          h('p', { className: 'cs-end-note' }, bot ? 'Set this bot apart, or let it follow its side.' : 'What each side’s bots can use, and how well they play. Open a bot to set it on its own.'),
+          h('p', { className: 'cs-end-note' }, bot ? 'Set this bot apart, or let it follow its side.' : key === 'orb' ? 'What each side’s bots may buy (they start with the SMG, like you), and how well they play. Enemies are every other team’s bots. Open a bot to set it on its own.' : 'What each side’s bots can use, and how well they play. Open a bot to set it on its own.'),
           tabs, panel, list,
           bot ? null : h('button', { type: 'button', className: 'secondary cs-adv-forget', 'data-k': 'forget', onclick: e => {
             try { localStorage.removeItem(CS_GENIUS_KEY); } catch {}
@@ -3174,6 +3559,33 @@ function csRender(box, api) {
         (f && !f.disabled ? f : menu.querySelector('button')).focus({ preventScroll: true });
       };
       draw();
+    } else if (which === 'orb-setup') {
+      // Orbwars' rules (kept for next time): how many teams, and players on each.
+      const sr = settings.orb;
+      const choice = (label, opts, get, set) => h('div', { className: 'cs-set-row' }, h('span', {}, label),
+        h('div', { className: 'cs-seg' }, opts.map(([v, text]) => h('button', {
+          type: 'button', className: 'cs-seg-btn', 'aria-pressed': String(get() === v),
+          onclick: e => { set(v); csSaveSettings(settings); e.currentTarget.parentElement.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(opts[i][0] === v))); },
+        }, text))));
+      const out = h('output', {}, sr.size > 1 ? `You + ${sr.size - 1}` : 'Just you');
+      const input = h('input', {
+        type: 'range', min: 1, max: 4, step: 1, value: sr.size, className: 'cs-size-count', 'aria-label': 'Players per team',
+        oninput: () => { sr.size = Number(input.value); out.textContent = sr.size > 1 ? `You + ${sr.size - 1}` : 'Just you'; csSaveSettings(settings); },
+      });
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, 'Orbwars'),
+        h('p', { className: 'cs-end-note' }, 'Every team has a base on its own floating island, with an orb to guard. While your orb stands you come back after a knockout; once it’s destroyed you don’t. Falling off the islands knocks you out. Gather magic in your base’s magic room to buy weapons, movement abilities and combat boosts, and arcane magic in the middle to buy powers. Break another team’s orb by answering flash cards at it. The last team standing wins.'),
+        h('p', { className: 'cs-end-note cs-orb-wip' }, 'Being built: no magic or shopping yet, so everyone has only Speed Dealer (the SMG). Break an orb by answering flash cards at it; bots break one by standing at it.'),
+        h('div', { className: 'cs-stealer-set' },
+          choice('Teams', [[4, '4'], [8, '8']], () => sr.teams, v => { sr.teams = v; }),
+          choice('Cards to break an orb', [[3, '3'], [5, '5']], () => sr.need, v => { sr.need = v; }),
+          h('label', { className: 'cs-set-row cs-count-row' }, h('span', {}, 'Players per team'), input, out)),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'secondary', onclick: () => openMenu('play') }, 'Back'),
+          h('button', { type: 'button', className: 'secondary cs-adv-btn', onclick: () => openAdv('orb', 'orb-setup') }, 'Advanced'),
+          h('button', { type: 'button', className: 'primary cs-continue', onclick: () => startMode('orb') }, 'Continue')),
+      );
+      menu.querySelector('.cs-continue').focus({ preventScroll: true });
     } else if (which === 'tdm-setup') {
       // Team Deathmatch's rules (kept for next time).
       const sr = settings.tdm;
@@ -3203,6 +3615,18 @@ function csRender(box, api) {
           h('button', { type: 'button', className: 'primary cs-continue', onclick: () => startMode('tdm') }, 'Continue')),
       );
       menu.querySelector('.cs-continue').focus({ preventScroll: true });
+    } else if (which === 'end' && orb) {
+      d.endShown = true;
+      const nth = n => `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
+      menu.replaceChildren(
+        h('h3', { className: 'cs-title' }, d.over === 'win' ? 'Your team wins!' : `Your team is out: ${nth(d.place || d.orbs.length)} of ${d.orbs.length}`),
+        h('p', { className: 'cs-end-note cs-final-score' }, `Orbs broken: ${d.orbs.filter(o => !o.alive).length} of ${d.orbs.length}${d.orbs[0].alive ? ' · yours still standing' : ''}`),
+        h('p', { className: 'cs-end-note' }, `You knocked out ${d.kills === 1 ? '1 player' : `${d.kills || 0} players`} in ${Math.round(d.fightTime)} seconds, and were knocked out ${d.knockouts === 1 ? 'once' : !d.knockouts ? 'no times' : `${d.knockouts} times`}.`),
+        h('div', { className: 'cs-menu-actions' },
+          h('button', { type: 'button', className: 'primary', onclick: () => startMode('orb') }, 'Play again'),
+          h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
+      );
+      menu.querySelector('button').focus({ preventScroll: true });
     } else if (which === 'end' && tdm) {
       d.endShown = true;
       menu.replaceChildren(
@@ -3257,6 +3681,13 @@ function csRender(box, api) {
           h('button', { type: 'button', onclick: () => openMenu('main') }, 'Main menu')),
       );
       menu.querySelector('button').focus({ preventScroll: true });
+    } else if (which === 'class' && orb) {
+      // Orbwars: nothing to choose yet; everyone starts the same.
+      const go = h('button', { type: 'button', className: 'primary cs-fight', onclick: () => fightNow() }, d.started ? 'Back to the game' : 'Fight');
+      menu.replaceChildren(h('div', { className: 'cs-loadout cs-orb-lo' },
+        h('div', { className: 'cs-lo-head' }, h('span'), h('h3', {}, 'Orbwars loadout'), h('div', { className: 'cs-menu-actions' }, go)),
+        h('p', { className: 'cs-class-hint' }, `Everyone starts with Speed Dealer (the SMG), no movement ability, no combat boost and no power. Stand in any base’s magic room (the glowing blue floor) to gather magic, and press ${keyName('steal')} there to shop. Knocked out, you lose what you bought, but keep your unspent magic. Powers cost arcane magic, gathered in the purple arcane room in the middle and spent in a magic room: they stack and stay after a knockout, but unspent arcane goes to whoever knocks you out.`)));
+      go.focus({ preventScroll: true });
     } else if (which === 'class') {
       const between = fight && d.pickT > 0; // (Duel: the few seconds before the next round)
       const info = h('p', { className: 'cs-loadout-info', 'aria-live': 'polite' }, klass().note); // (what the one pointed at does)
@@ -3334,17 +3765,19 @@ function csRender(box, api) {
   // How to use an ability, in words.
   const abilityKeys = a => a.id === 'double' ? `${keyName('jump')} in the air` : keyName('ability');
   const showAbility = () => {
+    abilityHud.hidden = !d.ability; // (Orbwars: none until you buy one)
     const a = csAbility(d.ability);
     abilityHud.querySelector('.cs-ability-name').textContent = a.name;
     abilityHud.querySelector('.cs-ability-key').textContent = coarse ? '' : (a.id === 'double' ? `${keyName('jump')} ×2` : keyName('ability', ' / '));
     abilityBtn.textContent = a.id === 'magic' ? 'Magic' : a.name;
-    abilityBtn.hidden = !coarse || a.id === 'double';
+    abilityBtn.hidden = !coarse || a.id === 'double' || !d.ability;
   };
   const showCombat = () => {
+    combatHud.hidden = !d.combat;
     const a = csCombat(d.combat);
     combatHud.querySelector('.cs-ability-name').textContent = a.name;
     combatHud.querySelector('.cs-ability-key').textContent = coarse ? '' : keyName('combat', ' / ');
-    combatBtn.hidden = !coarse || !d.mode;
+    combatBtn.hidden = !coarse || !d.mode || !d.combat;
   };
   const pickPower = id => {
     const before = maxHp();
@@ -3624,7 +4057,7 @@ function csRender(box, api) {
   // The teammate you're watching (if you're down and one is up): the same one while it stays up,
   // else the next.
   const watched = () => {
-    if (!(fight || tdm) || !(d.downT > 0) || d.over) { watch = null; return null; }
+    if (!(fight || tdm || orb) || !(d.downT > (orb ? 1e8 : 0)) || d.over) { watch = null; return null; } // (Orbwars: once you can't come back)
     if (!watch || watch.state !== 'up' || !allies.includes(watch)) {
       watch = allies.find(a => a.state === 'up') || null;
       if (watch) specYaw = watch.yaw;
@@ -3673,7 +4106,7 @@ function csRender(box, api) {
     if (hit.what === 'dummy' || foe) {
       const headshot = isHead(foe, eye, dir);
       const dmg = headshot ? k.head : k.damage;
-      myHit(foe, d.power === 'sharp' ? csSharp(dmg, headshot) : dmg, dir, at, headshot); // (Sharp Eye: 20% more, headshots 30%)
+      myHit(foe, csHas(d, 'sharp') ? csSharp(dmg, headshot) : dmg, dir, at, headshot); // (Sharp Eye: 20% more, headshots 30%)
     }
     // The card you see starts at the hand (or the middle when zoomed) and flies to where the hit landed.
     const ads = !k.scope && zoom > 0.5; // (aiming down sights: the hands are in nearer the middle)
@@ -3753,8 +4186,9 @@ function csRender(box, api) {
       foe.gEng = now; // (Genius: in a fight now: no sneaking up)
     }
     const dealt = foe ? csHitFoe(foe, dmg, dir) : csHitDummy(d.dummy, dmg, dir);
+    if (dealt && foe) { foe.lastBy = 'me'; foe.lastByAt = now; }
     if (dealt) { damageNumber(dealt, at, dmg >= 100, headshot); showHit(headshot); markHit(at, headshot); CS_SFX.hit(headshot); }
-    if (dealt && foe && d.power === 'shark' && (fight || castle) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
+    if (dealt && foe && csHas(d, 'shark') && (fight || castle || orb) && !(d.downT > 0)) d.myHp = Math.min(maxHp(), d.myHp + Math.max(1, Math.round(dealt * 0.15))); // (Card Shark: lifesteal)
     const target = foe || d.dummy;
     if (dealt && target.hp === 0) { killFx(foe ? [foe.x, foe.y, foe.z] : [CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z], dir); if (foe) { foe.outs = (foe.outs || 0) + 1; d.kills = (d.kills || 0) + 1; d.streak = (d.streak || 0) + 1; CS_SFX.kill((d.streak - 1) % 5 + 1); streakPop(); } } // (the streak's sound builds to the fifth, then starts over)
     return dealt;
@@ -3778,8 +4212,8 @@ function csRender(box, api) {
   // Shots flying past (or into) the other side's bots put them under fire: most go for cover
   // (see csFindCover in csStepEnemy). `team` is the shooter's side; `len` how far the card goes.
   const underFire = (eye, dir, team, len) => {
-    for (const b of team === 'player' ? foes : allies) {
-      if (!b || b.state !== 'up') continue;
+    for (const b of allies.concat(foes)) {
+      if (!b || b.state !== 'up' || b.team === team) continue;
       const v = [b.x - eye[0], b.y + 1.2 - eye[1], b.z - eye[2]], t = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
       if (t < 0 || t > len + 2.5 || t > 45) continue;
       const off = Math.hypot(v[0] - dir[0] * t, v[1] - dir[1] * t, v[2] - dir[2] * t);
@@ -3802,7 +4236,7 @@ function csRender(box, api) {
     const at = CS_VEC.add(shot.eye, shot.dir, hit.t);
     const mine = e.team === 'player'; // (a teammate's card, Team Deathmatch)
     if (tdm || fight) underFire(shot.eye, shot.dir, e.team, hit.t);
-    addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), mine ? accent : enemyColor, shot.look);
+    addCard(shot.from, at, shot.dir, hit.what, shot.speed || 40, Math.atan2(shot.dir[0], -shot.dir[2]), orb ? CS_ORB.colors[e.side] : mine ? accent : enemyColor, shot.look);
     cards[cards.length - 1].foe = { eye: shot.eye, dir: shot.dir, end: hit.t, s: 0, damage: shot.damage, sharp: shot.sharp, team: e.team, by: e };
   };
   // The hurt window (CS_HURT_GUARD): true when a hit on `who` from `by` is to be ignored.
@@ -3843,7 +4277,7 @@ function csRender(box, api) {
   // What a card can hit besides the world: the dummy, or the enemies that are up.
   const throwTargets = () => {
     const targets = [];
-    if (!foes.length && d.dummy.state === 'up') targets.push({ id: 'dummy', boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
+    if (!foes.length && !orb && d.dummy.state === 'up') targets.push({ id: 'dummy', boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
     foes.forEach((e, i) => { if (e.state === 'up') targets.push({ id: i, boxes: csFoeHitboxes(e) }); });
     return targets;
   };
@@ -3895,30 +4329,34 @@ function csRender(box, api) {
   const walls = [];       // Card Walls: boxes in `solids` while they stand ({ left, ... })
   const colorOf = by => by === 'me' || (by && by.team === 'player') ? accent : enemyColor;
   // Who a side's boosts can hurt: { ref, kind ('me', 'foe' or 'dummy'), center, boxes }.
-  const targetsOf = team => {
+  // (Each side is a team name: 'player' for you and your teammates, 'enemy' for the enemies, and
+  // in Orbwars 'o1', 'o2'... for each other team. targetsOf(team): everyone not on it.)
+  const allBodies = () => {
     const out = [];
-    const body = (e, kind) => ({ ref: e, kind, center: [e.x, e.y + 1, e.z], boxes: csFoeHitboxes(e) });
-    if (team === 'player') {
-      for (const e of foes) if (e.state === 'up') out.push(body(e, 'foe'));
-      if (!foes.length && d.dummy.state === 'up') out.push({ ref: d.dummy, kind: 'dummy', center: [CS_DUMMY_AT.x, 1, CS_DUMMY_AT.z], boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
-    } else {
-      if (!(d.downT > 0)) out.push({ ref: p, kind: 'me', center: [p.x, p.y + 1, p.z], boxes: csPlayerBox(p, p.crouch || !!p.slide) });
-      for (const a of allies) if (a.state === 'up') out.push(body(a, 'foe'));
-    }
+    const body = (e, kind) => ({ ref: e, kind, team: e.team, center: [e.x, e.y + 1, e.z], boxes: csFoeHitboxes(e) });
+    if (!(d.downT > 0)) out.push({ ref: p, kind: 'me', team: 'player', center: [p.x, p.y + 1, p.z], boxes: csPlayerBox(p, p.crouch || !!p.slide) });
+    for (const e of allies.concat(foes)) if (e.state === 'up') out.push(body(e, 'foe'));
     return out;
   };
+  const targetsOf = team => {
+    const out = allBodies().filter(t => t.team !== team);
+    if (team === 'player' && !foes.length && !orb && d.dummy.state === 'up') out.push({ ref: d.dummy, kind: 'dummy', center: [CS_DUMMY_AT.x, 1, CS_DUMMY_AT.z], boxes: csPlace(CS_DUMMY_HITBOXES, CS_DUMMY_AT.x, 0, CS_DUMMY_AT.z) });
+    return out;
+  };
+  const sideOf = team => allBodies().filter(t => t.team === team); // (everyone on it)
   // A boost of `by`'s hits target t (from targetsOf) for dmg, pushed along dir.
   const hitBody = (t, dmg, dir, by, at = t.center) => {
-    if ((by === 'me' ? d.power : by && by.power) === 'sharp') dmg = csSharp(dmg, false); // (Sharp Eye: boosts too)
+    if (by === 'me' ? csHas(d, 'sharp') : csHas(by, 'sharp')) dmg = csSharp(dmg, false); // (Sharp Eye: boosts too)
     if (t.kind === 'me') {
-      if (hurtMe(dmg, by) && by && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dmg * 0.15)));
+      if (hurtMe(dmg, by) && by && csHas(by, 'shark') && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dmg * 0.15)));
       return;
     }
     if (by === 'me') { myHit(t.kind === 'dummy' ? null : t.ref, dmg, dir, at); return; }
     if (guarded(t.ref, by)) return;
     const dealt = csHitFoe(t.ref, dmg, dir); // (a teammate's or an enemy's)
+    if (dealt) { t.ref.lastBy = by; t.ref.lastByAt = now; } // (Orbwars: whose knockout it is if it falls off)
     if (dealt && t.ref.hp === 0) knockedBy(t.ref, by);
-    if (dealt && by.power === 'shark' && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dealt * 0.15)));
+    if (dealt && csHas(by, 'shark') && by.state === 'up') by.hp = Math.min(by.max, by.hp + Math.max(1, Math.round(dealt * 0.15)));
     Object.assign(t.ref, { alert: 4, lastX: by.x, lastY: by.y, lastZ: by.z, lastSeen: t.ref.clock, flinch: true });
   };
   // Nothing solid between a and b (a body's middle): up to its edge, as the dummy stands in a solid post.
@@ -3933,7 +4371,7 @@ function csRender(box, api) {
       const away = CS_VEC.norm([off[0], 0, off[2]]), push = B.push * (1 - 0.5 * dist / B.radius);
       hitBody(t, Math.round(B.max - (B.max - B.min) * dist / B.radius), away, by);
       if (t.kind === 'me') { p.boost = { vx: away[0] * push, vz: away[2] * push, t: 0, dur: 0.35 }; p.vy = Math.max(p.vy, 4); p.ground = false; p.slide = null; }
-      else if (t.kind === 'foe' && t.ref.state === 'up') t.ref.boost = { vx: away[0] * push, vz: away[2] * push, t: 0, dur: 0.35 };
+      else if (t.kind === 'foe' && t.ref.state === 'up') t.ref.boost = { vx: away[0] * push, vz: away[2] * push, t: 0, dur: 0.35, shove: true };
     }
     burstFx(at, colorOf(by), '', 2.4 * B.radius / 4.5); // (as big as its reach)
     noise({ x: at[0], y: at[1], z: at[2] }, 30, 4);
@@ -3960,7 +4398,7 @@ function csRender(box, api) {
       glareEl.classList.remove('on'); void glareEl.offsetWidth; glareEl.classList.add('on');
     };
     for (const t of targetsOf(team)) blind(t, false);
-    for (const t of targetsOf(team === 'player' ? 'enemy' : 'player')) blind(t, true);
+    for (const t of sideOf(team)) blind(t, true);
     burstFx(at, [1, 1, 0.92], 'glare', 1.2);
   };
   // Card Wall: a giant card standing on the ground where it landed, square to the way it was
@@ -3969,7 +4407,7 @@ function csRender(box, api) {
     const W = CS_CB.wall, g = groundBelow(at);
     const across = Math.abs(face[2]) >= Math.abs(face[0]); // (thrown along z: it runs along x)
     const hw = W.width / 2, ht = W.thick / 2;
-    const bodies = [...targetsOf('player'), ...targetsOf('enemy')].map(t => t.boxes[0]);
+    const bodies = allBodies().map(t => t.boxes[0]);
     const boxAt = c => ({ x0: c[0] - (across ? hw : ht), x1: c[0] + (across ? hw : ht), z0: c[2] - (across ? ht : hw), z1: c[2] + (across ? ht : hw), y0: g, y1: g + W.height });
     const fl = CS_VEC.norm([face[0], 0, face[2]]);
     let c = CS_VEC.add(at, fl, -0.3), box = boxAt(c);
@@ -4076,7 +4514,7 @@ function csRender(box, api) {
       const hit = csRay(eye, dir, solids, targets), at = CS_VEC.add(eye, dir, hit.t);
       underFire(eye, dir, 'player', hit.t);
       const foe = typeof hit.what === 'number' ? foes[hit.what] : null;
-      if (hit.what === 'dummy' || foe) { const head = isHead(foe, eye, dir); myHit(foe, d.power === 'sharp' ? csSharp(head ? S.head : S.damage, head) : head ? S.head : S.damage, dir, at, head); }
+      if (hit.what === 'dummy' || foe) { const head = isHead(foe, eye, dir); myHit(foe, csHas(d, 'sharp') ? csSharp(head ? S.head : S.damage, head) : head ? S.head : S.damage, dir, at, head); }
       addCard(CS_VEC.add(CS_VEC.add(CS_VEC.add(eye, right, 0.28), up, -0.26), f, 0.45), at, dir, foe ? 'enemy' : hit.what, CS_CARD_SPEED, d.yaw + (Math.random() - 0.5) * 0.6, null, 'single');
     }
     noise(p, 24, 4);
@@ -4154,7 +4592,7 @@ function csRender(box, api) {
       for (let i = 0; i < n; i++) {
         const a = i / n * Math.PI * 2 + Math.random() * 0.6, r = i ? CS_CB.spread.cone * (0.45 + 0.55 * Math.random()) : 0.004;
         const dir = CS_VEC.norm(CS_VEC.add(CS_VEC.add(f, right, Math.tan(r * Math.cos(a))), up, Math.tan(r * Math.sin(a))));
-        enemyThrow({ eye: u.eye, dir, damage: CS_CB.spread.damage, sharp: e.power === 'sharp', look: 'single', speed: K.speed || 70, from: u.from }, e);
+        enemyThrow({ eye: u.eye, dir, damage: CS_CB.spread.damage, sharp: csHas(e, 'sharp'), look: 'single', speed: K.speed || 70, from: u.from }, e);
       }
     } else if (u.id === 'sticky') launch('sticky', team, e, u.from, CS_VEC.scale(CS_VEC.norm(CS_VEC.add(aim, u.from, -1)), CS_CB.fly), 1.2);
     else if (u.id === 'glare') { // shot out at you, going off as it gets to you
@@ -4191,7 +4629,7 @@ function csRender(box, api) {
       if ((st.tick -= dt) > 0) continue;
       st.tick += H.every;
       if (st.heal) { // Healing Whirl: everyone inside heals, on either side
-        for (const t of [...targetsOf('player'), ...targetsOf('enemy')]) {
+        for (const t of [...sideOf('player'), ...targetsOf('player')]) { // (everyone, and Test's dummy)
           if (Math.hypot(t.center[0] - st.x, t.center[2] - st.z) > H.radius || Math.abs(t.center[1] - 1 - st.y) >= 3) continue;
           if (t.kind === 'me') {
             if (d.downT > 0 || d.myHp >= maxHp()) continue;
@@ -4257,8 +4695,217 @@ function csRender(box, api) {
   };
   const flatDist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
   const atStack = (body, st, reach = CS_STEALER.reach) => flatDist(body, st) < reach && Math.abs(body.y - st.y) < 2; // (on its level)
+  // ---- Orbwars ----
+  const orbName = side => (side === 0 ? 'Your' : `The ${CS_ORB.names[side]}`);
+  const teamOf = side => (side === 0 ? allies : foes.filter(e => e.side === side)); // (its bots)
+  const upOf = side => teamOf(side).filter(e => e.state === 'up').concat(side === 0 && !(d.downT > 0) ? [p] : []); // (everyone on it who's up; yours includes you)
+  const teamIn = side => (orb && d.orbs[side].alive) || upOf(side).length > 0; // (still in the game)
+  // An orb broken (by 'me', or a bot): gone from the map, and no more coming back for its team.
+  function breakOrb(o, by) {
+    if (!o.alive) return;
+    o.alive = false; o.hurt = 1;
+    for (let i = solids.length - 1; i >= 0; i--) if (solids[i].orb === o.side) solids.splice(i, 1);
+    poof({ x: o.x, y: o.y - CS_STEALER.dais - CS_STACK_H * 0.6, z: o.z }, CS_ORB.colors[o.side]);
+    const byUs = by === 'me' || (by && by.side === 0);
+    if (o.side === 0) news('Your orb was destroyed! No more coming back', 'bad');
+    else news(by === 'me' ? `You broke the ${CS_ORB.names[o.side]} orb!` : byUs ? `Your team broke the ${CS_ORB.names[o.side]} orb!` : `The ${CS_ORB.names[o.side]} orb was destroyed`, byUs ? 'good' : '');
+    if (o.side === 0 && d.downT > 0 && d.downT < 1e8) { d.downT = 1e9; d.downCards = null; if (quiz && quiz.gate) closeQuiz(); } // (you were waiting to come back)
+  }
+  // A bot that fell off the islands: knocked out, by whoever last hit it (in the last 8 s).
+  const fellOff = e => {
+    e.hp = 0; e.state = 'down'; e.downFor = 0;
+    const by = e.lastBy && now - (e.lastByAt || -99) < 8 ? e.lastBy : null;
+    if (by === 'me') { e.outs = (e.outs || 0) + 1; d.kills = (d.kills || 0) + 1; d.streak = (d.streak || 0) + 1; CS_SFX.kill((d.streak - 1) % 5 + 1); streakPop(); }
+    else knockedBy(e, by && by.state ? by : null);
+  };
+  // Magic rooms: standing on the glowing floor of any base's (yours or not) gathers magic.
+  const onMagic = b => orb && !!b && Math.abs(b.y - solids.layout.Y) < 1.2 && solids.layout.bases.some(B => b.x > B.magic.x0 && b.x < B.magic.x1 && b.z > B.magic.z0 && b.z < B.magic.z1);
+  // The shop: a panel like a flash card's (the game goes on; leaving the room closes it).
+  const onArcane = b => orb && !!b && Math.abs(b.y - solids.layout.Y) < 1.2 && b.x > solids.arcane.x0 && b.x < solids.arcane.x1 && b.z > solids.arcane.z0 && b.z < solids.arcane.z1;
+  const SHOP = [['klass', 'Weapons', CS_CLASSES], ['ability', 'Movement', CS_ABILITIES], ['combat', 'Combat boosts', CS_COMBAT], ['power', 'Powers (arcane magic)', CS_POWERS]];
+  const shopHas = (kind, id) => kind === 'power' ? (d.powers || []).includes(id) : d[kind] === id;
+  const shopPurse = kind => Math.floor(kind === 'power' ? d.arcane : d.magic);
+  const openShop = () => {
+    const first = !quiz;
+    quiz = { shop: true, stack: null, gate: null, result: 'shop' };
+    drawShop();
+    if (first) freeMouse();
+    help.hidden = true;
+  };
+  function drawShop() {
+    // (Built once; after that only updated in place, so a button isn't swapped out from under a click.)
+    if (!quizBox.classList.contains('cs-shop') || !quizBox.querySelector('[data-buy]')) {
+      quizBox.className = 'cs-quiz cs-shop';
+      quizBox.replaceChildren(
+        h('div', { className: 'cs-quiz-head' }, h('span', { className: 'cs-shop-cash' }),
+          h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the shop', title: `Back to the game (${keyName('steal')} or Esc)`, onclick: () => closeQuiz() }, '×')),
+        ...SHOP.map(([kind, title, list]) => h('div', { className: 'cs-shop-group' }, h('h4', {}, title),
+          h('div', { className: 'cs-shop-items' }, list.map(a => h('button', {
+            type: 'button', className: 'cs-shop-item', title: a.note, 'data-buy': `${kind}:${a.id}`, onclick: () => buy(kind, a.id),
+          }, h('b', {}, a.name), h('span', {})))))),
+        h('p', { className: 'cs-quiz-keys' }, 'Knocked out, you lose your weapon, movement ability and combat boost (one of each at a time: buying another swaps it). Powers stack and stay, but unspent arcane goes to whoever knocked you out.'));
+    }
+    const cash = shopPurse('klass'), arc = shopPurse('power');
+    quizBox.dataset.cash = `${cash}|${arc}`;
+    quizBox.querySelector('.cs-shop-cash').textContent = `Shop · ${cash} magic · ${arc} arcane`;
+    quizBox.querySelectorAll('[data-buy]').forEach(btn => {
+      const [kind, id] = btn.dataset.buy.split(':'), cost = CS_ORB_PRICES[kind][id], have = shopHas(kind, id);
+      btn.disabled = have || shopPurse(kind) < cost;
+      btn.classList.toggle('have', have);
+      btn.classList.toggle('arcane', kind === 'power');
+      const label = have ? 'Yours' : cost ? String(cost) : 'Free';
+      if (btn.lastChild.textContent !== label) btn.lastChild.textContent = label;
+    });
+    quizBox.hidden = false;
+  }
+  const buy = (kind, id) => {
+    const cost = CS_ORB_PRICES[kind][id];
+    if (!quiz || !quiz.shop || cost == null || shopPurse(kind) < cost || shopHas(kind, id)) return;
+    if (kind === 'power') {
+      d.arcane -= cost; (d.powers = d.powers || []).push(id);
+      if (id === 'thick') d.myHp = Math.min(maxHp(), d.myHp + CS_PW.thick); // (Thick Deck: the 100 more now)
+      news(`Power: ${csPower(id).name}`, 'good');
+      drawShop();
+      return;
+    }
+    d.magic -= cost;
+    if (kind === 'klass') { d.klass = id; cooldown = 0; bloom = 0; dressHands(); refill(); showClassBtn(); }
+    else if (kind === 'ability') { d.ability = id; abilityCool = 0; showAbility(); }
+    else { d.combat = id; combatCool = 0; showCombat(); }
+    news(`Bought ${(kind === 'klass' ? csClass(id) : kind === 'ability' ? csAbility(id) : csCombat(id)).name}`, 'good');
+    drawShop();
+  };
+  // Knocked out: back to the SMG, no ability, no boost (powers stay).
+  const loseGear = () => {
+    if (d.klass !== 'speed') { d.klass = 'speed'; dressHands(); refill(); showClassBtn(); }
+    d.ability = null; d.combat = null; showAbility(); showCombat();
+  };
+  // Knocked out (you or a bot): unspent arcane goes to whoever did it (if they're still up).
+  const passArcane = (from, by) => {
+    const amt = from === 'me' ? d.arcane : from.arcane || 0;
+    if (amt <= 0) return 0;
+    if (from === 'me') d.arcane = 0; else from.arcane = 0;
+    if (by === 'me') { if (!(d.downT > 0)) { d.arcane += amt; news(`+${Math.floor(amt)} arcane taken`, 'good'); } }
+    else if (by && by.state === 'up') by.arcane = (by.arcane || 0) + amt;
+    return Math.floor(amt);
+  };
+  // A bot's power: one it hasn't got (each once), bought in a magic room with arcane.
+  const botPower = e => {
+    const own = e.powers || (e.powers = []), left = powersLeft(e);
+    if (!left.length || (e.arcane || 0) < CS_ORB_PRICES.power.shark) return;
+    const id = left[Math.floor(Math.random() * left.length)];
+    e.arcane -= CS_ORB_PRICES.power[id]; own.push(id);
+    if (id === 'thick') { e.max += CS_PW.thick; e.hp += CS_PW.thick; }
+    e.arcRun = false; e.padPt = null;
+  };
+  const padSpot = e => {
+    if (!e.padPt) { const M = solids.layout.bases[e.side].magic; e.padPt = { x: M.x0 + 1 + Math.random() * (M.x1 - M.x0 - 2), y: solids.layout.Y, z: M.z0 + 1 + Math.random() * (M.z1 - M.z0 - 2), hold: true }; }
+    return e.padPt;
+  };
+  // A bot's shopping: a better weapon first, then a movement ability, then a combat boost (what it
+  // wants picked once); bought standing in its base's magic room, when it has the magic.
+  // (What it may buy: its Advanced settings' lists, e.allow, or anything.)
+  const mayBuy = (e, key, all) => all.filter(id => !e.allow || !e.allow[key] || e.allow[key].includes(id));
+  const anyIn = list => list[Math.floor(Math.random() * list.length)];
+  const botWants = e => {
+    const guns = mayBuy(e, 'klass', Object.keys(CS_ENEMY_CLASSES).filter(k => k !== 'speed')), abs = mayBuy(e, 'ability', CS_ABILITIES.map(a => a.id)), cbs = mayBuy(e, 'combat', CS_COMBAT.map(a => a.id));
+    if ((!e.klass || e.klass === 'speed') && guns.length) return ['klass', guns.includes(e.wantGun) ? e.wantGun : (e.wantGun = anyIn(guns))];
+    if (!e.ability && abs.length) return ['ability', abs.includes(e.wantAb) ? e.wantAb : (e.wantAb = anyIn(abs))];
+    if (!e.combat && cbs.length) return ['combat', cbs.includes(e.wantCb) ? e.wantCb : (e.wantCb = anyIn(cbs))];
+    return null;
+  };
+  const powersLeft = e => mayBuy(e, 'power', CS_ENEMY_POWERS).filter(id => !(e.powers || []).includes(id));
+  const botBuy = e => {
+    const w = botWants(e);
+    if (!w || (e.magic || 0) < CS_ORB_PRICES[w[0]][w[1]]) return;
+    e.magic -= CS_ORB_PRICES[w[0]][w[1]];
+    if (w[0] === 'klass') { e.klass = w[1]; e.ammo = null; e.cool = Math.max(e.cool || 0, 0.4); }
+    else if (w[0] === 'ability') { e.ability = w[1]; e.abCool = 1; }
+    else { e.combat = w[1]; e.cbCool = 2; }
+    if (Math.random() < 0.3) e.shopping = false; // (some go back out after one thing)
+  };
+  // Whether a bot goes shopping (as it starts, and each time it comes back): most do, the
+  // aggressive less often; defenders shop whenever they want something (the room is in their fort).
+  const startShop = e => { e.shopping = Math.random() < (e.tag === 'aggressive' ? 0.3 : 0.65); e.shopUntil = d.fightTime + 35; e.padPt = null; };
+  // Every 3 s, each team's roles: one bot stays home to defend (two or more bots), the rest go after
+  // the orb that's nearest and most broken; everyone defends when their orb is being broken (and
+  // near enough), and everyone attacks once it's gone.
+  let orbRolesIn = 0;
+  const orbRoles = () => {
+    for (let side = 0; side < d.orbs.length; side++) {
+      const own = d.orbs[side], bots = teamOf(side).filter(e => e.state === 'up');
+      if (!bots.length) continue;
+      const threat = own.alive && d.fightTime - own.attackedAt < 4;
+      bots.sort((a, b) => flatDist(a, own) - flatDist(b, own));
+      const keep = !own.alive ? 0 : bots.length >= 2 ? 1 : 0;
+      bots.forEach((e, i) => {
+        e.orbRole = threat && flatDist(e, own) < 45 ? 'defend' : i < keep ? 'defend' : 'attack';
+        if (e.shopping === undefined) startShop(e);
+        if (e.orbRole === 'defend' && !threat && !e.shopping && botWants(e)) { e.shopping = true; e.shopUntil = d.fightTime + 60; }
+        // Arcane runs (one bot a team at a time): a fully kitted attacker now and then goes to the
+        // arcane room, then home to buy a power; one carrying enough arcane (taken in a fight) goes to spend it.
+        const left = powersLeft(e).length;
+        // Snipers: a perch over where they fight (their orb, or the one they're after), if they can get up there.
+        if (e.klass === 'heavy' && (!e.perchFor || e.perchFor !== `${e.orbRole}${e.orbT}` || Math.random() < 0.05)) {
+          e.perchFor = `${e.orbRole}${e.orbT}`; e.perchAt = null;
+          const o = e.orbRole === 'defend' || e.orbT == null ? own : d.orbs[e.orbT];
+          const can = CS_LEAP_ANY | (CS_LEAP_BITS[e.ability] || 0), from = csNavNearest(nav, e);
+          for (const P of (solids.perches || []).filter(P => flatDist(P, o) < 45).sort((a, b) => flatDist(a, o) - flatDist(b, o))) {
+            const to = csNavNearest(nav, P), r = from >= 0 && to >= 0 ? csNavPath(nav, from, to, can) : null;
+            if (r && Math.abs(nav.nodes[to].y - P.y) < 0.3) { e.perchAt = { x: nav.nodes[to].x, y: P.y, z: nav.nodes[to].z, hold: true }; break; }
+          }
+        }
+        if (!e.arcRun && left && ((e.arcane || 0) >= CS_ORB_PRICES.power.shark
+          || (e.orbRole === 'attack' && !botWants(e) && !bots.some(b => b.arcRun) && Math.random() < 0.3))) { e.arcRun = true; e.arcUntil = d.fightTime + 75; e.arcPt = null; e.padPt = null; }
+        const cur = e.orbT != null ? d.orbs[e.orbT] : null;
+        if (!cur || !cur.alive || cur.side === side || Math.random() < 0.15) {
+          let best = null, bestS = Infinity;
+          for (const o of d.orbs) {
+            if (!o.alive || o.side === side) continue;
+            const sc = flatDist(e, o) * (1 - 0.6 * o.hurt);
+            if (sc < bestS) { bestS = sc; best = o; }
+          }
+          e.orbT = best ? best.side : null;
+        }
+      });
+    }
+  };
+  // Where a bot heads when it isn't fighting: about its orb (defending), or to the one it's after.
+  const orbGoal = e => {
+    if (e.shopping) { // (to a spot in its base's magic room, while it wants something, its orb isn't under attack, and not too long)
+      const own = d.orbs[e.side], threat = own.alive && d.fightTime - own.attackedAt < 4;
+      if (!threat && botWants(e) && d.fightTime < e.shopUntil) return padSpot(e);
+      e.shopping = false; e.padPt = null;
+    }
+    if (e.arcRun) { // (to the arcane room till it has enough for a power, then home to buy it)
+      if (d.fightTime < e.arcUntil && powersLeft(e).length) {
+        if ((e.arcane || 0) >= CS_ORB_PRICES.power.shark) return padSpot(e);
+        if (!e.arcPt) { const A = solids.arcane; e.arcPt = { x: A.x0 + 1 + Math.random() * (A.x1 - A.x0 - 2), y: solids.layout.Y, z: A.z0 + 1 + Math.random() * (A.z1 - A.z0 - 2), hold: true }; }
+        return e.arcPt;
+      }
+      e.arcRun = false; e.arcPt = null; e.padPt = null;
+    }
+    if (e.perchAt && e.klass === 'heavy') return e.perchAt; // (a sniper on its perch)
+    if (e.orbRole === 'defend' || e.orbT == null) {
+      const own = d.orbs[e.side];
+      if (!e.post || e.clock > e.postUntil) {
+        const B = solids.layout.bases[e.side], sp = B.spawns[Math.floor(Math.random() * B.spawns.length)];
+        e.post = { x: sp.x, y: sp.y, z: sp.z, hold: true }; e.postUntil = e.clock + 5 + Math.random() * 4;
+      }
+      if (!own.alive) e.orbRole = 'attack';
+      return e.post;
+    }
+    const o = d.orbs[e.orbT];
+    return { ...o.front, hold: true };
+  };
   // The stack (or flag) you're close enough to take cards from (one you don't hold yet), or null.
   const stackHere = () => {
+    if (orb) { // Orbwars: another team's orb, still standing
+      if (d.downT > 0 || d.over || !d.started) return null;
+      let best = null;
+      d.orbs.forEach(o => { if (o.alive && o.side !== 0 && atStack(p, o, CS_ORB.reach) && (!best || flatDist(p, o) < flatDist(p, best))) best = o; });
+      return best;
+    }
     if (!castle || d.downT > 0 || d.over) return null;
     let best = null;
     d.stacks.forEach(st => { if (st.owner !== 'player' && atStack(p, st) && (!best || flatDist(p, st) < flatDist(p, best))) best = st; });
@@ -4287,7 +4934,7 @@ function csRender(box, api) {
   let quiz = null;
   // Closing returns to the game and takes the mouse again (see lockMouse).
   const closeQuiz = () => {
-    quiz = null; quizBox.hidden = true; quizBox.replaceChildren(); d.quizAt = null; d.quizCard = null;
+    quiz = null; quizBox.hidden = true; quizBox.replaceChildren(); quizBox.className = 'cs-quiz'; d.quizAt = null; d.quizCard = null;
     lockMouse();
     help.hidden = document.pointerLockElement === canvas || !!d.menu || coarse;
     if (!d.menu) canvas.focus({ preventScroll: true });
@@ -4324,7 +4971,8 @@ function csRender(box, api) {
     else {
       if (result) d.right++; else d.wrong++;
       if (result) quiz.stack.count++;
-      noise(quiz.stack, 16, 2); gStackHeard(quiz.stack); // (shuffling cards at a stack or flag can be heard)
+      if (result && orb) { quiz.stack.hurt = Math.min(1, quiz.stack.hurt + 1 / d.rules.need); quiz.stack.attackedAt = d.fightTime; } // (Orbwars: each right answer breaks a share of the orb)
+      if (!orb) { noise(quiz.stack, 16, 2); gStackHeard(quiz.stack); } // (shuffling cards at a stack or flag can be heard)
     }
     drawQuiz();
   };
@@ -4332,6 +4980,7 @@ function csRender(box, api) {
   const kbd = text => coarse ? null : h('kbd', {}, text);
   function drawQuiz() {
     if (!quiz) return;
+    if (quiz.shop) { drawShop(); return; }
     const { stack: st, gate, card, choices, flipped, result } = quiz;
     const warm = gate && d.menu === 'warmup';
     const head = gate
@@ -4339,7 +4988,7 @@ function csRender(box, api) {
         h('span', {}, `${gate.label} · ${gate.need - gate.left} of ${gate.need} done`),
         warm ? h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Back to the loadout', title: 'Back to the loadout (Esc)', onclick: cancelWarmup }, '×') : null)
       : h('div', { className: 'cs-quiz-head' },
-        h('span', {}, capture ? `${st.where} flag · ${st.count} of ${d.rules.need}` : `Stack ${d.stacks.indexOf(st) + 1} · ${st.count} of ${d.rules.need}`),
+        h('span', {}, orb ? `${CS_ORB.names[st.side]} orb · ${Math.round(st.hurt * 100)}% broken` : capture ? `${st.where} flag · ${st.count} of ${d.rules.need}` : `Stack ${d.stacks.indexOf(st) + 1} · ${st.count} of ${d.rules.need}`),
         h('button', { type: 'button', className: 'cs-quiz-close', 'aria-label': 'Close the card and go back to the game', title: `Back to the game (${keyName('steal')} or Esc)`, onclick: () => closeQuiz() }, '×'));
     const leave = warm ? 'Esc goes back to the loadout.' : gate ? 'Right or wrong, each card counts.' : `Esc, ${keyName('steal')} or × goes back to the game.`;
     const face = h('div', { className: 'cs-quiz-face' }, ...richText(!choices && flipped ? card.back : card.front));
@@ -4380,6 +5029,14 @@ function csRender(box, api) {
     }
     // (Left behind: closed. A card not yet answered allows more room, so a shove from a blast or a
     // bump doesn't take it away mid-question.)
+    if (quiz.shop) { if (!onMagic(p) || d.downT > 0) closeQuiz(); return; } // (Orbwars' shop: open while you're in a magic room)
+    if (orb) { // Orbwars: breaking an orb
+      const o = quiz.stack;
+      if (!o.alive || !atStack(p, o, CS_ORB.reach + (quiz.result === null ? 4 : 1))) { closeQuiz(); return; }
+      if (quiz.result === null || now < quiz.until) return;
+      if (o.hurt >= 1) { breakOrb(o, 'me'); closeQuiz(); } else openQuiz(o);
+      return;
+    }
     if (quiz.stack.owner === 'player' || !atStack(p, quiz.stack, CS_STEALER.reach + (quiz.result === null ? 4 : 1))) { closeQuiz(); return; }
     if (quiz.result === null || now < quiz.until) return;
     const st = quiz.stack;
@@ -4403,11 +5060,12 @@ function csRender(box, api) {
     if (quiz) { if (!quiz.gate) closeQuiz(); return; } // (required cards can't be put away)
     const st = stackHere();
     if (st) openQuiz(st);
+    else if (orb && d.started && !d.over && !(d.downT > 0) && onMagic(p)) openShop();
   };
   stealBtn.addEventListener('click', e => { e.preventDefault(); if (!d.menu) toggleQuiz(); });
   // How enemies find their way around the castle (see csNavBuild), and the spots they wander
   // to: anywhere they can get to but the spawn rooms, and, for each stack, the spots near it.
-  const nav = castle || fight ? csNavBuild(solids, 'enemy') : null; // (Duel's too: its blocks and decks need finding a way around and up)
+  const nav = castle || fight || orb ? csNavBuild(solids, 'enemy') : null; // (Duel's too: its blocks and decks need finding a way around and up)
   const jugNav = fight && foes.some(e => csSize(e) > 1) ? csNavBuild(solids, 'enemy', CS_JUG.size) : null; // (Juggernaut: the big one's own, with room for it)
   const navOf = e => (csSize(e) > 1 && jugNav) || nav;
   const allyNav = tdm ? csNavBuild(solids, 'player') : null; // (your teammates go through your base's barrier, not theirs)
@@ -4701,7 +5359,7 @@ function csRender(box, api) {
     const powers = ok('power', CS_ENEMY_POWERS);
     const pScore = { thick: took > dealt * 1.2 ? 1 : 0.5, sharp: took <= dealt * 1.2 ? 0.9 : 0.5, hands: ['heavy', 'counter'].includes(e.klass) ? 0.8 : 0.4, shark: 0.45 };
     const newPower = best(powers, k => (pScore[k] ?? 0.4) + Math.random() * 0.1);
-    if ((e.power === 'thick') !== (newPower === 'thick')) { const more = (newPower === 'thick' ? 1 : -1) * CS_PW.thick * (e.jug ? CS_JUG.hp : 1); e.max += more; e.hp = Math.max(1, Math.min(e.max, e.hp + more)); }
+    if ((csHas(e, 'thick')) !== (newPower === 'thick')) { const more = (newPower === 'thick' ? 1 : -1) * CS_PW.thick * (e.jug ? CS_JUG.hp : 1); e.max += more; e.hp = Math.max(1, Math.min(e.max, e.hp + more)); }
     e.power = newPower; e.ammo = null;
   };
   // Each step: a Genius enemy that has just (re)appeared picks its loadout; every 2 s it thinks again.
@@ -4993,7 +5651,7 @@ function csRender(box, api) {
     }
     gI.hpWas = d.myHp;
     if (gI.shots > 0 && now - gI.lastShot > reloadTime() + 2) gI.shots = 0;
-    if (fight && !out && p.ground && !p.crouch && sp > 2.5 && (gI.step -= dt) <= 0) { gI.step = 0.5; noise(p, (p.slide ? 10 : 7) * (d.power === 'quiet' ? 0.5 : 1), 1.5); }
+    if (fight && !out && p.ground && !p.crouch && sp > 2.5 && (gI.step -= dt) <= 0) { gI.step = 0.5; noise(p, (p.slide ? 10 : 7) * (csHas(d, 'quiet') ? 0.5 : 1), 1.5); }
     if (castle && !out && !tdm) for (const e of watching) { // (seen at one of their stacks or flags)
       const st = d.stacks.find(st => st.owner !== 'player' && flatDist(st, p) < CS_STEALER.reach + 1 && Math.abs(st.y - p.y) < 3);
       if (st) { gAtStack(st, [e]); break; }
@@ -5434,7 +6092,7 @@ function csRender(box, api) {
       if (d.menu === 'warmup') { e.preventDefault(); cancelWarmup(); return; }
       if (quiz && !d.menu) { e.preventDefault(); if (quiz.gate) { openMenu('main'); escMenuAt = performance.now(); } else closeQuiz(); return; }
       if (performance.now() - escMenuAt < 400) return; // the same Esc already opened the menu
-      if (d.menu === 'stealer-setup' || d.menu === 'capture-setup' || d.menu === 'tdm-setup' || d.menu === 'fight-setup') { e.preventDefault(); openMenu('play'); return; }
+      if (d.menu === 'stealer-setup' || d.menu === 'capture-setup' || d.menu === 'tdm-setup' || d.menu === 'fight-setup' || d.menu === 'orb-setup') { e.preventDefault(); openMenu('play'); return; }
       if (d.menu === 'moves' || d.menu === 'cosmetics' || d.menu === 'play' || (d.menu === 'settings' && !d.mode) || (d.menu === 'class' && !d.started)) { e.preventDefault(); openMenu('main'); return; }
       if (d.menu) { e.preventDefault(); openMenu(null); return; }
       // (Esc with the mouse free opens the menu.)
@@ -5458,7 +6116,7 @@ function csRender(box, api) {
       }
       if (e.code === 'KeyF') { e.preventDefault(); if (!e.repeat) flipQuiz(); return; }
     }
-    if (act === 'steal' && castle && !d.menu) { e.preventDefault(); if (!e.repeat) toggleQuiz(); return; }
+    if (act === 'steal' && (castle || orb) && !d.menu) { e.preventDefault(); if (!e.repeat) toggleQuiz(); return; }
     if (act === 'loadout' && d.mode && !d.over && d.menu !== 'warmup') { e.preventDefault(); if (d.menu !== 'class' && !canLoadout()) loadoutLocked(); else openMenu(d.menu === 'class' ? null : 'class'); return; }
     if (act === 'combat') { e.preventDefault(); if (!e.repeat && !d.menu && !quiz) combatPressed = true; return; } // your combat boost
     if (act === 'players' && !d.menu) { e.preventDefault(); rosterHeld = true; return; } // the player list, while held
@@ -5618,7 +6276,7 @@ function csRender(box, api) {
     const len = Math.hypot(mx, mz);
     if (len > 1) { mx /= len; mz /= len; }
     mx *= CS_STRAFE; // sideways is a bit slower
-    const speed = (p.crouch ? CS_CROUCH_SPEED : CS_WALK) * (zoom > 0.5 ? (klass().scope ? 0.55 : 0.75) : 1) * (csSize(p) > 1 ? CS_JUG.speed : 1) * (d.ability === 'double' ? CS_DOUBLE_FAST : 1) * (d.power === 'quiet' ? CS_PW.quietSpeed : 1); // (Juggernaut: slower; Double Jump, Soft Step: faster) // m/s, slower while zoomed in (aiming down sights, a bit slower)
+    const speed = (p.crouch ? CS_CROUCH_SPEED : CS_WALK) * (zoom > 0.5 ? (klass().scope ? 0.55 : 0.75) : 1) * (csSize(p) > 1 ? CS_JUG.speed : 1) * (d.ability === 'double' ? CS_DOUBLE_FAST : 1) * (csHas(d, 'quiet') ? CS_PW.quietSpeed : 1); // (Juggernaut: slower; Double Jump, Soft Step: faster) // m/s, slower while zoomed in (aiming down sights, a bit slower)
     const sin = Math.sin(d.yaw), cos = Math.cos(d.yaw);
     const wx = (mx * cos + mz * sin), wz = (mx * sin - mz * cos); // the held direction, in the world
 
@@ -5632,7 +6290,7 @@ function csRender(box, api) {
       } else p.crouch = !p.crouch;
     }
     crouchPressed = false;
-    p.jumpK = d.power === 'quiet' ? Math.sqrt(CS_PW.quietJump) : 1; // (Soft Step: 20% higher, so √1.2 the speed up)
+    p.jumpK = csHas(d, 'quiet') ? Math.sqrt(CS_PW.quietJump) : 1; // (Soft Step: 20% higher, so √1.2 the speed up)
     if (jumpBuffer > 0 && !d.menu && !d.over && !out) {
       const sliding = p.slide;
       if (csJump(p)) {
@@ -5655,13 +6313,13 @@ function csRender(box, api) {
         const ux = l > 0.05 ? wx / l : cur > 0.1 ? p.vx / cur : 0, uz = l > 0.05 ? wz / l : cur > 0.1 ? p.vz / cur : 0;
         const extra = Math.max(0, cur - (l > 0.05 ? speed * l : 0));
         p.boost = extra > 0.3 && (ux || uz) ? { vx: ux * extra, vz: uz * extra, t: 0, dur: 1.1, hold: 0.35 } : null;
-        p.vy = CS_JUMP * (p.jumpK || 1); p.usedDouble = true; jumpBuffer = 0;
+        p.vy = CS_DOUBLE_JUMP * (p.jumpK || 1); p.usedDouble = true; jumpBuffer = 0;
       }
     }
     jumpBuffer = Math.max(0, jumpBuffer - dt);
     // Dash or Magic Jump, when off cooldown.
     abilityCool = Math.max(0, abilityCool - dt);
-    if (abilityPressed && !d.menu && !d.over && !out && abilityCool === 0 && d.ability !== 'double') {
+    if (abilityPressed && d.ability && !d.menu && !d.over && !out && abilityCool === 0 && d.ability !== 'double') {
       if (d.ability === 'dash') {
         const { f } = view();
         p.dash = { x: f[0], y: f[1], z: f[2], t: 0 };
@@ -5674,7 +6332,7 @@ function csRender(box, api) {
     abilityPressed = false;
     // Your combat boost: used at once when F is pressed and it's ready; then it cools down.
     if (!d.menu) combatCool = Math.max(0, combatCool - dt);
-    if (combatPressed && !d.menu && !d.over && !out && d.mode && combatCool === 0) {
+    if (combatPressed && d.combat && !d.menu && !d.over && !out && d.mode && combatCool === 0) {
       const a = csCombat(d.combat);
       // Card Wall: no cooldown, one at a time: pressing it again takes yours back.
       if (a.toggle && dropWalls('me')) { combatPressed = false; }
@@ -5713,7 +6371,7 @@ function csRender(box, api) {
       }
     }
     const foeBoxes = csFoeBox;
-    if (d.botRules) { foes.forEach((e, i) => csFitBot(e, csBotRules(d.botRules, 'enemy', i))); allies.forEach((a, i) => csFitBot(a, csBotRules(d.botRules, 'ally', i))); } // (what a bot comes back with fits too)
+    if (d.botRules && !orb) { foes.forEach((e, i) => csFitBot(e, csBotRules(d.botRules, 'enemy', i))); allies.forEach((a, i) => csFitBot(a, csBotRules(d.botRules, 'ally', i))); } // (what a bot comes back with fits too)
     if (d.botRules && d.started && !d.over) { gStep(dt, out); if (now - gSavedAt > 10) { gSavedAt = now; gSave(); } } // (Genius: see gStep)
     if (d.over && gSavedAt >= 0) { gSave(); gSavedAt = -1; }
     const upNow = upFoes();
@@ -5796,6 +6454,89 @@ function csRender(box, api) {
       } else if (!d.menu) d.pickT = 0;
     }
     // Card Stealer and Capture the Card: the enemies roam; anyone knocked out comes back after a moment.
+    // Orbwars: everyone's bots, the orbs, knockouts and coming back, and who's left.
+    if (orb && !d.menu && !d.over && d.started) {
+      d.fightTime += dt;
+      if ((orbRolesIn -= dt) <= 0) { orbRolesIn = 3; orbRoles(); }
+      // Bots standing at another team's orb break it (not while one of that team is there too).
+      for (const o of d.orbs) {
+        if (!o.alive) continue;
+        const takers = upNow.concat(upAllies).filter(e => e.side !== o.side && atStack(e, o, CS_ORB.reach));
+        if (!takers.length) continue;
+        o.attackedAt = d.fightTime;
+        if (upOf(o.side).some(b => atStack(b, o, CS_ORB.reach + 1.5))) continue;
+        o.hurt = Math.min(1, o.hurt + dt * takers.length / CS_ORB.take);
+        if (o.hurt >= 1) breakOrb(o, takers[0]);
+      }
+      const brain = { sight: CS_STEALER.sight, ignore: false, goal: orbGoal, route: (e, to) => csNavSteer(nav, e, to) };
+      for (const e of allies.concat(foes)) {
+        if (e.state === 'up') {
+          if (e.y < CS_ORB.fall) { fellOff(e); continue; }
+          if (onMagic(e)) { e.magic = (e.magic || 0) + CS_ORB.gain * dt; botBuy(e); botPower(e); }
+          if (onArcane(e)) e.arcane = (e.arcane || 0) + CS_ORB.arcaneGain * dt;
+          // After the nearest one of another team it can see (looked at again every 0.3 s).
+          if ((e.pickIn = (e.pickIn || 0) - dt) <= 0 || (e.tgt && (e.tgt === p ? d.downT > 0 : e.tgt.state !== 'up'))) {
+            e.pickIn = 0.3;
+            e.tgt = pickTarget(e, targetsOf(e.team).map(t => t.ref));
+          }
+          const goal = orbGoal(e), tb = e.tgt ? bodyOf(e.tgt) : goal;
+          const blockers = solids.concat(d.downT > 0 ? [] : csPlayerBox(p, false), ...upNow.concat(upAllies).filter(o => o !== e).map(foeBoxes));
+          const x0 = e.x, z0 = e.z;
+          const shot = csStepEnemy(e, tb, solids, blockers, dt, { ...brain, ignore: !e.tgt, goal: () => goal });
+          if (dt > 0) { e.mvx = (e.x - x0) / dt; e.mvz = (e.z - z0) / dt; }
+          if (shot && e.tgt) enemyThrow(shot, e);
+          if (e.magicAt) { burstFx(e.magicAt); e.magicAt = null; }
+          if (e.cbUse) { if (e.tgt) useBy(e); else e.cbUse = null; }
+        } else if (e.arcane > 0) {
+          passArcane(e, e.lastBy && now - (e.lastByAt || -99) < 8 ? e.lastBy : null); // (knocked out: its arcane to whoever did it)
+        } else if (e.state === 'down' && (e.downFor += dt) >= CS_STEALER.enemyBack && d.orbs[e.side].alive) {
+          // Back at its orb (the spawn farthest from the others), with what it started with.
+          const B = solids.layout.bases[e.side], at = farthest(B.spawns, targetsOf(e.team).map(t => t.ref));
+          Object.assign(e, csNewEnemy({ ...at }, 'speed', null, null, null, null), { team: e.team, side: e.side, magic: e.magic || 0, arcRun: false, arcPt: null, perchAt: null, perchFor: null, leap: null, leapTo: null });
+          if (csHas(e, 'thick')) { e.max += CS_PW.thick; e.hp = e.max; } // (its powers stay)
+          startShop(e);
+        }
+      }
+      // You: knocked out at 0 health or by falling off; back at your orb after a few seconds and 3
+      // flash cards while it stands, else out for good (watching your teammates).
+      if (!out && onMagic(p)) d.magic += CS_ORB.gain * dt;
+      if (!out && onArcane(p)) d.arcane += CS_ORB.arcaneGain * dt;
+      if (!out && (d.myHp <= 0 || p.y < CS_ORB.fall)) {
+        d.myHp = 0; loseGear();
+        const lostArc = passArcane('me', lastHitBy), arcNote = lostArc ? ` · ${lostArc} arcane ${lastHitBy && lastHitBy.state === 'up' ? 'taken' : 'lost'}` : '';
+        const back = d.orbs[0].alive;
+        d.downT = back ? CS_STEALER.respawn : 1e9; d.knockouts++; d.streak = 0; myKnockout(); abilityCool = 0; combatCool = 0;
+        closeQuiz(); firing = false; scoped = false; p.slide = null; p.crouch = false; p.boost = null; p.dash = null;
+        if (p.y < CS_ORB.fall) { const at = solids.layout.bases[0].spawns[0]; Object.assign(p, { x: at.x, y: at.y, z: at.z, vy: 0 }); } // (out of the sky while you wait)
+        d.downCards = back && api.cards.length ? { need: CS_RESPAWN_CARDS, left: CS_RESPAWN_CARDS, label: 'To come back' } : null;
+        news((back ? 'Knocked out' : 'Knocked out, and your orb is gone: you’re out') + arcNote, 'bad');
+      } else if (out && d.downT < 1e8 && d.downCards && d.downCards.left > 0 && !quiz) {
+        openQuiz(null, d.downCards);
+      }
+      if (out && d.downT < 1e8 && (d.downT = Math.max(0.001, d.downT - dt)) <= 0.001 && !(d.downCards && d.downCards.left > 0) && !(quiz && quiz.gate)) {
+        d.downT = 0; d.downCards = null;
+        const at = farthest(solids.layout.bases[0].spawns, targetsOf('player').map(t => t.ref));
+        Object.assign(p, { x: at.x, y: at.y, z: at.z, vy: 0, ground: true, slide: null, crouch: false, boost: null, dash: null });
+        d.yaw = at.yaw; d.pitch = 0; d.myHp = maxHp();
+        refill();
+      }
+      // Teams out (orb gone, no one up), and the end: the last team standing wins.
+      d.orbs.forEach(o => {
+        if (!d.outOrder.includes(o.side) && !teamIn(o.side)) {
+          d.outOrder.push(o.side);
+          if (o.side) news(`${orbName(o.side)} team is out`, '');
+        }
+      });
+      const left = d.orbs.filter(o => !d.outOrder.includes(o.side));
+      if (d.outOrder.includes(0)) {
+        d.over = 'lose'; d.place = left.length + 1; endAt = now + 1.4; firing = false; closeQuiz();
+        news('Your team is out', 'bad');
+      } else if (left.length === 1) {
+        d.over = 'win'; d.place = 1; endAt = now + 1.4; firing = false; closeQuiz();
+        news('Last team standing!', 'good');
+      }
+      stepQuiz(); // (a card at an orb, or the cards to come back)
+    }
     if (castle && !d.menu && !d.over) {
       d.fightTime += dt;
       const brain = { sight: CS_STEALER.sight, ignore: out, goal: goalFor, route: (e, to) => csNavSteer(nav, e, to), perch: perchFor, know: e => (!tdm || e.tgt === p ? gKnow(e) : null) };
@@ -5803,7 +6544,7 @@ function csRender(box, api) {
       // Your speed (for guessing where you went), footsteps (not crouched), and the roles.
       if (dt > 0) { pv.x += ((p.x - pv.px) / dt - pv.x) * Math.min(1, dt * 6); pv.z += ((p.z - pv.pz) / dt - pv.z) * Math.min(1, dt * 6); }
       pv.px = p.x; pv.pz = p.z;
-      if (!out && p.ground && !p.crouch && Math.hypot(pv.x, pv.z) > 2.5 && (pv.step -= dt) <= 0) { pv.step = 0.5; noise(p, (p.slide ? 10 : 7) * (d.power === 'quiet' ? 0.5 : 1), 1.5); } // (Soft Step: half as far)
+      if (!out && p.ground && !p.crouch && Math.hypot(pv.x, pv.z) > 2.5 && (pv.step -= dt) <= 0) { pv.step = 0.5; noise(p, (p.slide ? 10 : 7) * (csHas(d, 'quiet') ? 0.5 : 1), 1.5); } // (Soft Step: half as far)
       if ((rolesIn -= dt) <= 0) { rolesIn = 3; assignRoles(); }
       // When you take a flag, capturers not already taking one think again (it may be worth more).
       const yoursNow = d.stacks.filter(st => st.owner === 'player').length;
@@ -6014,12 +6755,12 @@ function csRender(box, api) {
     const D = CS_DUMMY_AT;
     const items = [['world', CS_MAT.identity()]];
     if (barriers.length) items.push(['barrier', CS_MAT.identity()]);
-    if (!foes.length) {
+    if (!foes.length && !orb) {
       const lean = csStepDummy(d.dummy, dt), ax = d.dummy.axis;
       items.push(['dummy', CS_MAT.multiply(CS_MAT.translate(D.x, 0, D.z), CS_MAT.rotate(ax[0], ax[1], ax[2], lean))]);
     }
     for (const e of allies.length ? foes.concat(allies) : foes) {
-      const own = e.team === 'player' ? accent : enemyColor; // (your teammates in your color)
+      const own = orb ? CS_ORB.colors[e.side] : e.team === 'player' ? accent : enemyColor; // (your teammates in your color; Orbwars: each team's)
       const enemyColor_ = e.cbT > 0 && e.state === 'up' ? own.map((v, j) => v * 0.45 + [0.96, 0.78, 0.29][j] * 0.55) : own; // (a gold flash as it uses its combat boost)
       // An enemy: body turned to its yaw, leaning when hit or falling; legs swing as it walks.
       const lean = d.menu ? csStepDummy(e, 0) : csStepDummy(e, dt), ax = e.axis;
@@ -6037,6 +6778,7 @@ function csRender(box, api) {
       if (CS_STEALER.packLife - age < 3 && Math.floor(age * 6) % 2) continue; // blinks before it goes
       items.push(['pack', CS_MAT.chain(CS_MAT.translate(pk.x, pk.y + 0.12 + Math.sin(age * 3) * 0.08, pk.z), CS_MAT.rotate(0, 1, 0, age * 1.5))]);
     }
+    if (orb) for (const o of d.orbs) if (o.alive) items.push([`orb${o.side}`, CS_MAT.chain(CS_MAT.translate(o.x, o.y + Math.sin(now * 1.6 + o.side) * 0.06, o.z), CS_MAT.rotate(0, 1, 0, now * 0.8 + o.side))]);
     if (stealer) for (const st of d.stacks) if (st.owner !== 'player') items.push(['stack', CS_MAT.translate(st.x, st.y + CS_STEALER.dais, st.z), stackColor(st)]);
     if (capture) for (const st of d.stacks) { // the flags, in their holder's color (pale when no one's)
       const wave = 0.5 + Math.sin(now * 1.4 + st.x * 0.3) * 0.3;
@@ -6052,8 +6794,7 @@ function csRender(box, api) {
         // An enemy's card on its way: does it pass through you this frame?
         const f = c.foe, s1 = Math.min(f.end, f.end * Math.min(1, (c.t + dt) / c.dur));
         // (Team Deathmatch: a teammate's card hits enemies; an enemy's hits you or a teammate. No one hits their own side.)
-        const marks = f.team === 'player' ? foes.filter(e => e.state === 'up').map(e => ({ id: e, boxes: csFoeHitboxes(e) }))
-          : (d.downT > 0 ? [] : meBoxes).concat(allies.filter(a => a.state === 'up').map(a => ({ id: a, boxes: csFoeHitboxes(a) })));
+        const marks = (f.team === 'player' || d.downT > 0 ? [] : meBoxes).concat(allies.concat(foes).filter(e => e.state === 'up' && e.team !== f.team).map(e => ({ id: e, boxes: csFoeHitboxes(e) })));
         if (!d.over && s1 > f.s && marks.length) {
           const hit = csRay(CS_VEC.add(f.eye, f.dir, f.s), f.dir, [], marks);
           if (hit.what !== null && hit.t <= s1 - f.s) {
@@ -6062,10 +6803,10 @@ function csRender(box, api) {
             const head = hit.what === 'player' ? hy > p.y + ((p.crouch || p.slide ? CS_CROUCH_H : CS_STAND_H) - 0.35) * csSize(p) : hy > hit.what.y + CS_ENEMY_HEAD.y0 * csSize(hit.what) - csLow(hit.what);
             const dmg = f.sharp ? csSharp(f.damage, head) : f.damage;
             const landed = hit.what === 'player' ? hurtMe(dmg, f.by) : !guarded(hit.what, f.by); // (the hurt window)
-            if (landed && f.by.power === 'shark' && f.by.state === 'up') f.by.hp = Math.min(f.by.max, f.by.hp + Math.max(1, Math.round(dmg * 0.15)));
+            if (landed && csHas(f.by, 'shark') && f.by.state === 'up') f.by.hp = Math.min(f.by.max, f.by.hp + Math.max(1, Math.round(dmg * 0.15)));
             if (hit.what !== 'player' && landed) {
               const who = hit.what;
-              if (csHitFoe(who, dmg, f.dir) && who.hp === 0) knockedBy(who, f.by);
+              if (csHitFoe(who, dmg, f.dir)) { who.lastBy = f.by; who.lastByAt = now; if (who.hp === 0) knockedBy(who, f.by); }
               who.alert = 4; who.lastX = f.by.x; who.lastY = f.by.y; who.lastZ = f.by.z; who.lastSeen = who.clock; // (now it's after whoever threw it)
               who.flinch = true;
             }
@@ -6122,7 +6863,7 @@ function csRender(box, api) {
       const span = Math.hypot(pt[0] - eye[0], pt[1] - eye[1], pt[2] - eye[2]);
       return csRay(eye, CS_VEC.norm(CS_VEC.add(pt, eye, -1)), solids).t >= span - 0.3 && !csSmokeBlocks(eye, pt, clouds);
     };
-    (foes.length ? foes : [d.dummy]).forEach((target, i) => {
+    (foes.length || orb ? foes : [d.dummy]).forEach((target, i) => {
       const head = foes.length ? [target.x, target.y + 2.25 * csSize(target) - csLow(target), target.z] : [D.x, 2.2, D.z];
       let top = target.state === 'up' ? csProject(vp, head, cw, ch) : null;
       if (top && foes.length) {
@@ -6150,7 +6891,7 @@ function csRender(box, api) {
         bar.firstChild.style.background = `rgb(${accent.map(v => Math.round(v * 255)).join(',')})`;
       }
     });
-    roster.hidden = !(rosterHeld && !d.menu && d.started && (fight || castle));
+    roster.hidden = !(rosterHeld && !d.menu && d.started && (fight || castle || orb));
     if (!roster.hidden) drawRoster();
     if (duelHud) { // Duel: the round, rounds won, and who's still up on each side
       const text = `${d.round}|${d.score.player}|${d.score.enemy}|${allies.map(a => a.state === 'up' ? 1 : 0).join('')}|${foes.map(e => e.state === 'up' ? 1 : 0).join('')}|${d.downT > 0}`;
@@ -6163,6 +6904,58 @@ function csRender(box, api) {
           h('span', {}, ' vs '),
           ...foes.map(e => h('span', { className: 'cs-pip' + (e.state === 'up' ? ' enemy' : '') + (e.jug ? ' jug' : '') })));
       }
+    }
+    if (orb) {
+      // Each orb's label: the team, how far off, how broken (or being broken).
+      d.orbs.forEach((o, i) => {
+        const tag = orbTags[i], at = o.alive ? csProject(vp, [o.x, o.y + 1.4, o.z], cw, ch) : null;
+        tag.hidden = !at || (quiz && quiz.stack === o);
+        if (tag.hidden) return;
+        tag.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+        tag.style.setProperty('--team', `rgb(${CS_ORB.colors[o.side].map(v => Math.round(v * 255)).join(',')})`);
+        const dist = Math.round(Math.hypot(p.x - o.x, p.y - o.y, p.z - o.z)), hit = d.fightTime - o.attackedAt < 1.5;
+        const text = [o.side === 0 ? 'Your orb' : `${CS_ORB.names[o.side]} orb`, hit ? 'being broken!' : o.hurt > 0 ? `${Math.round(o.hurt * 100)}% broken` : '', o.side === 0 ? '' : `${dist} m`].filter(Boolean).join(' · ');
+        if (tag.firstChild.textContent !== text) tag.firstChild.textContent = text;
+        tag.classList.toggle('alarm', hit && o.side === 0);
+        tag.lastChild.hidden = o.hurt <= 0;
+        tag.lastChild.firstChild.style.width = `${o.hurt * 100}%`;
+      });
+      // Top right: each team, in its color: crossed out once its orb is gone, faded once it's out.
+      const key = d.orbs.map(o => `${o.alive ? 1 : 0}${d.outOrder.includes(o.side) ? 1 : 0}${upOf(o.side).length}`).join('|');
+      if (stealHud.dataset.v !== key) {
+        stealHud.dataset.v = key;
+        stealHud.replaceChildren(h('span', {}, 'Teams'), ...d.orbs.map(o => h('span', {
+          className: 'cs-pip cs-orb-pip' + (o.alive ? '' : ' broken') + (d.outOrder.includes(o.side) ? ' out' : '') + (o.side === 0 ? ' you' : ''),
+          style: `--team: rgb(${CS_ORB.colors[o.side].map(v => Math.round(v * 255)).join(',')})`,
+          title: `${o.side === 0 ? 'Your team' : `${CS_ORB.names[o.side]} team`}: ${d.outOrder.includes(o.side) ? 'out' : o.alive ? 'orb standing' : `orb gone, ${upOf(o.side).length} left`}`,
+        }, o.alive ? '' : String(upOf(o.side).length))));
+      }
+      // At another team's orb: how to break it.
+      const here = !quiz && !d.menu ? stackHere() : null;
+      const shopHere = !here && !quiz && !d.menu && !out && d.started && !d.over && onMagic(p);
+      const cash = Math.floor(d.magic);
+      prompt.hidden = !(here || shopHere) || coarse;
+      if (here) prompt.replaceChildren(h('kbd', {}, keyName('steal', ' / ')), ` Break the ${CS_ORB.names[here.side]} orb: answer a card (${Math.round(here.hurt * 100)}%)`);
+      else if (shopHere && prompt.dataset.cash !== String(cash)) prompt.replaceChildren(h('kbd', {}, keyName('steal', ' / ')), ` Shop: spend your magic (${cash})`);
+      prompt.dataset.cash = shopHere ? String(cash) : '';
+      stealBtn.hidden = !(here || shopHere) || !coarse;
+      const sb = here ? 'Break' : 'Shop';
+      if (stealBtn.textContent !== sb) stealBtn.textContent = sb;
+      // Your magic (bottom right), glowing while you gather it; the shop's prices light up as you can pay.
+      if (magicHud.firstChild.textContent !== String(cash)) magicHud.firstChild.textContent = String(cash);
+      magicHud.classList.toggle('gaining', !out && onMagic(p));
+      const arc = Math.floor(d.arcane);
+      if (arcaneHud.firstChild.textContent !== String(arc)) arcaneHud.firstChild.textContent = String(arc);
+      arcaneHud.classList.toggle('gaining', !out && onArcane(p));
+      if (quiz && quiz.shop && quizBox.dataset.cash !== `${cash}|${arc}`) drawShop();
+      quizBox.classList.toggle('behind', !!d.menu && d.menu !== 'warmup');
+      downBox.hidden = !out || d.downT > 1e8 && !!watched();
+      if (out) {
+        const left = d.downCards ? d.downCards.left : 0, secs = Math.ceil(d.downT - 0.001);
+        downBox.lastChild.textContent = d.downT > 1e8 ? 'Your orb is gone: you’re out for the rest of the game'
+          : left ? `${left} more card${left === 1 ? '' : 's'} to come back` + (secs > 0 ? ` · ${secs}` : '') : secs > 0 ? `Back in ${secs}` : 'Back now';
+      }
+      if (!banner.hidden && now >= newsUntil) banner.hidden = true;
     }
     if (castle) {
       // Each stack's (or flag's) label (seen through walls, so you can find them): how far along you are.
@@ -6266,7 +7059,7 @@ function csRender(box, api) {
       combatHud.children[1].textContent = coarse ? '' : keyName('combat', ' / ');
       combatHud.lastChild.firstChild.style.width = `${ca.toggle ? 100 : (1 - combatCool / ca.cooldown) * 100}%`;
       combatBtn.classList.toggle('cooling', !cReady);
-      combatBtn.hidden = !coarse || !d.mode;
+      combatBtn.hidden = !coarse || !d.mode || !d.combat;
     }
     for (let i = numbers.length - 1; i >= 0; i--) {
       const n = numbers[i], age = (now - n.born) * 1000, life = n.life || CS_DMG_MS;
